@@ -38,6 +38,12 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - `target.abi` with a leading zero, such as `01.3`, fails with `manifest: abi`.
 - A PBM icon's width and height must each be 1 to 9 ASCII digits, so `+32` and ten digits fail with `manifest: icon`.
 - A project folder whose path is not valid Unicode text fails with `project: path`, not `manifest: path`. Every command now refuses a cache path that is not valid Unicode text with `cache: path`.
+- `sdk.json` holds the forms of the spec's update. `built_from` has one entry or more, a repository name of its form, no repository twice, and two entries for `pipos`. `requires` names neither the package itself nor one package twice, in the index too. A known format that the kind does not carry, such as `rimg` in `templates`, fails with `package: manifest`. `firmware.base_url` is an `https` URL that does not end with `/`.
+- `licences` is checked whole for every package: one entry or more, each prefix `""` or a plain path with no `/` at its end, no prefix twice, every file covered, each expression identifiers joined by ` AND ` with none twice, and a text `LICENSES/<identifier>.txt` in `files` for each identifier. A prefix covers a whole path or whole folders, so `lib/` no longer covers `lib/x`. Which licences a `pipos` package lists is left to the package checker.
+- A `pipos` package must hold `LICENSES/LicenseRef-FatFs.txt` and `LICENSES/LicenseRef-Fixedsys-Excelsior.txt`. A package that Pip-OS writes today lacks both and fails with `package: manifest` until Pip-OS ships the new licence list.
+- `robco sdk install` reads `flags.json` as a build does and `boot.json` as a run does before a `pipos` package enters the cache. Both reads take a regular file of at most 4 MiB, through no link. The install and every build check `flags.json` with one function, which also asks for the keys `linker_scripts.holotape`, `crt0_defines.holotape-game` and `crt0_defines.holotape-utility`.
+- `robco build` reads `sdk.json` and `flags.json` of an installed package through no link and within 4 MiB, or fails with `package: manifest`.
+- An `https` URL in an index or in `firmware.base_url` holds only the characters U+0021 to U+007E, so a space or a character outside ASCII fails.
 - A `project.title` in `robco.toml` with a control character, below U+0020 or U+007F, fails with `manifest: title`.
 - A missing or bad `format` in `boot.json` fails with `package: format`.
 - `robco.toml` unknown keys are reported in file order, and a `build.backend` other than `robco` counts as one.
