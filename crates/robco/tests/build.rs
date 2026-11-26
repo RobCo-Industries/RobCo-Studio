@@ -836,19 +836,22 @@ fn a_warm_cache_builds_a_tape_with_no_index() {
 
 #[cfg(unix)]
 #[test]
-fn a_source_named_with_a_leading_at_builds_as_a_file() {
-    // gcc reads `@main.c` as a response file, so the plan passes `./@main.c`.
-    let f = Fixture::new("at-source");
+fn a_source_named_with_a_leading_dash_builds_as_a_file() {
+    // gcc reads `-main.c` as an option, so the plan passes `./-main.c`.
+    // `@`, which gcc reads as a response file, is no plain character.
+    let f = Fixture::new("dash-source");
     warm_cache(&f, "");
-    fs::rename(f.proj().join("src/main.c"), f.proj().join("@main.c")).unwrap();
-    with_sources(&f, r#"["@main.c"]"#);
+    fs::rename(f.proj().join("src/main.c"), f.proj().join("-main.c")).unwrap();
+    with_sources(&f, r#"["-main.c"]"#);
     let o = f.robco(&["build", "--json"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
     assert!(f.tape().is_file());
     let args = fs::read_to_string(f.dir.join("gcc.args")).unwrap();
     let args: Vec<&str> = args.lines().collect();
-    assert!(args.contains(&"./@main.c"), "{args:?}");
-    assert!(!args.contains(&"@main.c"), "{args:?}");
+    assert!(args.contains(&"./-main.c"), "{args:?}");
+    assert!(!args.contains(&"-main.c"), "{args:?}");
+    with_sources(&f, r#"["@main.c"]"#);
+    fails_with(&f, "manifest: path");
 }
 
 #[cfg(unix)]
@@ -1082,4 +1085,88 @@ fn a_wildcard_match_with_a_back_slash_is_manifest_sources() {
     assert!(s.contains("src/*.c: matches src/a\\\\b.c"), "{s}");
     assert!(steps(&o).is_empty(), "{:?}", steps(&o));
     assert!(!f.proj().join("build").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wildcard_match_that_is_no_plain_name_is_manifest_sources() {
+    let f = Fixture::new("not-plain");
+    for name in [
+        "my file.c",
+        "caf\u{e9}.c",
+        "aux.c",
+        "Con.c",
+        "COM0.c",
+        "a@b.c",
+        "a~1.c",
+    ] {
+        f.put(&format!("proj/src/{name}"), MAIN_C.as_bytes());
+        let o = f.robco(&["build", "--json"]);
+        assert_eq!(failure(&o), ("manifest: sources".to_owned(), 3), "{name}");
+        let s = String::from_utf8_lossy(&o.stdout);
+        assert!(s.contains("no plain name"), "{name}: {s}");
+        fs::remove_file(f.proj().join("src").join(name)).unwrap();
+    }
+    // A name that only another pattern would match is not looked at.
+    f.put("proj/src/my notes.txt", b"x");
+    passes_step_2(&f);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wildcard_match_that_is_not_utf8_is_manifest_sources() {
+    use std::os::unix::ffi::OsStrExt;
+    let f = Fixture::new("not-utf8-name");
+    let odd = f
+        .proj()
+        .join("src")
+        .join(std::ffi::OsStr::from_bytes(b"a\xff.c"));
+    if fs::write(&odd, MAIN_C).is_err() {
+        println!("skipped: this file system refuses a name that is not UTF-8");
+        return;
+    }
+    fails_with(&f, "manifest: sources");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_icon_spelled_in_another_case_is_manifest_icon() {
+    let f = Fixture::new("icon-case");
+    f.put("proj/Icon.bin", &[0u8; 128]);
+    with_icon(&f, "icon.bin");
+    let o = f.robco(&["build", "--json"]);
+    assert_eq!(failure(&o), ("manifest: icon".to_owned(), 3));
+    with_icon(&f, "Icon.bin");
+    passes_step_2(&f);
+    // A folder above the icon is held to its spelling too.
+    f.put("proj/Art/icon.bin", &[0u8; 128]);
+    with_icon(&f, "art/icon.bin");
+    fails_with(&f, "manifest: icon");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_source_folder_spelled_in_another_case_is_manifest_sources() {
+    let f = Fixture::new("dir-case");
+    with_sources(&f, r#"["SRC/*.c"]"#);
+    fails_with(&f, "manifest: sources");
+    with_sources(&f, r#"["Src/main.c"]"#);
+    fails_with(&f, "manifest: sources");
+    with_sources(&f, r#"["src/Main.c"]"#);
+    fails_with(&f, "manifest: sources");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_sources_that_differ_only_in_case_are_manifest_sources() {
+    let f = Fixture::new("src-case");
+    f.put("proj/src/Main.c", MAIN_C.as_bytes());
+    if fs::read_dir(f.proj().join("src")).unwrap().count() < 2 {
+        println!("skipped: this file system folds case");
+        return;
+    }
+    let o = f.robco(&["build", "--json"]);
+    assert_eq!(failure(&o), ("manifest: sources".to_owned(), 3));
+    let s = String::from_utf8_lossy(&o.stdout);
+    assert!(s.contains("differ only in case"), "{s}");
 }

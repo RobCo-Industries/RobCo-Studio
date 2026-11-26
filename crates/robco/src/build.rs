@@ -30,7 +30,7 @@ use std::process::Command;
 use studio_core::install::{self, Cached, LocalFiles, Phase, Pin, Progress, sha256_hex};
 use studio_core::manifest::{self, Manifest, ManifestError, OnDisk};
 use studio_core::plan::{self, BuildPlan, Host, PlanError, PlanInput, Step};
-use studio_core::resolve::index::{Index, IndexPackage};
+use studio_core::resolve::index::{Index, IndexPackage, is_plain_name};
 use studio_core::resolve::lock::{self, Installed, LockedPackage, LockedTool, Resolution};
 use studio_core::resolve::sdk_json::{self, SdkJson};
 use studio_core::resolve::{self, Abi, PIPOS, Target};
@@ -264,7 +264,16 @@ fn read_project(root: &Path) -> Result<Project, Failure> {
     let icon = match &manifest.project.icon {
         None => None,
         Some(rel) => {
-            let data = match manifest_file(root, "project.icon", rel)? {
+            let found = match manifest_file(root, "project.icon", rel)? {
+                // Rule 6: a name spelled in another case names nothing.
+                Found::File(_) | Found::NotFile if !spelled_as_on_disk(root, rel)? => {
+                    return Err(manifest_failure(&ManifestError::Icon(format!(
+                        "{rel}: missing, or spelled in another case than its folder holds it"
+                    ))));
+                }
+                f => f,
+            };
+            let data = match found {
                 Found::Missing => None,
                 Found::NotFile => {
                     return Err(manifest_failure(&ManifestError::Icon(format!(
@@ -361,6 +370,16 @@ fn plan_sources(root: &Path, patterns: &[String]) -> Result<(Vec<String>, Vec<St
         } else {
             resolve(root, "build.sources", rel)?
         };
+        // Rule 6 for the folders of a pattern: spelled as on disk, else
+        // the pattern matches nothing.
+        if dir.is_some() && !spelled_as_on_disk(root, rel)? {
+            return Err(Failure::new(
+                "manifest: sources",
+                format!(
+                    "{pattern}: matches nothing: {rel} is spelled in another case than its folder holds it"
+                ),
+            ));
+        }
         let mut matched = Vec::new();
         if let Some(dir) = dir.filter(|d| d.is_dir()) {
             list_dir(root, &dir, rel, std::slice::from_ref(pattern), &mut matched)?;
@@ -387,7 +406,59 @@ fn plan_sources(root: &Path, patterns: &[String]) -> Result<(Vec<String>, Vec<St
     files.dedup();
     let refs: Vec<&str> = files.iter().map(String::as_str).collect();
     let list = manifest::expand_sources(patterns, &refs).map_err(|e| manifest_failure(&e))?;
+    // No two sources differ only in case, by "Syntax" of
+    // STUDIO_PROJECT.md. Their folders count too: a file system that folds
+    // case cannot hold `Src/a.c` and `src/b.c` apart either.
+    if let Some((a, b)) = resolve::case_clash(list.iter().map(|s| (s.as_str(), true))) {
+        return Err(Failure::new(
+            "manifest: sources",
+            format!("{a} and {b} differ only in case"),
+        ));
+    }
     Ok((files, list))
+}
+
+/// A matched name that breaks rule 4 of "Syntax": `manifest: sources`,
+/// with the pattern and the file.
+fn not_plain(patterns: &[String], path: &str) -> Failure {
+    Failure::new(
+        "manifest: sources",
+        format!(
+            "{}: matches {path}, whose name is no plain name: only A to Z, a to z, 0 to 9, ., _, - and +, no dot at the end and no device name",
+            patterns.join(", ")
+        ),
+    )
+}
+
+/// Rule 6 of "Syntax": every component of `rel` equals, byte for byte, a
+/// name that a listing of its folder gives. The tool compares the names
+/// itself, since a file system that folds case opens `Draw.c` for
+/// `draw.c`. An empty `rel` is the root. A folder the host refuses to list
+/// is `io: read`, and a missing one gives `false`.
+fn spelled_as_on_disk(root: &Path, rel: &str) -> Result<bool, Failure> {
+    let mut dir = root.to_path_buf();
+    for part in rel.split('/').filter(|p| !p.is_empty()) {
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                return Ok(false);
+            }
+            Err(e) => return Err(read_failure(&dir, &e)),
+        };
+        let mut found = false;
+        for entry in entries {
+            let entry = entry.map_err(|e| read_failure(&dir, &e))?;
+            if entry.file_name().as_encoded_bytes() == part.as_bytes() {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Ok(false);
+        }
+        dir.push(part);
+    }
+    Ok(true)
 }
 
 /// The regular files of one folder, not of its subfolders, a link to a
@@ -408,10 +479,12 @@ fn list_dir(
     let entries = fs::read_dir(dir).map_err(|e| read_failure(dir, &e))?;
     for entry in entries {
         let entry = entry.map_err(|e| read_failure(dir, &e))?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            // A name that is not UTF-8 cannot match a pattern.
-            continue;
-        };
+        // A name that is not UTF-8 is matched in its lossy form, so a
+        // pattern that matches it fails below and never skips it in
+        // silence.
+        let utf8 = entry.file_name().to_str().is_some();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let plain = is_plain_name(&name);
         let project_path = if rel.is_empty() {
             name
         } else {
@@ -423,21 +496,14 @@ fn list_dir(
         {
             continue;
         }
+        if !utf8 {
+            return Err(not_plain(patterns, &project_path));
+        }
         match manifest_file(root, "build.sources", &project_path)? {
-            // The path rules of STUDIO_PROJECT.md bind what the manifest
-            // writes, and a name a `*` matches becomes a source path, an
-            // object path under `build/` and an argument. So it gets the
-            // rule that the separator is `/`: a `\\` would read as a
-            // separator on Windows and leaves the plan's outputs.
-            Found::File(_) if project_path.contains('\\') => {
-                return Err(Failure::new(
-                    "manifest: sources",
-                    format!(
-                        "{}: matches {project_path}, whose name holds \\, which a project path may not hold",
-                        patterns.join(", ")
-                    ),
-                ));
-            }
+            // Rule 4 of "Syntax" binds what a `*` matches too: the name
+            // becomes a source path, an object path under `build/` and an
+            // argument, and its bytes decide the link order.
+            Found::File(_) if !plain => return Err(not_plain(patterns, &project_path)),
             Found::File(_) => out.push(project_path),
             // A pattern without `*` names this one entry, so it must be a
             // file; a wildcard keeps only regular files, as the spec says.
