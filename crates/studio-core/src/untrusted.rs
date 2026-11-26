@@ -136,12 +136,34 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    fn scratch(name: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("studio-untrusted-{name}-{}", std::process::id()));
+    /// A folder of the test's own, removed on drop, so a failing test
+    /// cleans up too. The name holds the process and a counter.
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    fn scratch(name: &str) -> Scratch {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let d = std::env::temp_dir().join(format!(
+            "studio-untrusted-{name}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
-        d
+        Scratch(d)
     }
 
     #[test]
@@ -149,7 +171,6 @@ mod tests {
         let d = scratch("ok");
         fs::write(d.join("f"), b"four").unwrap();
         assert_eq!(read(&d.join("f"), 4).unwrap(), b"four");
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -159,7 +180,6 @@ mod tests {
         assert!(matches!(read(&d.join("f"), 4), Err(ReadError::TooLarge)));
         // The open refuses it before a byte is read.
         assert!(matches!(open(&d.join("f"), 4), Err(ReadError::TooLarge)));
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -171,7 +191,6 @@ mod tests {
         ));
         fs::create_dir(d.join("sub")).unwrap();
         assert!(read(&d.join("sub"), 4).is_err());
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[cfg(unix)]
@@ -182,7 +201,6 @@ mod tests {
         std::os::unix::fs::symlink(d.join("real"), d.join("link")).unwrap();
         assert!(File::open(d.join("link")).is_ok());
         assert!(matches!(read(&d.join("link"), 64), Err(ReadError::Link)));
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[cfg(unix)]
@@ -208,6 +226,5 @@ mod tests {
             .custom_flags(libc::O_NONBLOCK)
             .open(&fifo);
         assert!(matches!(got, Ok(Err(ReadError::NotFile))), "{got:?}");
-        let _ = fs::remove_dir_all(&d);
     }
 }

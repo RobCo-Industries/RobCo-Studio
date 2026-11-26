@@ -20,6 +20,42 @@ mod list;
 mod net;
 mod new;
 
+/// A folder of a unit test's own under the system's temp folder.
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    reason = "a test; a failed unwrap is a failed test"
+)]
+mod test_dir {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Removed on drop, so a failing test cleans up too. The name holds
+    /// the test's tag, the process and a counter, so tests running at
+    /// once never share one.
+    pub(crate) struct TempDir(pub(crate) PathBuf);
+
+    impl TempDir {
+        pub(crate) fn new(tag: &str) -> Self {
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let p = std::env::temp_dir().join(format!(
+                "robco-unit-{tag}-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::io::Write;

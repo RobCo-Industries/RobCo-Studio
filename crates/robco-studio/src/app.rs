@@ -2948,10 +2948,8 @@ mod tests {
     /// in front; a refused one changes nothing.
     #[test]
     fn the_front_table_is_what_run_and_the_menus_do() {
-        let d = std::env::temp_dir().join(format!("robco-front-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        let f = d.join("main.c");
+        let d = crate::store::tests::TempDir::new("front");
+        let f = d.0.join("main.c");
         let ctx = egui::Context::default();
         let mut items: Vec<menus::Item> =
             menus::menus().into_iter().flat_map(|m| m.items).collect();
@@ -3054,7 +3052,6 @@ mod tests {
             Verdict::Refused(ASKING)
         );
         assert_eq!(ADJUSTING, "Close the theme editor first.");
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     fn press(s: &mut Studio, ctx: &egui::Context, key: Key, modifiers: Modifiers) {
@@ -3075,10 +3072,8 @@ mod tests {
 
     #[test]
     fn editor_shortcuts_work_on_every_page() {
-        let d = std::env::temp_dir().join(format!("robco-keys-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        let f = d.join("main.c");
+        let d = crate::store::tests::TempDir::new("keys");
+        let f = d.0.join("main.c");
         std::fs::write(&f, b"old\n").unwrap();
         let ctx = egui::Context::default();
         let mut s = Studio::new(None);
@@ -3098,7 +3093,6 @@ mod tests {
         s.page = Page::Sdk;
         press(&mut s, &ctx, Key::W, Modifiers::COMMAND);
         assert!(s.editor.current().is_none());
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// A long status line takes the division's place first, then Position,

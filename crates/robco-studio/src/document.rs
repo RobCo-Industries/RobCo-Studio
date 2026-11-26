@@ -338,10 +338,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn named_pipe_is_refused_without_waiting() {
-        let d =
-            Gone(std::env::temp_dir().join(format!("robco-studio-fifo-{}", std::process::id())));
-        let _ = std::fs::remove_dir_all(&d.0);
-        std::fs::create_dir_all(&d.0).unwrap();
+        let d = scratch("fifo");
         let f = d.0.join("pipe");
         if !mkfifo(&f) {
             return;
@@ -353,9 +350,7 @@ pub(crate) mod tests {
 
     #[test]
     fn folder_is_refused() {
-        let d = Gone(std::env::temp_dir().join(format!("robco-studio-dir-{}", std::process::id())));
-        let _ = std::fs::remove_dir_all(&d.0);
-        std::fs::create_dir_all(&d.0).unwrap();
+        let d = scratch("dir");
         let r = within_time({
             let p = d.0.clone();
             move || Doc::open(1, &p, "d".into()).map(|d| d.text)
@@ -366,9 +361,7 @@ pub(crate) mod tests {
 
     #[test]
     fn file_over_the_limit_is_refused() {
-        let d = Gone(std::env::temp_dir().join(format!("robco-studio-big-{}", std::process::id())));
-        let _ = std::fs::remove_dir_all(&d.0);
-        std::fs::create_dir_all(&d.0).unwrap();
+        let d = scratch("big");
         let f = d.0.join("big.txt");
         let file = std::fs::File::create(&f).unwrap();
         file.set_len(MAX_FILE + 1).unwrap();
@@ -423,23 +416,25 @@ pub(crate) mod tests {
         assert_eq!(to_lf("a\r\nb\rc"), "a\nb\nc");
     }
 
-    fn scratch(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("robco-doc-{tag}-{}", std::process::id()));
+    /// A fresh folder of the test's own, named after its tag, the process
+    /// and a counter, so tests running at once never share one.
+    fn scratch(tag: &str) -> Gone {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let d = std::env::temp_dir().join(format!(
+            "robco-doc-{tag}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        d
+        Gone(d)
     }
 
     #[test]
     fn same_length_and_time_still_seen() {
-        struct Clean(PathBuf);
-        impl Drop for Clean {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let d = scratch("stamp");
-        let _clean = Clean(d.clone());
+        let g = scratch("stamp");
+        let d = &g.0;
         let f = d.join("main.c");
         std::fs::write(&f, b"abc\n").unwrap();
         let mut doc = Doc::open(1, &f, "main.c".into()).unwrap();
@@ -464,26 +459,27 @@ pub(crate) mod tests {
     #[test]
     fn failed_save_keeps_the_file() {
         use std::os::unix::fs::PermissionsExt;
-        let d = scratch("fail");
+        let g = scratch("fail");
+        let d = &g.0;
         let f = d.join("main.c");
         std::fs::write(&f, b"old\n").unwrap();
         let mut doc = Doc::open(1, &f, "main.c".into()).unwrap();
         doc.text = "new\n".into();
-        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o555)).unwrap();
         let r = doc.save();
-        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(r.is_err());
         assert!(doc.is_dirty());
         assert_eq!(std::fs::read(&f).unwrap(), b"old\n");
-        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
-        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(std::fs::read_dir(d).unwrap().count(), 1);
     }
 
     #[cfg(unix)]
     #[test]
     fn save_keeps_link_and_mode() {
         use std::os::unix::fs::PermissionsExt;
-        let d = scratch("link");
+        let g = scratch("link");
+        let d = &g.0;
         let real = d.join("real.c");
         let link = d.join("link.c");
         std::fs::write(&real, b"old\n").unwrap();
@@ -502,13 +498,12 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&real).unwrap(), b"new\n");
         let mode = std::fs::metadata(&real).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o640);
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// A read-only file is not replaced by a save.
     #[test]
     fn read_only_file_is_not_saved() {
-        let g = Gone(scratch("readonly"));
+        let g = scratch("readonly");
         let f = g.0.join("ro.c");
         std::fs::write(&f, b"old\n").unwrap();
         let mut doc = Doc::open(1, &f, "ro.c".into()).unwrap();

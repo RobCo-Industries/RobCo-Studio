@@ -1313,7 +1313,13 @@ mod replace_tests {
         }
     }
     fn folder(tag: &str) -> Gone {
-        let d = std::env::temp_dir().join(format!("robco-ed-{tag}-{}", std::process::id()));
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let d = std::env::temp_dir().join(format!(
+            "robco-ed-{tag}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         Gone(d)

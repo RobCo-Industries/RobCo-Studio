@@ -676,24 +676,23 @@ mod tests {
 
     #[test]
     fn a_failure_part_way_leaves_nothing() {
-        let cwd = std::env::temp_dir().join(format!("robco-unit-new-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&cwd);
+        let t = crate::test_dir::TempDir::new("new");
+        let cwd = &t.0;
         fs::create_dir_all(cwd.join("EMPTY")).unwrap();
         // The second file needs a folder where the first is a file.
         let files = [("a", b"1".to_vec()), ("a/b", b"2".to_vec())];
         for (name, empty) in [("PIPES", false), ("EMPTY", true)] {
-            let e = write_project(&cwd, name, &files, empty).unwrap_err();
+            let e = write_project(cwd, name, &files, empty).unwrap_err();
             assert_eq!(e.code, "io: write");
         }
-        let mut left: Vec<String> = fs::read_dir(&cwd)
+        let mut left: Vec<String> = fs::read_dir(cwd)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();
         // The empty folder the person had is kept.
         assert_eq!(left, vec!["EMPTY".to_owned()]);
-        write_project(&cwd, "EMPTY", &[("a/b", b"2".to_vec())], true).unwrap();
+        write_project(cwd, "EMPTY", &[("a/b", b"2".to_vec())], true).unwrap();
         assert_eq!(fs::read(cwd.join("EMPTY/a/b")).unwrap(), b"2");
-        let _ = fs::remove_dir_all(&cwd);
     }
 }

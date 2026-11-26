@@ -1021,8 +1021,8 @@ mod tests {
 
     #[test]
     fn a_package_file_that_is_a_folder_is_a_manifest_error() {
-        let p = std::env::temp_dir().join(format!("robco-unit-pkgdir-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&p);
+        let t = crate::test_dir::TempDir::new("pkgdir");
+        let p = &t.0;
         for name in ["sdk.json", "flags.json"] {
             fs::create_dir_all(p.join(name)).unwrap();
             let e = read_package_file(&p.join(name), name).unwrap_err();
@@ -1034,14 +1034,12 @@ mod tests {
             let e = read_package_file(&p.join("gone").join(name), name).unwrap_err();
             assert_eq!(e.code, "package: manifest", "{name}");
         }
-        let _ = fs::remove_dir_all(&p);
     }
 
     #[test]
     fn a_package_file_over_4_mib_is_a_manifest_error() {
-        let p = std::env::temp_dir().join(format!("robco-unit-pkgbig-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p).unwrap();
+        let t = crate::test_dir::TempDir::new("pkgbig");
+        let p = &t.0;
         let at = p.join("flags.json");
         let max = usize::try_from(install::MAX_MANIFEST).unwrap();
         fs::write(&at, vec![b' '; max]).unwrap();
@@ -1050,20 +1048,17 @@ mod tests {
         let e = read_package_file(&at, "flags.json").unwrap_err();
         assert_eq!(e.code, "package: manifest");
         assert!(e.detail.contains("holds more than"), "{}", e.detail);
-        let _ = fs::remove_dir_all(&p);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_package_file_that_is_a_link_is_not_followed() {
-        let p = std::env::temp_dir().join(format!("robco-unit-pkglink-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p).unwrap();
+        let t = crate::test_dir::TempDir::new("pkglink");
+        let p = &t.0;
         fs::write(p.join("real.json"), b"{}").unwrap();
         std::os::unix::fs::symlink(p.join("real.json"), p.join("flags.json")).unwrap();
         let e = read_package_file(&p.join("flags.json"), "flags.json").unwrap_err();
         assert_eq!(e.code, "package: manifest");
-        let _ = fs::remove_dir_all(&p);
     }
 
     #[test]
@@ -1126,6 +1121,8 @@ mod tests {
     impl Drop for Dir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+            // The folder `outside` makes next to it, if a test failed first.
+            let _ = fs::remove_dir_all(self.0.with_extension("outside"));
         }
     }
 
