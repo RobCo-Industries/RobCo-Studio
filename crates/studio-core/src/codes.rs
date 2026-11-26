@@ -13,6 +13,7 @@
 pub const CODES: &[(&str, u8)] = &[
     ("usage", 2),
     ("project: none", 3),
+    ("project: path", 3),
     ("manifest: syntax", 3),
     ("manifest: format", 3),
     ("manifest: unknown key", 3),

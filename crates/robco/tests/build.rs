@@ -1033,7 +1033,7 @@ fn a_project_folder_that_is_not_utf8_fails_before_anything_changes() {
     // The command runs in `proj`, a link, so its current folder is `odd`.
     std::os::unix::fs::symlink(&odd, f.proj()).unwrap();
     let o = f.robco(&["build", "--json"]);
-    assert_eq!(failure(&o), ("manifest: path".to_owned(), 3));
+    assert_eq!(failure(&o), ("project: path".to_owned(), 3));
     let detail = lines(&o)
         .into_iter()
         .find(|l| l["kind"] == "error")
@@ -1041,7 +1041,7 @@ fn a_project_folder_that_is_not_utf8_fails_before_anything_changes() {
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(detail.contains("must be valid UTF-8"), "{detail}");
+    assert!(detail.contains("must be valid Unicode text"), "{detail}");
     assert!(steps(&o).is_empty(), "{:?}", steps(&o));
     assert!(odd.join("build/TINY.HTP").is_file());
 }

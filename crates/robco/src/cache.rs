@@ -4,16 +4,39 @@
 //! `docs/spec/SDK_PACKAGE.md`.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 /// The cache folder, from the environment that `var` reads. The error is
 /// the detail of `cache: path`.
 ///
 /// `ROBCO_CACHE`, when set and not empty, is the folder itself and must be
-/// absolute. Otherwise the system's folder plus `robco`. The spec does not
-/// say what happens when that system folder has no value at all, such as
-/// `HOME` unset on Linux: this tool fails with `cache: path` too.
+/// absolute. Otherwise the system's folder plus `robco`. A system folder
+/// with no absolute value, such as `HOME` unset on Linux, fails too. So
+/// does a path that is not valid Unicode text, for every command.
 pub fn folder(var: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
+    let p = unchecked(var)?;
+    match non_unicode_part(&p) {
+        Some(part) => Err(format!(
+            "{}: the cache folder's path must be valid Unicode text, and {part} is not",
+            p.display()
+        )),
+        None => Ok(p),
+    }
+}
+
+/// The first component of `p` that is not valid Unicode text, shown
+/// lossily: bytes that are not UTF-8 on Unix, an unpaired surrogate on
+/// Windows.
+pub fn non_unicode_part(p: &Path) -> Option<String> {
+    p.components()
+        .map(Component::as_os_str)
+        .find(|c| c.to_str().is_none())
+        .map(|c| c.to_string_lossy().into_owned())
+}
+
+/// The cache folder by the table and `ROBCO_CACHE`, before the Unicode
+/// check.
+fn unchecked(var: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
     let set = |name: &str| var(name).filter(|v| !v.is_empty());
     if let Some(v) = set("ROBCO_CACHE") {
         let p = PathBuf::from(&v);
@@ -106,6 +129,19 @@ mod tests {
         assert_eq!(
             folder(with(&[("XDG_CACHE_HOME", "x"), ("HOME", "/h")])).unwrap(),
             PathBuf::from("/h/.cache/robco")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cache_path_that_is_not_unicode_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let bad = std::ffi::OsStr::from_bytes(b"/x/p\xffq");
+        let got = folder(|name| (name == "ROBCO_CACHE").then(|| bad.to_owned()));
+        let e = got.unwrap_err();
+        assert!(
+            e.contains("valid Unicode text, and p\u{fffd}q is not"),
+            "{e}"
         );
     }
 }
