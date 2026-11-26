@@ -208,10 +208,12 @@ pub fn parse_flags(bytes: &[u8]) -> Result<Flags, FlagsError> {
     })
 }
 
-/// The keys of `linker_scripts` that a format 1 build may look up.
+/// The keys of `linker_scripts` a tool requires, by the table of keys in
+/// "What a tool accepts in flags.json". A tool never looks up another key,
+/// `rom` included, but checks its value.
 pub const SCRIPT_KEYS: &[&str] = &["holotape"];
 
-/// The keys of `crt0_defines` that a format 1 build may look up.
+/// The keys of `crt0_defines` a tool requires, by the same table.
 pub const DEFINE_KEYS: &[&str] = &["holotape-game", "holotape-utility"];
 
 /// The one check of `flags.json`, by "Reading flags.json": the install of

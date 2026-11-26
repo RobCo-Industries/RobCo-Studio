@@ -489,7 +489,7 @@ pub fn covers(prefix: &str, path: &str) -> bool {
 
 /// The two rules of "Licences" that read `files` too: every path is
 /// covered by a prefix, and every identifier has its text
-/// `LICENSES/<identifier>.txt` in `files`. An entry that covers no path is
+/// `LICENSES/<identifier>.txt` in `files`. A prefix that covers no path is
 /// the checker's to refuse, not a tool's.
 fn check_licence_files(licences: &[Licence], files: &[FileEntry]) -> Result<(), Error> {
     if let Some(f) = files.iter().find(|f| {

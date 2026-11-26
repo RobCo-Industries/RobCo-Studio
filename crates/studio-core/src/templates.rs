@@ -484,8 +484,8 @@ pub trait TemplateFiles {
 /// In this order: every file in the order of `files`, with the tokens of
 /// each `substitute` file; then `robco.toml`, as it stands and then with
 /// each name in place of `@NAME@`, with its kind, icon and sources. The
-/// icon must not be a substitute file: `robco new` copies it as it stands. A token other than `@NAME@`
-/// is `templates: token`. Anything else is `templates: manifest`, naming
+/// icon must not be a substitute file: `robco new` copies it as it stands.
+/// A token other than `@NAME@` is `templates: token`. Anything else is `templates: manifest`, naming
 /// the file and the rule.
 pub fn validate_files(t: &Template, files: &mut dyn TemplateFiles) -> Result<(), Error> {
     let mut toml: Option<Vec<u8>> = None;
@@ -860,16 +860,13 @@ fn check_not_reserved(key: &str, path: &str) -> Result<(), Error> {
 
 /// The path rules of a template `path`, by "templates.json": rules 1 to 4
 /// of a manifest path through [`manifest::check_relative_path`], so every
-/// component is a plain name, then no component that starts with `-` and
-/// no token.
+/// component is a plain name, then no component that starts with `-`.
+/// `@` is no plain character, so the plain rule refuses a token first.
 fn check_path(key: &str, path: &str) -> Result<(), Error> {
     manifest::check_relative_path(key, path).map_err(|e| Error::list(e.detail()))?;
     let bad = |why: &str| Err(Error::list(format!("{key}: {path:?}: {why}")));
     if path.split('/').any(|part| part.starts_with('-')) {
         return bad("a component starts with -");
-    }
-    if !tokens(path.as_bytes()).is_empty() {
-        return bad("a path holds no token");
     }
     Ok(())
 }
