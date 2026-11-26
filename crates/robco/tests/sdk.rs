@@ -1000,17 +1000,20 @@ impl Pipos {
         self.index.push((ptr, Some(to.clone())));
         self.sdk(ptr, to)
     }
+    /// The JSON file at `path` with one value set, so edits add up.
+    fn json(self, path: &str, ptr: &str, to: Option<Value>) -> Self {
+        let now = self.files.iter().find(|f| f.0 == path).unwrap();
+        let mut v: Value = serde_json::from_slice(&now.1).unwrap();
+        set_at(&mut v, ptr, to);
+        self.file(path, v.to_string().as_bytes())
+    }
     /// `flags.json` with one value set.
     fn flags(self, ptr: &str, to: Option<Value>) -> Self {
-        let mut v: Value = serde_json::from_slice(FLAGS).unwrap();
-        set_at(&mut v, ptr, to);
-        self.file("flags.json", v.to_string().as_bytes())
+        self.json("flags.json", ptr, to)
     }
     /// `boot.json` with one value set.
     fn boot(self, ptr: &str, to: Option<Value>) -> Self {
-        let mut v: Value = serde_json::from_slice(BOOT).unwrap();
-        set_at(&mut v, ptr, to);
-        self.file("boot.json", v.to_string().as_bytes())
+        self.json("boot.json", ptr, to)
     }
     /// A listed path whose file the archive lacks.
     fn listed_absent(mut self, path: &str) -> Self {
@@ -1081,6 +1084,23 @@ fn pipos_cases() -> Vec<(&'static str, Pipos, Option<&'static str>)> {
         ("a licence entry that covers nothing", Pipos::spec().sdk("/licences/1/paths/0", json!("boot/NONE.IMG")), None),
         ("a licence list other than the one of pipos", Pipos::spec().sdk("/licences", json!([{"paths": [""], "spdx": "MIT"}])), None),
         ("built_from names other repositories", Pipos::spec().sdk("/built_from/1/repo", json!("Other")), None),
+        // The closed table of "The package checker": what the checker
+        // refuses and a tool installs.
+        ("built_from in the other order", Pipos::spec().sdk("/built_from", json!([
+            {"repo": "RobCo-Core", "commit": "2222222222222222222222222222222222222222"},
+            {"repo": "Pip-OS", "commit": "1111111111111111111111111111111111111111"}
+        ])), None),
+        ("built_from names two other repositories", Pipos::spec().sdk("/built_from/0/repo", json!("Other")).sdk("/built_from/1/repo", json!("Else")), None),
+        ("a header named pipos.h", Pipos::spec().file("include/pipos/pipos.h", b"h\n"), None),
+        ("a firmware file name", Pipos::spec().file("docs/start.elf", b"f\n"), None),
+        ("a text of the build machine", Pipos::spec().file("docs/NOTES.md", b"/home/builder/pipos\n"), None),
+        ("a GPL identifier", Pipos::spec().file("LICENSES/GPL-2.0-only.txt", b"t\n").sdk("/licences/1/spdx", json!("GPL-2.0-only")), None),
+        ("a key twice in flags.json", Pipos::spec().file("flags.json", &{ let mut b = b"{\"format\": 9,".to_vec(); b.extend(&FLAGS[1..]); b }), None),
+        ("flags.json without rom keys", Pipos::spec().flags("/linker_scripts/rom", None).flags("/crt0_defines/rom", None), None),
+        ("flags.json with one more key in each object", Pipos::spec().flags("/linker_scripts/later", Some(json!("lib/rom.ld"))).flags("/crt0_defines/later", Some(json!(["LATER=1"]))), None),
+        ("{sd} in another argument list", Pipos::spec().boot("/common/0", Some(json!("file={sd}"))), None),
+        ("a bad value under one more key", Pipos::spec().flags("/linker_scripts/later", Some(json!("../x.ld"))), m),
+        ("a bad define under one more key", Pipos::spec().flags("/crt0_defines/later", Some(json!(["LATER=a;b"]))), m),
         ("flags.json at its limit", Pipos::spec().file("flags.json", &{ let mut b = pad(FLAGS); b.pop(); b }), None),
         ("the old licence layout", Pipos::spec().without("LICENSES/LicenseRef-FatFs.txt").without("LICENSES/LicenseRef-Fixedsys-Excelsior.txt").sdk("/licences", json!([{"paths": [""], "spdx": "MIT"}])), m),
         ("a layout file not listed", Pipos::spec().unlist("boot.json"), m),
@@ -1156,4 +1176,51 @@ fn sdk_install_gives_each_pipos_package_its_verdict() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The kinds row of the checker's closed table: the checker refuses a
+/// package that is neither `pipos` nor `templates`, and a tool installs
+/// it. The archive's name is not `<name>-<version>.zip` either.
+#[test]
+fn sdk_install_takes_a_package_of_another_kind() {
+    let mut f = Fixture::new("other-kind");
+    let mit = b"MIT licence text\n";
+    let sdk = json!({
+        "format": 1,
+        "name": "extras",
+        "version": "0.2.0",
+        "built_from": [{"repo": "Extras", "commit": "4444444444444444444444444444444444444444"}],
+        "formats": {"rimg": 1},
+        "requires": [],
+        "licences": [{"paths": [""], "spdx": "MIT"}],
+        "files": [{"path": "LICENSES/MIT.txt", "size": mit.len(), "sha256": sha256_hex(mit)}]
+    });
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    z.start_file("sdk.json", opts()).unwrap();
+    z.write_all(sdk.to_string().as_bytes()).unwrap();
+    z.start_file("LICENSES/MIT.txt", opts()).unwrap();
+    z.write_all(mit).unwrap();
+    let zip = z.finish().unwrap().into_inner();
+    f.put("archives/extras.zip", &zip);
+    let entry = json!({
+        "name": "extras",
+        "version": "0.2.0",
+        "requires": [],
+        "formats": {"rimg": 1},
+        "url": "archives/extras.zip",
+        "size": zip.len(),
+        "sha256": sha256_hex(&zip)
+    });
+    f.index["packages"].as_array_mut().unwrap().push(entry);
+    f.write_index();
+    let out = f.robco(&[
+        "sdk",
+        "install",
+        "extras",
+        "--index",
+        "index.json",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stdout));
+    assert!(f.cache().join("packages/extras/0.2.0").exists());
 }

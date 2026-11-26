@@ -1582,6 +1582,19 @@ fn verdict_cases() -> Vec<(&'static str, Pkg, bool)> {
         ("a raw icon of 128 bytes with @NAME@, copied", Pkg::spec().without("holotape-c/icon.pbm").with("holotape-c/icon.pbm", &raw), true),
         ("sources that match nothing", Pkg::spec().toml("src/*.c", "lib/*.c"), false),
         ("sources that match a file not .c", Pkg::spec().toml("src/*.c", "tests/*"), false),
+        // The closed table of "The package checker": what the checker
+        // refuses and a tool installs. Every row's archive is also named
+        // `templates.zip`, not `<name>-<version>.zip`, which a tool takes.
+        ("holotape-c unlike the spec's", Pkg::edit("draws one screen", "draws two screens"), true),
+        ("a key twice in templates.json", Pkg::edit("\"kind\": \"holotape\",", "\"kind\": \"other\", \"kind\": \"holotape\","), true),
+        ("a licence prefix that covers no path", Pkg::spec().set("licences", json!([{"paths": ["", "nothing"], "spdx": "MIT"}])), true),
+        ("a firmware file name", Pkg::edit("{\"path\": \"icon.pbm\"", "{\"path\": \"bootcode.bin\", \"substitute\": false},\n        {\"path\": \"icon.pbm\"").with("holotape-c/bootcode.bin", b"x\n"), true),
+        ("a text of the build machine", Pkg::spec().without("holotape-c/src/main.c").with("holotape-c/src/main.c", b"/* /home/builder/reel */\n"), true),
+        ("robco.toml in a form only TOML 1.1 has", Pkg::spec().toml("title = \"@NAME@\"", "title = \"@NAME@ \\x41\""), true),
+        ("a scenario file in a form only TOML 1.1 has", Pkg::spec().without("holotape-c/tests/start.toml").with("holotape-c/tests/start.toml", START_TOML.replace("tape: ready", "tape: \\x41").as_bytes()), true),
+        ("a scenario file that is no scenario", Pkg::spec().without("holotape-c/tests/start.toml").with("holotape-c/tests/start.toml", b"x = = 1\n"), true),
+        ("a scenario name that is not one", Pkg::edit("{\"path\": \"tests/golden/", "{\"path\": \"tests/Begin.toml\", \"substitute\": false},\n        {\"path\": \"tests/golden/").with("holotape-c/tests/Begin.toml", b"x\n"), true),
+        ("a golden image marked substitute", Pkg::edit("{\"path\": \"tests/golden/start/ready.png\", \"substitute\": false}", "{\"path\": \"tests/golden/start/ready.png\", \"substitute\": true}").without("holotape-c/tests/golden/start/ready.png").with("holotape-c/tests/golden/start/ready.png", b"\x89PNG\r\n\x1a\n"), true),
         ("sdk.json at its limit", Pkg::spec().pad(max), true),
         ("id with no folder", Pkg::json(&two_ids_json()), false),
         ("extra root file", Pkg::spec().with("README.txt", b"x\n"), false),
