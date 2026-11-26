@@ -157,19 +157,15 @@ pub enum IndexSource {
     Https,
 }
 
-/// The form of a `url`: `https://`, or in a local index a relative path by
-/// the path rules of "The archive".
+/// The form of a `url`, by "URLs and paths in an index": `https://` and
+/// one or more characters from U+0021 to U+007E, or in a local index a
+/// plain path. So an `https` URL holds no space, no control character and
+/// nothing outside ASCII.
 pub fn is_url(s: &str, source: IndexSource) -> bool {
     match s.strip_prefix("https://") {
-        Some(rest) => !rest.is_empty() && !s.chars().any(is_control),
+        Some(rest) => !rest.is_empty() && rest.bytes().all(|b| matches!(b, 0x21..=0x7e)),
         None => source == IndexSource::Local && is_archive_path(s),
     }
-}
-
-/// A character below U+0020, or U+007F. No system opens a path that holds
-/// one, and no URL holds one.
-fn is_control(c: char) -> bool {
-    c < '\u{20}' || c == '\u{7f}'
 }
 
 /// A plain path by "Plain names" of `SDK_PACKAGE.md`: one or more

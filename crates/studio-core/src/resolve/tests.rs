@@ -1565,6 +1565,9 @@ fn resolve_https_url_needs_a_rest_and_no_control_character() {
         "https://x/\0.zip",
         "https://x/\t.zip",
         "https://x/\u{7f}",
+        "https://x/a b.zip",
+        "https://x/caf\u{e9}.zip",
+        "https://x/\u{a0}",
     ] {
         assert!(!index::is_url(bad, IndexSource::Local), "{bad:?}");
     }
