@@ -1182,8 +1182,8 @@ fn pipos_cases() -> Vec<(&'static str, Pipos, Option<&'static str>)> {
         ("an extra word after a core", Pipos::spec().boot("/boards/raspi3b/modes/svc/33", Some(json!("loader,addr=0x80000,cpu-num=3,x=1"))), m),
         ("another option in a mode", Pipos::spec().boot("/boards/raspi0/modes/svc/0", Some(json!("-kernel"))), m),
         ("an empty mode, as the checker", Pipos::spec().boot("/boards/raspi0/modes/svc", Some(json!([]))), None),
-        ("an unknown mode the reader ignores", Pipos::spec().boot("/boards/raspi0/modes/evil", Some(json!([1]))), None),
-        ("an unknown board key the reader ignores", Pipos::spec().boot("/boards/raspi0/note", Some(json!(1))), None),
+        ("an unknown mode, refused as the spec says", Pipos::spec().boot("/boards/raspi0/modes/evil", Some(json!([1]))), m),
+        ("an unknown key of a board entry the reader ignores", Pipos::spec().boot("/boards/raspi0/note", Some(json!(1))), None),
     ]
 }
 

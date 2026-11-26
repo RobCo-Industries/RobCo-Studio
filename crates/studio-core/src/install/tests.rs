@@ -2254,3 +2254,86 @@ fn an_archive_of_many_entries_checks_fast() {
     let e = refused(&d, r, "package: archive");
     assert!(e.contains("only in case"), "{e}");
 }
+
+/// The refused examples of "What a tool accepts in boot.json", and a key
+/// of `modes` the reader does not know: an install refuses each with
+/// `package: manifest` and keeps nothing. A key it does not know in a
+/// board entry is ignored.
+#[test]
+fn install_holds_boot_json_to_the_closed_forms() {
+    use serde_json::{Value, json};
+    let svc = "/boards/raspi0/modes/svc";
+    let rows: Vec<(String, Value, bool)> = vec![
+        (svc.into(), json!(["-kernel"]), false),
+        ("/common/1".into(), json!("gtk"), false),
+        ("/common".into(), json!(["-monitor"]), false),
+        (
+            "/sd/1".into(),
+            json!("if=sd,format=raw,file=/somewhere/else.img"),
+            false,
+        ),
+        (
+            format!("{svc}/1"),
+            json!("loader,file={stub},addr=0x8000,force-raw=on"),
+            false,
+        ),
+        (
+            format!("{svc}/5"),
+            json!("loader,addr=0x7f02,data=0x00000000,data-len=4"),
+            false,
+        ),
+        (
+            format!("{svc}/5"),
+            json!("loader,addr=0x7F00,data=0x00000000,data-len=4"),
+            false,
+        ),
+        (
+            svc.into(),
+            json!(["-device", "loader,addr=0x80000,cpu-num=4"]),
+            false,
+        ),
+        (
+            "/boards/raspi0/qemu".into(),
+            json!("/opt/tools/qemu-system-arm"),
+            false,
+        ),
+        ("/boards/raspi0/machine".into(), json!("raspi2b"), false),
+        ("/boards/virt".into(), json!({}), false),
+        ("/boards/raspi0/modes/later".into(), json!([]), false),
+        ("/boards/raspi0/later".into(), json!(1), true),
+    ];
+    for (ptr, to, passes) in rows {
+        let mut v: Value = serde_json::from_slice(BOOT).unwrap();
+        let (parent, key) = ptr.rsplit_once('/').unwrap();
+        match v.pointer_mut(parent).unwrap() {
+            Value::Array(a) => a[key.parse::<usize>().unwrap()] = to,
+            Value::Object(o) => {
+                o.insert(key.into(), to);
+            }
+            _ => panic!("{ptr}: bad row"),
+        }
+        let boot = v.to_string();
+        let all: Vec<(&str, &[u8])> = pipos_files()
+            .into_iter()
+            .map(|(p, b)| {
+                if p == "boot.json" {
+                    (p, boot.as_bytes())
+                } else {
+                    (p, b)
+                }
+            })
+            .collect();
+        let d = Dir::new("pipos-boot");
+        let (bytes, e) = pipos_zip(&all, &all);
+        let r = install_pipos(&d, &bytes, &e);
+        if passes {
+            assert_eq!(r, Ok(State::Installed), "{ptr}");
+            continue;
+        }
+        let err = r.unwrap_err();
+        assert_eq!(err.error_code(), "package: manifest", "{ptr}: {err}");
+        assert!(err.to_string().contains("boot.json"), "{ptr}: {err}");
+        let pkg = package_dir(&d.cache(), "pipos", "1.4.0").unwrap();
+        assert!(!pkg.exists() && d.temp_is_empty(), "{ptr}");
+    }
+}

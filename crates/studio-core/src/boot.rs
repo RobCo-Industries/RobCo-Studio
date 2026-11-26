@@ -12,8 +12,9 @@
 //! Boards, programs, modes and arguments are closed: the parser holds them
 //! to the forms of RobCo-Core's package checker, `tools/sdk_check.py`, and
 //! keeps each as a typed value. So the command line holds no string the
-//! parser did not check. A key of an object that the reader does not know
-//! is ignored, as the spec says for a tool, where the checker refuses it.
+//! parser did not check. A key the reader does not know is ignored in the
+//! top object and in a board entry, as the spec says for a tool, where the
+//! checker refuses it. In `boards` and in `modes` such a key is refused.
 //!
 //! The order of the command line is the spec's:
 //!
@@ -369,8 +370,9 @@ fn not_allowed(at: impl Into<String>, value: &str) -> BootError {
     }
 }
 
-/// Reads the text of a `boot.json`. A key of an object that the reader does
-/// not know is ignored. Board keys, names and arguments are closed.
+/// Reads the text of a `boot.json`. A key the reader does not know is
+/// ignored in the top object and in a board entry. Board keys, mode keys,
+/// names and arguments are closed.
 pub fn parse(text: &str) -> Result<BootFile, BootError> {
     let root: Value = serde_json::from_str(text).map_err(|e| BootError::Json(e.to_string()))?;
     if !root.is_object() {
@@ -430,9 +432,15 @@ pub fn parse(text: &str) -> Result<BootFile, BootError> {
         if modes_value.contains_key("hyp") && !machine.has_hyp() {
             return Err(not_allowed(format!("{at}.modes"), "hyp"));
         }
+        // Only `svc` and `hyp` exist. A key of `modes` is closed, so any
+        // other key is refused.
+        if let Some(k) = modes_value
+            .keys()
+            .find(|k| ModeName::from_name(k).is_none())
+        {
+            return Err(not_allowed(format!("{at}.modes"), k));
+        }
         let mut modes = BTreeMap::new();
-        // Only `svc` and `hyp` exist. Any other key is a field the reader
-        // does not know, so it is dropped unread.
         for mode in [ModeName::Svc, ModeName::Hyp] {
             if !modes_value.contains_key(mode.name()) {
                 continue;
@@ -968,13 +976,22 @@ mod tests {
         assert_eq!(e.error_code(), "package: format");
     }
 
+    /// An unknown key is ignored in the top object and in a board entry,
+    /// and refused in `boards` and in `modes`.
     #[test]
-    fn an_unknown_key_of_an_object_is_ignored() {
+    fn an_unknown_key_is_ignored_only_at_the_top_and_in_a_board() {
         let mut v: Value = serde_json::from_str(FIXTURE).unwrap();
         v["extra"] = serde_json::json!({"x": [1]});
         v["boards"]["raspi0"]["note"] = serde_json::json!(5);
-        v["boards"]["raspi0"]["modes"]["later"] = serde_json::json!([1]);
         assert_eq!(parse(&v.to_string()).unwrap(), file());
+        let e = parse(&with(
+            "/boards/raspi0/modes/later",
+            Some(serde_json::json!([])),
+        ))
+        .unwrap_err();
+        assert_eq!(e, not_allowed("boards.raspi0.modes", "later"));
+        let e = parse(&with("/boards/later", Some(serde_json::json!(1)))).unwrap_err();
+        assert_eq!(e, not_allowed("boards", "later"));
     }
 
     #[test]
@@ -1392,6 +1409,339 @@ mod tests {
                 with(svc, Some(json!(["-device"]))),
                 m,
             ),
+        ];
+        let mut wrong = Vec::new();
+        for (tag, text, want) in rows {
+            let got = parse(&text).err().map(|e| e.error_code());
+            if got != want {
+                wrong.push(format!("{tag}: want {want:?}, got {got:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The rows of `BOOT_VALUE_ROWS` and `BOOT_FIELDS` in RobCo-Core's
+    /// `tests/tools/test_sdk_check.py`, so this reader and the checker are
+    /// tested on the same rows. `None` passes. Then the refused examples
+    /// and the cases that stay allowed of "What a tool accepts in
+    /// boot.json" in `TESTING.md`.
+    #[test]
+    fn the_checker_rows_and_the_spec_examples_hold() {
+        use crate::codes::ErrorCode;
+        use serde_json::json;
+        let m = Some("package: manifest");
+        let f = Some("package: format");
+        let b0 = "/boards/raspi0";
+        let svc = "/boards/raspi0/modes/svc";
+        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+        let mut svc_list: Vec<Value> = fixture["boards"]["raspi0"]["modes"]["svc"]
+            .as_array()
+            .unwrap()
+            .clone();
+        svc_list.reverse();
+        let reordered = svc_list
+            .chunks(2)
+            .flat_map(|p| [p[1].clone(), p[0].clone()])
+            .collect::<Vec<_>>();
+        let rows: Vec<(&str, String, Option<&str>)> = vec![
+            // BOOT_VALUE_ROWS.
+            (
+                "qemu aarch64 passes",
+                with(&format!("{b0}/qemu"), Some(json!("qemu-system-aarch64"))),
+                None,
+            ),
+            (
+                "qemu other program",
+                with(&format!("{b0}/qemu"), Some(json!("qemu-system-x86_64"))),
+                m,
+            ),
+            (
+                "qemu with a path",
+                with(
+                    &format!("{b0}/qemu"),
+                    Some(json!("/usr/bin/qemu-system-arm")),
+                ),
+                m,
+            ),
+            (
+                "machine not the key",
+                with(&format!("{b0}/machine"), Some(json!("raspi2b"))),
+                m,
+            ),
+            (
+                "hyp on raspi0",
+                with(&format!("{b0}/modes/hyp"), Some(json!([]))),
+                m,
+            ),
+            (
+                "common option twice passes",
+                with(
+                    "/common",
+                    Some(json!(["-display", "none", "-display", "none"])),
+                ),
+                None,
+            ),
+            (
+                "common value",
+                with("/common", Some(json!(["-display", "gtk"]))),
+                m,
+            ),
+            (
+                "common no value",
+                with("/common", Some(json!(["-monitor"]))),
+                m,
+            ),
+            (
+                "sd other file",
+                with(
+                    "/sd",
+                    Some(json!(["-drive", "if=sd,format=raw,file=/etc/passwd"])),
+                ),
+                m,
+            ),
+            (
+                "mode other option",
+                with(svc, Some(json!(["-kernel", "x"]))),
+                m,
+            ),
+            (
+                "mode other device",
+                with(svc, Some(json!(["-device", "virtio-net"]))),
+                m,
+            ),
+            (
+                "mode stub elsewhere",
+                with(
+                    svc,
+                    Some(json!([
+                        "-device",
+                        "loader,file={stub},addr=0x8000,force-raw=on"
+                    ])),
+                ),
+                m,
+            ),
+            (
+                "mode host file",
+                with(
+                    svc,
+                    Some(json!(["-device", "loader,file=/x,addr=0x0,force-raw=on"])),
+                ),
+                m,
+            ),
+            (
+                "mode odd address",
+                with(
+                    svc,
+                    Some(json!([
+                        "-device",
+                        "loader,addr=0x7f02,data=0x00000000,data-len=4"
+                    ])),
+                ),
+                m,
+            ),
+            (
+                "mode core 4",
+                with(
+                    svc,
+                    Some(json!(["-device", "loader,addr=0x80000,cpu-num=4"])),
+                ),
+                m,
+            ),
+            (
+                "mode word passes",
+                with(
+                    svc,
+                    Some(json!([
+                        "-device",
+                        "loader,addr=0x7f00,data=0x00000001,data-len=4"
+                    ])),
+                ),
+                None,
+            ),
+            ("board not known", with("/boards/virt", Some(json!({}))), m),
+            // BOOT_FIELDS: a wrong type, a value outside the set, the field
+            // left out. A tool ignores an extra key in the top object and in
+            // a board entry, where the checker refuses it.
+            ("format wrong type", with("/format", Some(json!("1"))), f),
+            ("format outside", with("/format", Some(json!(2))), f),
+            ("format left out", with("/format", None), f),
+            (
+                "common wrong type",
+                with("/common", Some(json!("-display"))),
+                m,
+            ),
+            ("common outside", with("/common", Some(json!(["-S"]))), m),
+            ("common left out", with("/common", None), m),
+            ("sd wrong type", with("/sd", Some(json!([1]))), m),
+            (
+                "sd outside",
+                with("/sd", Some(json!(["-drive", "if=sd,file={sd}"]))),
+                m,
+            ),
+            ("sd left out", with("/sd", None), m),
+            ("boards wrong type", with("/boards", Some(json!([]))), m),
+            ("boards left out", with("/boards", None), m),
+            (
+                "qemu wrong type",
+                with(&format!("{b0}/qemu"), Some(json!(1))),
+                m,
+            ),
+            (
+                "qemu outside",
+                with(&format!("{b0}/qemu"), Some(json!("/bin/sh"))),
+                m,
+            ),
+            ("qemu left out", with(&format!("{b0}/qemu"), None), m),
+            (
+                "machine wrong type",
+                with(&format!("{b0}/machine"), Some(json!(1))),
+                m,
+            ),
+            (
+                "machine outside",
+                with(&format!("{b0}/machine"), Some(json!("virt"))),
+                m,
+            ),
+            ("machine left out", with(&format!("{b0}/machine"), None), m),
+            (
+                "default_mode wrong type",
+                with(&format!("{b0}/default_mode"), Some(json!(1))),
+                m,
+            ),
+            (
+                "default_mode outside",
+                with(&format!("{b0}/default_mode"), Some(json!("usr"))),
+                m,
+            ),
+            (
+                "default_mode left out",
+                with(&format!("{b0}/default_mode"), None),
+                m,
+            ),
+            (
+                "modes wrong type",
+                with(&format!("{b0}/modes"), Some(json!([]))),
+                m,
+            ),
+            ("modes left out", with(&format!("{b0}/modes"), None), m),
+            ("svc wrong type", with(svc, Some(json!("x"))), m),
+            (
+                "svc outside",
+                with(svc, Some(json!(["-kernel", "{image}"]))),
+                m,
+            ),
+            ("svc left out", with(svc, None), m),
+            ("extra key at the top", with("/later", Some(json!(1))), None),
+            (
+                "extra key in a board",
+                with(&format!("{b0}/later"), Some(json!(1))),
+                None,
+            ),
+            (
+                "extra key in modes",
+                with(&format!("{b0}/modes/later"), Some(json!(1))),
+                m,
+            ),
+            (
+                "extra key in boards",
+                with("/boards/later", Some(json!(1))),
+                m,
+            ),
+            // The refused examples of the spec.
+            ("-kernel in a mode", with(svc, Some(json!(["-kernel"]))), m),
+            (
+                "-display, then gtk",
+                with("/common/1", Some(json!("gtk"))),
+                m,
+            ),
+            (
+                "-monitor last in common",
+                with("/common", Some(json!(["-monitor"]))),
+                m,
+            ),
+            (
+                "a drive of another file",
+                with(
+                    "/sd/1",
+                    Some(json!("if=sd,format=raw,file=/somewhere/else.img")),
+                ),
+                m,
+            ),
+            (
+                "{stub} at 0x8000",
+                with(
+                    &format!("{svc}/1"),
+                    Some(json!("loader,file={stub},addr=0x8000,force-raw=on")),
+                ),
+                m,
+            ),
+            (
+                "an address no multiple of 4",
+                with(
+                    &format!("{svc}/5"),
+                    Some(json!("loader,addr=0x7f02,data=0x00000000,data-len=4")),
+                ),
+                m,
+            ),
+            (
+                "an upper case digit",
+                with(
+                    &format!("{svc}/5"),
+                    Some(json!("loader,addr=0x7F00,data=0x00000000,data-len=4")),
+                ),
+                m,
+            ),
+            (
+                "core 4",
+                with(
+                    svc,
+                    Some(json!(["-device", "loader,addr=0x80000,cpu-num=4"])),
+                ),
+                m,
+            ),
+            (
+                "qemu by a path",
+                with(
+                    &format!("{b0}/qemu"),
+                    Some(json!("/opt/tools/qemu-system-arm")),
+                ),
+                m,
+            ),
+            (
+                "machine raspi2b in raspi0",
+                with(&format!("{b0}/machine"), Some(json!("raspi2b"))),
+                m,
+            ),
+            ("a board virt", with("/boards/virt", Some(json!({}))), m),
+            // What the forms still allow.
+            (
+                "a word at another address",
+                with(
+                    &format!("{svc}/5"),
+                    Some(json!("loader,addr=0xfffffffc,data=0xffffffff,data-len=4")),
+                ),
+                None,
+            ),
+            (
+                "a core on another board",
+                with(
+                    svc,
+                    Some(json!(["-device", "loader,addr=0x80000,cpu-num=3"])),
+                ),
+                None,
+            ),
+            (
+                "the other program",
+                with("/boards/raspi3b/qemu", Some(json!("qemu-system-arm"))),
+                None,
+            ),
+            ("an empty list", with(svc, Some(json!([]))), None),
+            (
+                "a reordered list",
+                with(svc, Some(Value::from(reordered))),
+                None,
+            ),
+            ("the spec's example", FIXTURE.to_owned(), None),
         ];
         let mut wrong = Vec::new();
         for (tag, text, want) in rows {
