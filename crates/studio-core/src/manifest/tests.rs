@@ -773,7 +773,17 @@ fn rule_4_every_component_is_a_plain_name() {
 #[test]
 fn rule_4_sets_the_wildcard_aside() {
     let sources = |p: &str| parse(format!("{BASE}[build]\nsources = [\"{p}\"]\n").as_bytes());
-    for ok in ["src/*.c", "*.c", "src/a*b.c", "*", "src/*_x.c"] {
+    // The table of rule 4 in "Syntax", read with `_` for each `*`.
+    for ok in [
+        "src/*.c",
+        "*.c",
+        "src/a*b.c",
+        "*",
+        "src/*_x.c",
+        "*ux.c",
+        "con*.c",
+        "src/*ux.c",
+    ] {
         assert!(sources(ok).is_ok(), "{ok}");
     }
     // A wildcard does not hide a bad character, a dot at the end or a
@@ -782,6 +792,10 @@ fn rule_4_sets_the_wildcard_aside() {
         "src/* .c",
         "src/*.",
         "src/aux.*",
+        "aux.*",
+        "*.",
+        "my *.c",
+        "s*/main.c",
         "my src/*.c",
         "src/*\u{e9}.c",
     ] {

@@ -678,10 +678,10 @@ pub(crate) fn check_path(key: &str, path: &str, pattern: bool) -> Result<(), Man
         if part.contains('*') && (!pattern || i + 1 != parts.len()) {
             return fail("* is allowed only in the last component of a source pattern");
         }
-        // Rule 4: a plain name, with the wildcard set aside. A `*` stands
-        // for at least one plain character here, so `aux.*` and `*.` fail
-        // like every file they could match.
-        let name = part.replace('*', "a");
+        // Rule 4: a plain name, with `_` in the place of each `*`. `_`
+        // stands in no device name, so `*ux.c` passes, while `aux.*` and
+        // `*.` fail like every file they could match.
+        let name = part.replace('*', "_");
         if let Some(c) = name
             .chars()
             .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+')))
