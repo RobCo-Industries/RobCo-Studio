@@ -306,6 +306,25 @@ const BUILD_KEYS: &[&str] = &["backend", "sources"];
 /// Returns the first error found. The checks run in this order: syntax,
 /// `format`, unknown keys, then each key in the order of the spec's tables.
 pub fn parse(bytes: &[u8]) -> Result<Manifest, ManifestError> {
+    parse_as(bytes, false)
+}
+
+/// The token a template writes in place of the project name.
+pub const NAME_TOKEN: &str = "@NAME@";
+
+/// The bytes of a template's `robco.toml`, as they stand in the package,
+/// by "What the files of a template must hold" of `SDK_PACKAGE.md`.
+///
+/// It reads the file by the same rules and in the same order as [`parse`],
+/// with two differences. `project.name` is exactly `@NAME@`. The title
+/// keeps the form of a title with each `@NAME@` counted as 8 bytes, the
+/// longest name. Every other value is read as it stands, so a token there
+/// fails its own form. The name of the result is `@NAME@`.
+pub fn parse_template(bytes: &[u8]) -> Result<Manifest, ManifestError> {
+    parse_as(bytes, true)
+}
+
+fn parse_as(bytes: &[u8], template: bool) -> Result<Manifest, ManifestError> {
     let text = std::str::from_utf8(bytes).map_err(|e| ManifestError::Syntax {
         line: line_of(bytes, e.valid_up_to()),
         message: "not UTF-8".into(),
@@ -325,9 +344,18 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest, ManifestError> {
     let build = optional_table(&root, "build")?;
 
     let name = required_str(project, "project", "name")?;
-    check_name(name)?;
     let title = optional_str(project, "project", "title")?.unwrap_or("");
-    check_title(title)?;
+    if template {
+        if name != NAME_TOKEN {
+            return Err(ManifestError::Name(format!(
+                "{name:?}: a template holds exactly {NAME_TOKEN} here"
+            )));
+        }
+        check_title(&title.replace(NAME_TOKEN, &"N".repeat(MAX_NAME)))?;
+    } else {
+        check_name(name)?;
+        check_title(title)?;
+    }
     let version = parse_version(required_str(project, "project", "version")?)?;
     let kind = required_str(project, "project", "kind")?;
     let kind = match kind {

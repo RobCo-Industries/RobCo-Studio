@@ -59,35 +59,33 @@ pub const TEMP: &str = "tmp";
 /// The name of the manifest at the root of a package archive.
 const MANIFEST: &str = "sdk.json";
 
-// The bounds below are this file's own: the spec does not state them yet.
-// Each read of compressed data stops one byte past its bound.
+// The bounds below are those of "Limits", "Limits of a templates package"
+// and "Tool archives" of `SDK_PACKAGE.md`. Each read of compressed data stops one byte past its bound.
 
 /// The most bytes of `sdk.json`, for the installer and for every command
-/// that reads it from the cache. The spec does not state this limit yet.
+/// that reads it from the cache, by "Limits".
 pub const MAX_MANIFEST: u64 = 4 << 20;
 /// The most bytes of the `templates.json` of a `templates` package, for
-/// the installer and for `robco new`. The spec does not state this limit
-/// yet.
+/// the installer and for `robco new`, by "Limits of a templates package".
 pub const MAX_TEMPLATES_LIST: u64 = 1 << 20;
 /// The most bytes of one file of a template, for the installer and for
-/// `robco new`. The spec does not state this limit yet.
+/// `robco new`, by "Limits of a templates package".
 pub const MAX_TEMPLATE_FILE: u64 = 16 << 20;
 /// The most files of one template, for the installer and for `robco new`.
-/// The spec does not state this limit yet.
+/// By "Limits of a templates package".
 pub const MAX_TEMPLATE_FILES: u64 = 4096;
 /// The most bytes of one template, all its files together, for the
-/// installer and for `robco new`. The spec does not state this limit yet.
+/// installer and for `robco new`, by "Limits of a templates package".
 pub const MAX_TEMPLATE_BYTES: u64 = 64 << 20;
 /// The most bytes a tool archive may write, all entries together, and the
-/// most bytes of the tar stream of a tar.gz once ungzipped. The spec does
-/// not state this limit yet. The pinned compiler unpacks to about 1 GiB.
+/// most bytes of the tar stream of a tar.gz once ungzipped, by "Tool
+/// archives". The pinned compiler unpacks to about 1 GiB.
 const MAX_TOOL_BYTES: u64 = 8 << 30;
-/// The most entries of a tool archive. The spec does not state this limit
-/// yet.
+/// The most entries of a tool archive, by "Tool archives".
 const MAX_TOOL_ENTRIES: u64 = 400_000;
 /// The most bytes of a zip link target, and of the tar records between
 /// the data of two entries: headers, long names, long link targets and pax
-/// records. The spec does not state this limit yet.
+/// records, by "Tool archives".
 const MAX_META: u64 = 1 << 20;
 
 /// The bounds of one install, as parameters so that tests can use small
@@ -1081,9 +1079,11 @@ fn extract_package(
     // After the two checks above, so an unlisted entry or a listed one
     // that is absent keeps its own error. Before anything is extracted,
     // so before the install is recorded as finished.
-    if entry.name == resolve::TEMPLATES {
-        check_templates(&mut zip, &sdk, &files, &dirs, bytes.len() as u64, limits)?;
-    }
+    let templates = if entry.name == resolve::TEMPLATES {
+        check_templates(&mut zip, &sdk, &files, &dirs, bytes.len() as u64, limits)?
+    } else {
+        Vec::new()
+    };
 
     let outside = |n: &str| {
         bad(format!(
@@ -1131,7 +1131,56 @@ fn extract_package(
     if entry.name == resolve::PIPOS {
         check_pipos_files(out, limits.manifest)?;
     }
+    let mut from_zip = ZipFiles {
+        zip: &mut zip,
+        files: &files,
+        buf: Vec::new(),
+    };
+    for t in &templates {
+        templates::validate_files(t, &mut from_zip)
+            .map_err(|e| Error::Manifest(resolve::Error::PackageManifest(e.detail)))?;
+    }
     Ok(())
+}
+
+/// The files of a `templates` package, answered from the archive. Each
+/// entry must state the size the check saw, and no more than that size is
+/// read.
+struct ZipFiles<'a> {
+    zip: &'a mut zip::ZipArchive<File>,
+    files: &'a [PackageFile],
+    buf: Vec<u8>,
+}
+
+impl templates::TemplateFiles for ZipFiles<'_> {
+    fn read(
+        &mut self,
+        id: &str,
+        file: &templates::TemplateFile,
+    ) -> Result<&[u8], templates::Error> {
+        let name = format!("{id}/{}", file.path);
+        let fail = |why: String| templates::Error {
+            code: "templates: manifest",
+            detail: format!("{name}: {why}"),
+        };
+        let Some(at) = self.files.iter().find(|f| f.name == name) else {
+            return Err(fail("not in the archive".into()));
+        };
+        let mut zf = self
+            .zip
+            .by_index(at.index)
+            .map_err(|e| fail(format!("cannot be read: {e}")))?;
+        if zf.size() != file.size {
+            return Err(fail(format!("the archive states {} bytes", zf.size())));
+        }
+        self.buf.clear();
+        let n = copy_bounded(&mut zf, &mut self.buf, file.size)
+            .map_err(|e| fail(format!("cannot be read: {}", e.inner())))?;
+        if n != file.size {
+            return Err(fail(format!("holds {n} bytes, not {}", file.size)));
+        }
+        Ok(&self.buf)
+    }
 }
 
 /// The file of a `templates` package that lists its templates.
@@ -1145,10 +1194,12 @@ pub const TEMPLATES_LICENCES_DIR: &str = "LICENSES";
 /// only, so it must hold that file and holds nothing else.
 pub const TEMPLATES_LICENCES: &[&str] = &["MIT.txt"];
 
-/// A `templates` package, by [`templates::validate`], the check `robco
-/// new` makes too. The entries are the archive's, each file with the size
-/// `sdk.json` lists, which the hash of each file then holds to. Fails with
-/// `package: manifest`.
+/// A `templates` package, by [`templates::validate`], the part of the one
+/// check that reads no file of a template. `robco new` makes it too. The
+/// entries are the archive's, each file with the size `sdk.json` lists,
+/// which the hash of each file then holds to. Fails with `package:
+/// manifest`. Returns the templates, whose files the caller checks after
+/// the hashes.
 fn check_templates(
     zip: &mut zip::ZipArchive<File>,
     sdk: &sdk_json::SdkJson,
@@ -1156,7 +1207,7 @@ fn check_templates(
     dirs: &[String],
     manifest_size: u64,
     limits: Limits,
-) -> Result<(), Error> {
+) -> Result<Vec<templates::Template>, Error> {
     let bad = |d: String| Error::Manifest(resolve::Error::PackageManifest(d));
     let list = match files.iter().find(|f| f.name == TEMPLATES_LIST) {
         None => None,
@@ -1198,9 +1249,7 @@ fn check_templates(
         files: limits.template_files,
         bytes: limits.template_bytes,
     };
-    templates::validate(sdk, list.as_deref(), &entries, &tl)
-        .map(|_| ())
-        .map_err(|e| bad(e.detail))
+    templates::validate(sdk, list.as_deref(), &entries, &tl).map_err(|e| bad(e.detail))
 }
 
 /// The files of "Layout of pipos" that a `pipos` package must hold, but

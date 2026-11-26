@@ -9,9 +9,13 @@
 //! of the cached folder before it uses a template. One function, so a
 //! package the installer keeps is a package `robco new` accepts.
 //!
-//! What needs the bytes of a template file is left to the caller that
-//! reads them: the tokens of a file with `substitute` set to `true`, and
-//! the hash of each file against `sdk.json`. Everything else is here.
+//! The check has two parts, as "The one check" places them. [`validate`]
+//! reads no file of a template. [`validate_files`] reads the files of one
+//! template, by "What the files of a template must hold": the tokens of
+//! each `substitute` file, then `robco.toml`. It asks the caller for the
+//! bytes of a file through [`TemplateFiles`]: the installer answers from
+//! the archive, `robco new` from the cache. The hash of each file against
+//! `sdk.json` stays with the installer.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -84,8 +88,8 @@ impl Entry {
     }
 }
 
-/// The bounds a `templates` package keeps. The spec states none of them
-/// yet: they are this tool's own.
+/// The bounds a `templates` package keeps, by "Limits of a templates
+/// package".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// The most bytes of `sdk.json`.
@@ -120,6 +124,8 @@ pub struct Template {
     pub title: String,
     /// One sentence.
     pub description: String,
+    /// The `project.kind` of the manifest it writes.
+    pub kind: String,
     /// Its files, sorted by path in byte order.
     pub files: Vec<TemplateFile>,
 }
@@ -452,10 +458,103 @@ pub fn validate(
             id: t.id,
             title: t.title,
             description: t.description,
+            kind: t.kind,
             files,
         });
     }
     Ok(out)
+}
+
+/// Asks for the bytes of one file of a template that [`validate`] passed.
+pub trait TemplateFiles {
+    /// The bytes of `file` of the template `id`. The answer reads the file
+    /// as a regular file, never through a link, and reads no more than
+    /// `file.size`, the size the check saw and held to its limits. A file
+    /// of another size, or one that is no longer a regular file, fails
+    /// with `templates: manifest`. A host that refuses may fail with its
+    /// own code, which [`validate_files`] passes on.
+    fn read(&mut self, id: &str, file: &TemplateFile) -> Result<&[u8], Error>;
+}
+
+/// The part of the one check that reads the files of the template `t`, by
+/// "What the files of a template must hold". It reads each file as it
+/// stands in the package, before any substitution.
+///
+/// In this order: every file in the order of `files`, with the tokens of
+/// each `substitute` file; then `robco.toml`. A token other than `@NAME@`
+/// is `templates: token`. Anything else is `templates: manifest`, naming
+/// the file and the rule.
+pub fn validate_files(t: &Template, files: &mut dyn TemplateFiles) -> Result<(), Error> {
+    let mut toml: Option<Vec<u8>> = None;
+    for f in &t.files {
+        let bytes = files.read(&t.id, f)?;
+        if f.substitute
+            && let Some(tok) = tokens(bytes)
+                .into_iter()
+                .map(|r| &bytes[r])
+                .find(|tok| *tok != manifest::NAME_TOKEN.as_bytes())
+        {
+            return Err(Error {
+                code: "templates: token",
+                detail: format!(
+                    "{}/{}: holds the token {}, and only {} is known",
+                    t.id,
+                    f.path,
+                    String::from_utf8_lossy(tok),
+                    manifest::NAME_TOKEN
+                ),
+            });
+        }
+        if f.path == PROJECT_MANIFEST {
+            toml = Some(bytes.to_vec());
+        }
+    }
+    let bad = |why: String| Error::manifest(format!("{}/{PROJECT_MANIFEST}: {why}", t.id));
+    let Some(toml_file) = t.files.iter().find(|f| f.path == PROJECT_MANIFEST) else {
+        return Err(bad("the template lists no such file".into()));
+    };
+    let Some(toml) = toml else {
+        return Err(bad("the template lists no such file".into()));
+    };
+    if !toml_file.substitute {
+        return Err(bad("its substitute is false, and must be true".into()));
+    }
+    let m = manifest::parse_template(&toml).map_err(|e| bad(e.to_string()))?;
+    // A name written another way, such as with a TOML escape, is no token,
+    // so the tool would leave it as it stands. Reading the file once more
+    // with a name in place of each token refuses it.
+    let longest = "N".repeat(manifest::MAX_NAME);
+    let filled = String::from_utf8_lossy(&toml).replace(manifest::NAME_TOKEN, &longest);
+    match manifest::parse(filled.as_bytes()) {
+        Ok(f) if f.project.name == longest => {}
+        Ok(_) => return Err(bad("project.name does not become the name".into())),
+        Err(e) => return Err(bad(format!("with a name in place of @NAME@: {e}"))),
+    }
+    let kind = match m.project.kind {
+        manifest::Kind::Holotape => "holotape",
+    };
+    if kind != t.kind {
+        return Err(bad(format!(
+            "project.kind is {kind}, and {TEMPLATES_LIST} gives {}",
+            t.kind
+        )));
+    }
+    if let Some(icon) = &m.project.icon {
+        let Some(f) = t.files.iter().find(|f| f.path == *icon) else {
+            return Err(bad(format!(
+                "project.icon {icon} is no path of the template"
+            )));
+        };
+        let bytes = files.read(&t.id, f)?;
+        manifest::read_icon(icon, Some(bytes)).map_err(|e| bad(e.to_string()))?;
+    }
+    let paths: Vec<&str> = t.files.iter().map(|f| f.path.as_str()).collect();
+    manifest::expand_sources(&m.build.sources, &paths).map_err(|e| bad(e.to_string()))?;
+    // The scenario files under `tests/` and the golden images they name
+    // have rules of their own. This tool has no reader of scenario files
+    // yet, so it does not check them here. A template with no scenario
+    // file passes, as the spec says.
+    Ok(())
 }
 
 /// "Layout of templates": whether a `templates` package may hold `path`, a
@@ -483,6 +582,7 @@ struct RawTemplate {
     id: String,
     title: String,
     description: String,
+    kind: String,
     files: Vec<RawFile>,
 }
 
@@ -686,6 +786,7 @@ fn template(at: &str, v: &Value) -> Result<RawTemplate, Error> {
         id: id.to_owned(),
         title: title.to_owned(),
         description: description.to_owned(),
+        kind: kind.to_owned(),
         files,
     })
 }

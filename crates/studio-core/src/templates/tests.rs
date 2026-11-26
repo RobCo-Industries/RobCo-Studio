@@ -439,3 +439,153 @@ fn tokens_are_read_from_the_left() {
     let got: Vec<&[u8]> = tokens(b).into_iter().map(|r| &b[r]).collect();
     assert_eq!(got, vec![&b"@NAME@"[..], b"@A_B@"]);
 }
+
+/// The `robco.toml` of `holotape-c`, as RobCo-Reel's template holds it.
+const REEL_TOML: &str = "format = 1\n\n[project]\nname = \"@NAME@\"\ntitle = \"@NAME@\"\nversion = \"0.1.0\"\nkind = \"holotape\"\nsubtype = \"utility\"\nicon = \"icon.pbm\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.4\"\n\n[build]\nbackend = \"robco\"\nsources = [\"src/*.c\"]\n";
+
+/// The scenario of `holotape-c`, as RobCo-Reel's template holds it.
+const REEL_START: &str = "format = 1\n\n[[step]]\nexpect = \"tape: ready\"\n\n[[step]]\nscreen = \"ready\"\n\n[[step]]\ntap = \"select\"\n\n[[step]]\nexit = 0\n";
+
+/// A 32x32 `P1` icon in the shape of RobCo-Reel's: comment lines, then
+/// one row of pixels per line.
+fn reel_icon() -> Vec<u8> {
+    let mut s = String::from("P1\n# SPDX-License-Identifier: MIT\n# A test icon, 32x32.\n32 32\n");
+    for y in 0..32 {
+        let row: Vec<&str> = (0..32).map(|x| if x == y { "1" } else { "0" }).collect();
+        s.push_str(&row.join(" "));
+        s.push_str(" \n");
+    }
+    s.into_bytes()
+}
+
+/// Template files in memory, answered as the cache or the archive would.
+struct Mem(Vec<(String, bool, Vec<u8>)>);
+
+impl Mem {
+    /// The five files of `holotape-c`, in the shape of RobCo-Reel's.
+    fn reel() -> Self {
+        Self(vec![
+            ("icon.pbm".into(), false, reel_icon()),
+            ("robco.toml".into(), true, REEL_TOML.into()),
+            (
+                "src/main.c".into(),
+                false,
+                b"int pip_main(void) { return 0; }\n".to_vec(),
+            ),
+            (
+                "tests/golden/start/ready.png".into(),
+                false,
+                b"\x89PNG\r\n\x1a\n".to_vec(),
+            ),
+            ("tests/start.toml".into(), false, REEL_START.into()),
+        ])
+    }
+    fn toml(self, from: &str, to: &str) -> Self {
+        assert!(REEL_TOML.contains(from), "{from}");
+        self.put(
+            "robco.toml",
+            true,
+            REEL_TOML.replacen(from, to, 1).as_bytes(),
+        )
+    }
+    fn put(mut self, path: &str, substitute: bool, bytes: &[u8]) -> Self {
+        self.0.retain(|(p, _, _)| p != path);
+        self.0.push((path.into(), substitute, bytes.to_vec()));
+        self.0.sort();
+        self
+    }
+    fn without(mut self, path: &str) -> Self {
+        self.0.retain(|(p, _, _)| p != path);
+        self
+    }
+    fn template(&self) -> Template {
+        Template {
+            id: "holotape-c".into(),
+            title: "T".into(),
+            description: "D.".into(),
+            kind: "holotape".into(),
+            files: self
+                .0
+                .iter()
+                .map(|(p, s, b)| TemplateFile {
+                    path: p.clone(),
+                    substitute: *s,
+                    size: b.len() as u64,
+                })
+                .collect(),
+        }
+    }
+    fn check(&self) -> Result<(), Error> {
+        let t = self.template();
+        validate_files(&t, &mut MemFiles(self))
+    }
+}
+
+struct MemFiles<'a>(&'a Mem);
+
+impl TemplateFiles for MemFiles<'_> {
+    fn read(&mut self, _id: &str, file: &TemplateFile) -> Result<&[u8], Error> {
+        let (_, _, b) = self.0.0.iter().find(|(p, _, _)| *p == file.path).unwrap();
+        Ok(b)
+    }
+}
+
+#[test]
+fn the_files_of_reel_holotape_c_pass() {
+    Mem::reel().check().unwrap();
+    // No scenario, no icon: a template may hold neither.
+    let small = Mem::reel()
+        .without("icon.pbm")
+        .without("tests/start.toml")
+        .without("tests/golden/start/ready.png")
+        .toml("icon = \"icon.pbm\"\n", "");
+    small.check().unwrap();
+}
+
+/// Each rule of "What the files of a template must hold" that this tool
+/// reads, broken once: the code and a text the detail names.
+#[rustfmt::skip]
+#[test]
+fn each_file_rule_is_refused_with_its_code() {
+    let m = "templates: manifest";
+    let long = |n: usize| format!("title = \"@NAME@{}\"", "x".repeat(n));
+    let cases: Vec<(&str, Mem, &str, &str)> = vec![
+        ("another token", Mem::reel().toml("version", "# @TITLE@\nversion"), "templates: token", "@TITLE@"),
+        ("a token in a copied file is kept", Mem::reel().put("src/main.c", false, b"/* @TITLE@ */ int x;\n"), "", ""),
+        ("a token in another substitute file", Mem::reel().put("src/main.c", true, b"/* @TITLE@ */\n"), "templates: token", "src/main.c"),
+        ("robco.toml not substituted", Mem::reel().put("robco.toml", false, REEL_TOML.as_bytes()), m, "substitute"),
+        ("not a manifest", Mem::reel().toml("format = 1", "format = 2"), m, "format"),
+        ("a fixed name", Mem::reel().toml("name = \"@NAME@\"", "name = \"PIPES\""), m, "@NAME@"),
+        ("a name and more", Mem::reel().toml("name = \"@NAME@\"", "name = \"@NAME@X\""), m, "@NAME@"),
+        ("a name by an escape", Mem::reel().toml("name = \"@NAME@\"", "name = \"\\u0040NAME@\""), m, "robco.toml"),
+        ("a title of 64 with the name at 8", Mem::reel().toml("title = \"@NAME@\"", &long(56)), "", ""),
+        ("a title of 65 with the name at 8", Mem::reel().toml("title = \"@NAME@\"", &long(57)), m, "title"),
+        ("a token in the version", Mem::reel().toml("version = \"0.1.0\"", "version = \"@NAME@\""), m, "version"),
+        ("an icon not listed", Mem::reel().toml("icon = \"icon.pbm\"", "icon = \"other.pbm\""), m, "other.pbm"),
+        ("an icon in another case", Mem::reel().toml("icon = \"icon.pbm\"", "icon = \"Icon.pbm\""), m, "Icon.pbm"),
+        ("an icon that is no icon", Mem::reel().put("icon.pbm", false, b"P1\n2 2\n0 1 1 0\n"), m, "icon"),
+        ("sources that match nothing", Mem::reel().toml("src/*.c", "lib/*.c"), m, "lib/*.c"),
+        ("sources that match no .c", Mem::reel().toml("src/*.c", "src/*").put("src/main.h", false, b"\n"), m, "main.h"),
+        ("default sources and no src", Mem::reel().toml("sources = [\"src/*.c\"]\n", "").without("src/main.c").put("main.c", false, b"\n"), m, "src/*.c"),
+    ];
+    let mut wrong = Vec::new();
+    for (tag, mem, code, names) in cases {
+        match (mem.check(), code) {
+            (Ok(()), "") => {}
+            (Err(e), c) if e.code == c && e.detail.contains(names) => {}
+            (got, _) => wrong.push(format!("{tag}: {got:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The tokens of every file come first, in the order of `files`, then
+/// `robco.toml`.
+#[test]
+fn the_tokens_come_before_the_manifest() {
+    let mem = Mem::reel()
+        .toml("format = 1", "format = 2")
+        .put("tests/start.toml", true, b"@X@");
+    let e = mem.check().unwrap_err();
+    assert_eq!(e.code, "templates: token", "{e}");
+}

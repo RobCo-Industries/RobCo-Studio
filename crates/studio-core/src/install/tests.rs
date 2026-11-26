@@ -67,10 +67,13 @@ fn opts() -> SimpleFileOptions {
 const TEMPLATES_JSON: &[u8] = br#"{"format": 1, "templates": [{"id": "holotape-c", "title": "C", "description": "A tape.", "kind": "holotape", "files": [{"path": "robco.toml", "substitute": true}, {"path": "src/main.c", "substitute": false}]}]}
 "#;
 
+/// A `robco.toml` of a template: one source, no icon.
+const ROBCO_TOML: &[u8] = b"format = 1\n\n[project]\nname = \"@NAME@\"\nversion = \"0.1.0\"\nkind = \"holotape\"\nsubtype = \"utility\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.4\"\n";
+
 /// The files of a small `templates` package.
 fn files() -> Vec<(&'static str, &'static [u8])> {
     vec![
-        ("holotape-c/robco.toml", b"[project]\nname = \"x\"\n"),
+        ("holotape-c/robco.toml", ROBCO_TOML),
         ("holotape-c/src/main.c", b"int main(void) { return 0; }\n"),
         ("LICENSES/MIT.txt", b"MIT\n"),
         ("templates.json", TEMPLATES_JSON),
@@ -2183,7 +2186,7 @@ fn progress_puts_each_early_failure_in_a_step() {
 fn install_refuses_a_templates_package_over_its_template_limits() {
     let list = TEMPLATES_JSON.len() as u64;
     let main = b"int main(void) { return 0; }\n".len() as u64;
-    let toml = b"[project]\nname = \"x\"\n".len() as u64;
+    let toml = ROBCO_TOML.len() as u64;
     let set = |l: &mut Limits, which: usize, v: u64| match which {
         0 => l.templates_list = v,
         1 => l.template_file = v,
