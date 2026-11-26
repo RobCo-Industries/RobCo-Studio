@@ -585,13 +585,24 @@ pub fn parse_version(text: &str) -> Result<Version, ManifestError> {
     })
 }
 
-/// Parses `MAJOR.MINOR` for `pipos`: MAJOR must be 1, MINOR to 65535.
+/// Parses `MAJOR.MINOR` for `pipos`: MAJOR must be 1, MINOR to 65535,
+/// each with no leading zero. So one ABI has one spelling.
 pub fn parse_abi(text: &str) -> Result<Abi, ManifestError> {
-    let bad = || ManifestError::Abi(format!("{text:?}: not MAJOR.MINOR, each 0 to 65535"));
+    let bad = || {
+        ManifestError::Abi(format!(
+            "{text:?}: not MAJOR.MINOR, each 0 to 65535 with no leading zero"
+        ))
+    };
     let parts: Vec<&str> = text.split('.').collect();
     let [major, minor] = parts.as_slice() else {
         return Err(bad());
     };
+    if [major, minor]
+        .iter()
+        .any(|p| p.len() > 1 && p.starts_with('0'))
+    {
+        return Err(bad());
+    }
     let major = decimal(major, 65535)
         .and_then(|n| u16::try_from(n).ok())
         .ok_or_else(bad)?;
