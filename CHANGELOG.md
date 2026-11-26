@@ -31,6 +31,13 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
+- Every name that the suite or a project writes must be a plain name: only `A` to `Z`, `a` to `z`, `0` to `9`, `.`, `_`, `-` and `+`, no dot at the end and no device name. This holds for package entry names, `files` paths, index `url` and `root`, template paths, `flags.json` paths, manifest paths, files a source pattern matches, tool versions and `firmware.tag`.
+- The device names now include `COM0`, `LPT0`, and `COM` and `LPT` with `¹`, `²` or `³`. `project.name` and the `NAME` of `robco new` refuse them too.
+- Names that differ only in case are compared by folding `A` to `Z` alone. Two tool versions of one tool that differ only in case fail with `index: duplicate`.
+- `robco build` refuses a folder or an icon spelled in another case than its folder holds it, and two sources that differ only in case.
+- `target.abi` with a leading zero, such as `01.3`, fails with `manifest: abi`.
+- A PBM icon's width and height must each be 1 to 9 ASCII digits, so `+32` and ten digits fail with `manifest: icon`.
+- A project folder whose path is not valid Unicode text fails with `project: path`, not `manifest: path`. Every command now refuses a cache path that is not valid Unicode text with `cache: path`.
 - A `project.title` in `robco.toml` with a control character, below U+0020 or U+007F, fails with `manifest: title`.
 - A missing or bad `format` in `boot.json` fails with `package: format`.
 - `robco.toml` unknown keys are reported in file order, and a `build.backend` other than `robco` counts as one.
