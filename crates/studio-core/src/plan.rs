@@ -9,8 +9,8 @@
 //! and "What a holotape build produces" of `docs/spec/STUDIO_PROJECT.md`. The text was read at RobCo-Core
 //! commit `e004c73`. [`manifest::expand_sources`] holds the source order.
 //!
-//! One rule is this module's own: each path field of `flags.json` must be
-//! a plain relative path with `/`, checked after the spec's checks.
+//! [`check_flags_json`] is the one check of `flags.json`. The install of
+//! a `pipos` package and every build call it.
 //!
 //! This module is pure. It reads `flags.json` from its bytes, and [`plan`]
 //! gives the ordered list of commands of a build. It runs nothing and reads
@@ -208,6 +208,29 @@ pub fn parse_flags(bytes: &[u8]) -> Result<Flags, FlagsError> {
     })
 }
 
+/// The keys of `linker_scripts` that a format 1 build may look up.
+pub const SCRIPT_KEYS: &[&str] = &["holotape"];
+
+/// The keys of `crt0_defines` that a format 1 build may look up.
+pub const DEFINE_KEYS: &[&str] = &["holotape-game", "holotape-utility"];
+
+/// The one check of `flags.json`, by "Reading flags.json": the install of
+/// a `pipos` package and every build call it. It is [`parse_flags`], then
+/// every key a build may look up is there. An install does not know the
+/// project, so it asks for the key of every kind and subtype that a build
+/// of this tool can build. So a package that installs is one that every
+/// project of a fitting ABI can build against.
+pub fn check_flags_json(bytes: &[u8]) -> Result<Flags, FlagsError> {
+    let flags = parse_flags(bytes)?;
+    for key in SCRIPT_KEYS {
+        lookup(&flags.linker_scripts, "linker_scripts", key)?;
+    }
+    for key in DEFINE_KEYS {
+        lookup(&flags.crt0_defines, "crt0_defines", key)?;
+    }
+    Ok(flags)
+}
+
 /// Checks a path inside the package, by "What a tool accepts in
 /// flags.json": the manifest path rules of [`manifest::check_path`], so
 /// every component is a plain name, then no part that starts with `-`, so
@@ -264,11 +287,10 @@ enum Scope {
 /// The shapes a flag of `cflags` or `ldflags` may take, each matched
 /// against the whole flag. Any other flag is refused.
 ///
-/// SDK_PACKAGE.md says only "No flag in `cflags` or `ldflags` holds a
-/// path". This list is stricter on purpose: a package comes from an
-/// index, and a flag such as `-fplugin=` or `-B` runs code on the
-/// person's machine, so a list of refused flags would always miss one.
-/// The spec takes this table at its next update.
+/// The shapes of "What a tool accepts in flags.json". The list is closed:
+/// a package comes from an index, and a flag such as `-fplugin=` or `-B`
+/// runs code on the person's machine, so a list of refused flags would
+/// always miss one.
 const FLAG_SHAPES: &[(&str, Scope, Shape)] = &[
     ("machine", Scope::Both, shape_machine),
     ("feature", Scope::Both, shape_feature),
@@ -284,10 +306,10 @@ const FLAG_SHAPES: &[(&str, Scope, Shape)] = &[
 ];
 
 /// The `-f` features a package may ask for: what follows `-f` must be
-/// exactly one entry. The project chose this closed list, stricter than
-/// SDK_PACKAGE.md: GCC has hundreds of `-f` options and several read or
-/// write files, such as `-fopt-info=<file>`, so a list of refused names
-/// would always miss one. A new name is added by a change to this table
+/// exactly one entry. This is the closed feature list of SDK_PACKAGE.md:
+/// GCC has hundreds of `-f` options and several read or write files, such
+/// as `-fopt-info=<file>`, so a list of refused names would always miss
+/// one. A new name is added by a change to this table
 /// and to the spec.
 const FEATURES: &[&str] = &[
     "freestanding",
@@ -709,7 +731,7 @@ fn lookup<'a, T>(map: &'a [(String, T)], field: &str, key: &str) -> Result<&'a T
 
 /// Builds the ordered commands of a build. Runs nothing, reads no file.
 pub fn plan(input: &PlanInput<'_>) -> Result<BuildPlan, PlanError> {
-    let flags = parse_flags(input.flags_json)?;
+    let flags = check_flags_json(input.flags_json)?;
     let m = input.manifest;
     let host = input.host;
     let sources = manifest::expand_sources(&m.build.sources, input.files)?;

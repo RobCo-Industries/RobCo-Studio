@@ -4,8 +4,11 @@
 //!
 //! Implements RobCo-Core `docs/spec/SDK_PACKAGE.md`, sections "The archive",
 //! "The cache folder", "What the cache records", "Reading sdk.json", "What
-//! must equal the index entry", "Tool archives" and "Hashes", as read at
-//! RobCo-Core commit `e004c73`.
+//! must equal the index entry", "Layout of pipos", "Tool archives" and
+//! "Hashes", as read at RobCo-Core commit `e004c73`, with the rules of the
+//! spec's update for licences, `flags.json` and `boot.json`. Before a
+//! `pipos` package enters the cache, it reads `flags.json` as a build
+//! does and `boot.json` as a run does.
 //!
 //! A command calls [`package`] and [`tool`] between resolving and writing
 //! the lock: steps 7 and 9 of "The steps of update, build, run and test".
@@ -1124,6 +1127,10 @@ fn extract_package(
             )));
         }
     }
+    // After the hashes, before the package enters the cache.
+    if entry.name == resolve::PIPOS {
+        check_pipos_files(out, limits.manifest)?;
+    }
     Ok(())
 }
 
@@ -1199,6 +1206,8 @@ fn check_templates(
 /// The files of "Layout of pipos" that a `pipos` package must hold, but
 /// `sdk.json`, which "The archive" already requires.
 const PIPOS_FILES: &[&str] = &[
+    "LICENSES/LicenseRef-FatFs.txt",
+    "LICENSES/LicenseRef-Fixedsys-Excelsior.txt",
     "LICENSES/MIT.txt",
     "boot.json",
     "boot/PIPOS.CFG",
@@ -1224,6 +1233,92 @@ const PIPOS_FILES: &[&str] = &[
     "lib/libpip.a",
     "lib/rom.ld",
 ];
+
+/// The two files of a `pipos` package that an install reads by the rules
+/// of the commands that use them, by "Layout of pipos": `flags.json` as a
+/// build reads it, and `boot.json` as a run reads it. Each is a regular
+/// file of `dir`, read through no link and within `limit` bytes. So an
+/// install keeps no package that `robco build` or `robco run` refuses.
+fn check_pipos_files(dir: &Path, limit: u64) -> Result<(), Error> {
+    let manifest = |d: String| Error::Manifest(resolve::Error::PackageManifest(d));
+    let read = |name: &str| {
+        let path = dir.join(name);
+        read_package_file(&path, limit).map_err(|e| match e {
+            PackageFileError::NotFile => manifest(format!("{name}: not a regular file")),
+            PackageFileError::TooLarge => {
+                manifest(format!("{name}: holds more than {limit} bytes"))
+            }
+            PackageFileError::Io(e) => read_err(&path, &e),
+        })
+    };
+    let flags = read("flags.json")?;
+    crate::plan::check_flags_json(&flags).map_err(|e| match e {
+        crate::plan::FlagsError::Manifest(d) => manifest(format!("flags.json: {d}")),
+        crate::plan::FlagsError::Format(d) => Error::Manifest(resolve::Error::PackageFormat(
+            format!("flags.json: format {d}"),
+        )),
+    })?;
+    let boot = read("boot.json")?;
+    let text = std::str::from_utf8(&boot)
+        .map_err(|_| manifest("boot.json: the file is not UTF-8".to_owned()))?;
+    crate::boot::parse(text).map_err(|e| {
+        if e.error_code() == "package: format" {
+            Error::Manifest(resolve::Error::PackageFormat(e.to_string()))
+        } else {
+            manifest(e.to_string())
+        }
+    })?;
+    Ok(())
+}
+
+/// Why [`read_package_file`] gave no bytes.
+#[derive(Debug)]
+pub enum PackageFileError {
+    /// The path is missing, is a link, or is not a regular file.
+    NotFile,
+    /// The file holds more bytes than the limit.
+    TooLarge,
+    /// The host refused the read.
+    Io(io::Error),
+}
+
+/// Reads a regular file of a package folder: never through a link, and
+/// never more than `limit` bytes. The read stops one byte past the limit.
+/// On Unix the file that opens must be the one that was looked at, so a
+/// link put in its place meanwhile is not followed either.
+pub fn read_package_file(path: &Path, limit: u64) -> Result<Vec<u8>, PackageFileError> {
+    let md = match fs::symlink_metadata(path) {
+        Ok(md) => md,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Err(PackageFileError::NotFile),
+        Err(e) => return Err(PackageFileError::Io(e)),
+    };
+    if !md.file_type().is_file() {
+        return Err(PackageFileError::NotFile);
+    }
+    if md.len() > limit {
+        return Err(PackageFileError::TooLarge);
+    }
+    let file = File::open(path).map_err(PackageFileError::Io)?;
+    let opened = file.metadata().map_err(PackageFileError::Io)?;
+    if !opened.is_file() {
+        return Err(PackageFileError::NotFile);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened.dev(), opened.ino()) != (md.dev(), md.ino()) {
+            return Err(PackageFileError::NotFile);
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(PackageFileError::Io)?;
+    if bytes.len() as u64 > limit {
+        return Err(PackageFileError::TooLarge);
+    }
+    Ok(bytes)
+}
 
 /// "Layout of pipos": a file of the layout that the archive lacks, or that
 /// `files` does not list, fails with `package: manifest` and names the

@@ -1953,9 +1953,22 @@ fn progress_puts_a_failed_rename_in_install() {
 
 // The layout of pipos.
 
-/// The files of a whole `pipos` package, `sdk.json` aside.
+/// The spec's example of `flags.json`.
+const FLAGS: &[u8] = include_bytes!("../../tests/fixtures/flags.json");
+/// The example of `boot.json` of TESTING.md.
+const BOOT: &[u8] = include_bytes!("../../tests/fixtures/boot.json");
+
+/// The files of a whole `pipos` package, `sdk.json` aside: a valid
+/// `flags.json` and `boot.json`, and `x` in every other file.
 fn pipos_files() -> Vec<(&'static str, &'static [u8])> {
-    PIPOS_FILES.iter().map(|p| (*p, &b"x\n"[..])).collect()
+    PIPOS_FILES
+        .iter()
+        .map(|p| match *p {
+            "flags.json" => (*p, FLAGS),
+            "boot.json" => (*p, BOOT),
+            _ => (*p, &b"x\n"[..]),
+        })
+        .collect()
 }
 
 /// A `pipos` zip whose `sdk.json` lists `listed` and that holds `put`, and
@@ -1987,7 +2000,8 @@ fn pipos_zip(listed: &[(&str, &[u8])], put: &[(&str, &[u8])]) -> (Vec<u8>, Index
       {{"name": "bootcode.bin", "sha256": "4245ec23b58158dc3e55f3e065eb4ecc0c0705d76c8db506e9f824941feee32e"}},
       {{"name": "start.elf", "sha256": "32f990801e7765bae6fe5cb940ba5eeff02dd0dac8dc5474db5b3fd345281790"}},
       {{"name": "fixup.dat", "sha256": "7853f2b51e4489f8b3ce6f9c52fd0afdda38c7383961524e0883d34afcb4827b"}}]}},
-  "licences": [{{"paths": [""], "spdx": "MIT"}}],
+  "licences": [{{"paths": [""], "spdx": "MIT"}},
+    {{"paths": ["boot/PIPOS.IMG", "boot/pipos.elf"], "spdx": "MIT AND LicenseRef-FatFs AND LicenseRef-Fixedsys-Excelsior"}}],
   "files": [{}]}}"#,
         files.join(", ")
     );
