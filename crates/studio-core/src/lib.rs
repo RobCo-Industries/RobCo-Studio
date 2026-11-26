@@ -21,6 +21,8 @@ pub mod guard;
 pub mod install;
 pub mod manifest;
 pub mod plan;
+#[cfg(test)]
+mod quick;
 pub mod resolve;
 pub mod templates;
 pub mod untrusted;

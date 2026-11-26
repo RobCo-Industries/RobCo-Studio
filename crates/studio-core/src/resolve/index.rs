@@ -13,8 +13,8 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use super::{
-    Abi, Error, PIPOS, Requirement, TEMPLATES, TOOLS, ToolPin, Version, is_host_name,
-    is_package_name, is_sha256, is_tool_version, required_formats, same_but_case,
+    Abi, Error, PIPOS, Requirement, TEMPLATES, TOOLS, ToolPin, Version, fold_case, is_host_name,
+    is_package_name, is_sha256, is_tool_version, required_formats,
 };
 
 /// The index `format` this module reads. A larger one fails.
@@ -257,6 +257,7 @@ pub(super) fn requires(
         .as_array()
         .ok_or_else(|| err(format!("{here} is not an array")))?;
     let mut out = Vec::new();
+    let mut names = BTreeSet::new();
     for (i, item) in items.iter().enumerate() {
         let here = format!("{here}[{i}]");
         let obj = item
@@ -277,7 +278,7 @@ pub(super) fn requires(
                 "{here}.name = {name:?}: a package cannot require itself"
             )));
         }
-        if out.iter().any(|r: &Requirement| r.name == name) {
+        if !names.insert(name) {
             return Err(err(format!("{here}.name = {name:?} comes twice")));
         }
         out.push(Requirement {
@@ -534,11 +535,9 @@ pub fn parse(bytes: &[u8], source: IndexSource) -> Result<Index, Error> {
     }
     // Two versions of one tool that differ only in case would name one
     // cache folder where the file system folds case.
-    for (i, t) in tools.iter().enumerate() {
-        if tools[..i]
-            .iter()
-            .any(|u| u.name == t.name && same_but_case(&u.version, &t.version))
-        {
+    let mut folded = BTreeSet::new();
+    for t in &tools {
+        if !folded.insert((t.name.as_str(), fold_case(&t.version))) {
             return Err(Error::IndexDuplicate {
                 name: t.name.clone(),
                 version: t.version.clone(),

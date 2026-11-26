@@ -33,7 +33,7 @@
 //! - A failure removes the temporary folder. Nothing is retried from
 //!   another place.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -957,6 +957,8 @@ fn extract_package(
     let mut dirs: Vec<String> = Vec::new();
     // Every name, with whether it is a file.
     let mut seen: Vec<(String, bool)> = Vec::new();
+    // Every name by its folded key, with whether it is a file.
+    let mut folded: HashMap<String, bool> = HashMap::new();
     for i in 0..zip.len() {
         let f = zip
             .by_index_raw(i)
@@ -993,8 +995,7 @@ fn extract_package(
                 "{raw}: the archive holds an entry named {RECORD}"
             )));
         }
-        // An archive has few entries, so each pair is compared.
-        if seen.iter().any(|(n, _)| resolve::same_but_case(n, name)) {
+        if folded.insert(resolve::fold_case(name), !dir).is_some() {
             return Err(bad(format!(
                 "{raw}: another entry has this name, or one that differs only in case"
             )));
@@ -1014,10 +1015,7 @@ fn extract_package(
         let mut at = 0;
         while let Some(p) = name[at..].find('/') {
             let parent = &name[..at + p];
-            if seen
-                .iter()
-                .any(|(n, file)| *file && resolve::same_but_case(n, parent))
-            {
+            if folded.get(&resolve::fold_case(parent)) == Some(&true) {
                 return Err(bad(format!("{name}: {parent} is a file of the archive")));
             }
             at += p + 1;

@@ -2231,3 +2231,26 @@ fn install_refuses_a_template_id_without_a_folder() {
     assert!(msg.contains("holotape-b/"), "{msg}");
     assert_eq!(install_zip(&d, &good_zip()), Ok(State::Installed));
 }
+
+/// An archive of many entries, the last of which differs from another
+/// only in case: each name is one lookup of its folded key.
+#[test]
+fn an_archive_of_many_entries_checks_fast() {
+    let d = Dir::new("many");
+    let names: Vec<String> = (0..crate::quick::MANY)
+        .map(|n| format!("x/{n}"))
+        .chain(["X/0".to_owned()])
+        .collect();
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    z.start_file("sdk.json", opts()).unwrap();
+    z.write_all(sdk_json(&files()).as_bytes()).unwrap();
+    // Stored entries keep the test short in a debug build.
+    let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for n in &names {
+        z.start_file(n.as_str(), stored).unwrap();
+    }
+    let zip = z.finish().unwrap().into_inner();
+    let r = crate::quick::within_bound("archive", || install_zip(&d, &zip));
+    let e = refused(&d, r, "package: archive");
+    assert!(e.contains("only in case"), "{e}");
+}

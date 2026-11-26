@@ -8,14 +8,14 @@
 //! RobCo-Core commit `e004c73`. This module reads text and checks fields.
 //! Checking files and hashes on disk is the installer's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{Map, Value};
 
 use super::index::{self, IndexPackage};
 use super::{
-    Abi, Error, KNOWN_FORMATS, PIPOS, Requirement, TEMPLATES, ToolPin, Version, is_package_name,
-    is_sha256, is_tool_version, required_formats, same_but_case,
+    Abi, Error, KNOWN_FORMATS, PIPOS, Requirement, TEMPLATES, ToolPin, Version, fold_case,
+    is_package_name, is_sha256, is_tool_version, required_formats, same_but_case,
 };
 
 /// The `sdk.json` `format` this module reads. A larger one fails.
@@ -217,8 +217,25 @@ pub fn parse(bytes: &[u8]) -> Result<SdkJson, Error> {
         .ok_or_else(|| bad("version", "is not X.Y.Z with no leading zero"))?;
     let abi = index::abi(o.get("abi"), &name, version, "", &manifest)?;
 
+    let raw_built_from = arr(o, "", "built_from")?;
+    if raw_built_from.is_empty() {
+        return Err(bad("built_from", "is empty: it needs one entry or more"));
+    }
+    // "Which package carries which field": a tool holds the count of a
+    // `pipos` package, one entry per repository, and leaves which
+    // repositories to the checker. The count comes before the entries.
+    if name == PIPOS && raw_built_from.len() != 2 {
+        return Err(bad(
+            "built_from",
+            &format!(
+                "holds {} entries, and {PIPOS} names two",
+                raw_built_from.len()
+            ),
+        ));
+    }
     let mut built_from: Vec<BuiltFrom> = Vec::new();
-    for (i, v) in arr(o, "", "built_from")?.iter().enumerate() {
+    let mut repos = BTreeSet::new();
+    for (i, v) in raw_built_from.iter().enumerate() {
         let at = format!("built_from[{i}].");
         let e = obj(v, &at)?;
         let repo = string(e, &at, "repo")?;
@@ -228,25 +245,13 @@ pub fn parse(bytes: &[u8]) -> Result<SdkJson, Error> {
                 "is not 1 to 64 characters from A to Z, a to z, 0 to 9, ., _ and -",
             ));
         }
-        if built_from.iter().any(|b| b.repo == repo) {
+        if !repos.insert(repo.clone()) {
             return Err(bad(&format!("{at}repo = {repo:?}"), "comes twice"));
         }
         built_from.push(BuiltFrom {
             repo,
             commit: commit(e, &at)?,
         });
-    }
-    if built_from.is_empty() {
-        return Err(bad("built_from", "is empty: it needs one entry or more"));
-    }
-    // "Which package carries which field": a tool holds the count of a
-    // `pipos` package, one entry per repository, and leaves which
-    // repositories to the checker.
-    if name == PIPOS && built_from.len() != 2 {
-        return Err(bad(
-            "built_from",
-            &format!("holds {} entries, and {PIPOS} names two", built_from.len()),
-        ));
     }
 
     let formats = index::formats(o.get("formats"), &name, "", &manifest)?;
@@ -333,6 +338,8 @@ pub fn parse(bytes: &[u8]) -> Result<SdkJson, Error> {
     };
 
     let mut licences: Vec<Licence> = Vec::new();
+    // Every prefix of every licence, so a repeat costs one lookup.
+    let mut prefixes: BTreeSet<String> = BTreeSet::new();
     for (i, v) in arr(o, "", "licences")?.iter().enumerate() {
         let at = format!("licences[{i}].");
         let e = obj(v, &at)?;
@@ -348,7 +355,7 @@ pub fn parse(bytes: &[u8]) -> Result<SdkJson, Error> {
                     "is not \"\" or a plain path that does not end with /",
                 ));
             }
-            if paths.contains(&p) || licences.iter().any(|l| l.paths.contains(&p)) {
+            if !prefixes.insert(p.clone()) {
                 return Err(bad(&format!("{at}paths: {p:?}"), "comes twice in licences"));
             }
             paths.push(p);
@@ -367,6 +374,8 @@ pub fn parse(bytes: &[u8]) -> Result<SdkJson, Error> {
     }
 
     let mut files: Vec<FileEntry> = Vec::new();
+    // Each path by its folded key, to find a pair that differs only in case.
+    let mut folded: HashMap<String, String> = HashMap::new();
     for (i, v) in arr(o, "", "files")?.iter().enumerate() {
         let at = format!("files[{i}].");
         let e = obj(v, &at)?;
@@ -393,15 +402,13 @@ pub fn parse(bytes: &[u8]) -> Result<SdkJson, Error> {
             ));
         }
         // No two names that differ only in case, by the archive rules.
-        if let Some(other) = files
-            .iter()
-            .find(|p| p.path != f.path && same_but_case(&p.path, &f.path))
-        {
+        let key = fold_case(&f.path);
+        if let Some(other) = folded.get(&key).filter(|p| **p != f.path) {
             return Err(bad(
                 &format!("{at}path = {:?}", f.path),
                 &format!(
                     "differs only in case from {:?}: the archive allows no such pair",
-                    other.path
+                    other
                 ),
             ));
         }
@@ -414,6 +421,7 @@ pub fn parse(bytes: &[u8]) -> Result<SdkJson, Error> {
                 "is not after the path before it: files must be sorted by path in byte order, with no repeat",
             ));
         }
+        folded.entry(key).or_insert_with(|| f.path.clone());
         files.push(f);
     }
     // The folders above the files count too, by the archive rules: `A/x`
@@ -470,7 +478,8 @@ fn check_expression(spdx: &str) -> Result<(), &'static str> {
     if !ids.iter().all(|id| is_licence_id(id)) {
         return Err("is not identifiers joined by \" AND \"");
     }
-    if ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id)) {
+    let mut seen = BTreeSet::new();
+    if !ids.iter().all(|id| seen.insert(*id)) {
         return Err("names one identifier twice");
     }
     Ok(())
@@ -492,12 +501,21 @@ pub fn covers(prefix: &str, path: &str) -> bool {
 /// `LICENSES/<identifier>.txt` in `files`. A prefix that covers no path is
 /// the checker's to refuse, not a tool's.
 fn check_licence_files(licences: &[Licence], files: &[FileEntry]) -> Result<(), Error> {
-    if let Some(f) = files.iter().find(|f| {
-        !licences
-            .iter()
-            .flat_map(|l| &l.paths)
-            .any(|p| covers(p, &f.path))
-    }) {
+    // The prefixes in a set: a path is covered when the set holds `""`,
+    // the path, or one of the folders above it, by [`covers`].
+    let prefixes: BTreeSet<&str> = licences
+        .iter()
+        .flat_map(|l| &l.paths)
+        .map(String::as_str)
+        .collect();
+    let covered = |path: &str| {
+        prefixes.contains("")
+            || prefixes.contains(path)
+            || path
+                .match_indices('/')
+                .any(|(i, _)| prefixes.contains(&path[..i]))
+    };
+    if let Some(f) = files.iter().find(|f| !covered(&f.path)) {
         return Err(bad(
             &format!("files: {:?}", f.path),
             "is covered by no prefix of licences",

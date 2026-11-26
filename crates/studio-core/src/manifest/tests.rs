@@ -839,3 +839,15 @@ fn pbm_numbers_are_1_to_9_ascii_digits() {
     let e = p1(b"0", b"00").unwrap_err();
     assert!(e.detail().contains("icon is 0x0"), "{e}");
 }
+
+/// Many paths, each in two groups: each keeps its first place in one pass.
+#[test]
+fn order_sources_of_many_paths_is_fast() {
+    let paths: Vec<String> = (0..crate::quick::MANY)
+        .map(|n| format!("s/{n}.c"))
+        .collect();
+    let out = crate::quick::within_bound("order_sources", || {
+        order_sources(vec![paths.clone(), paths.clone()])
+    });
+    assert_eq!(out.len(), crate::quick::MANY);
+}

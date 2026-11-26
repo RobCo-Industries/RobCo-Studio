@@ -22,6 +22,7 @@
 //! cannot read. Each error of the spec has its own variant, and
 //! [`ManifestError::code`] gives the code as the spec spells it.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -774,10 +775,11 @@ pub fn pattern_matches(pattern: &str, path: &str) -> bool {
 /// first place. This is the one place the rule lives.
 pub fn order_sources(matches: Vec<Vec<String>>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for mut group in matches {
         group.sort_unstable();
         for path in group {
-            if !out.contains(&path) {
+            if seen.insert(path.clone()) {
                 out.push(path);
             }
         }

@@ -589,3 +589,34 @@ fn the_tokens_come_before_the_manifest() {
     let e = mem.check().unwrap_err();
     assert_eq!(e.code, "templates: token", "{e}");
 }
+
+/// A package of many templates, each with one file: each entry finds its
+/// template in a set, and each template its entries.
+#[test]
+fn a_package_of_many_templates_checks_fast() {
+    let n = crate::quick::MANY;
+    let list: Vec<String> = (0..n)
+        .map(|i| {
+            format!(
+                r#"{{"id": "t{i:05}", "title": "T", "description": "D", "kind": "holotape",
+  "files": [{{"path": "robco.toml", "substitute": true}}]}}"#
+            )
+        })
+        .collect();
+    let json = format!(r#"{{"format": 1, "templates": [{}]}}"#, list.join(", "));
+    let mut p = Pkg::spec_with(&json);
+    p.files.retain(|(f, _)| !f.starts_with("holotape-c/"));
+    p.files
+        .extend((0..n).map(|i| (format!("t{i:05}/robco.toml"), b"x\n".to_vec())));
+    let limits = Limits {
+        list: u64::MAX,
+        ..Limits::DEFAULT
+    };
+    let sdk = p.sdk();
+    let entries = p.entries();
+    let t = crate::quick::within_bound("templates", || {
+        validate(&sdk, Some(json.as_bytes()), &entries, &limits)
+    })
+    .unwrap();
+    assert_eq!(t.len(), n);
+}

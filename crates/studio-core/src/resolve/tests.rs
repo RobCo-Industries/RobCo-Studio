@@ -3436,3 +3436,154 @@ fn archive_paths_and_roots_hold_plain_names() {
         assert!(!index::is_root(bad), "{bad:?}");
     }
 }
+
+/// The index with `n` versions of `gcc` that differ apart from case, and
+/// one more that differs from the first only in case.
+#[test]
+fn index_tool_versions_of_many_entries_check_fast() {
+    let mut i: Value = serde_json::from_str(INDEX).unwrap();
+    // One archive per entry keeps the parse itself short.
+    let mut gcc = i["tools"][0].clone();
+    gcc["archives"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|host, _| host == "linux-x64");
+    let tools = i["tools"].as_array_mut().unwrap();
+    tools.clear();
+    for n in 0..crate::quick::MANY {
+        let mut t = gcc.clone();
+        t["version"] = Value::from(format!("v{n}"));
+        tools.push(t);
+    }
+    let mut t = gcc.clone();
+    t["version"] = Value::from("V0");
+    tools.push(t);
+    let text = i.to_string();
+    let r = crate::quick::within_bound("index tools", || parse_index(&text));
+    assert_eq!(code(r), "index: duplicate");
+}
+
+fn timed_sdk(what: &str, v: &Value) -> Result<sdk_json::SdkJson, Error> {
+    let text = v.to_string();
+    crate::quick::within_bound(what, || sdk_json::parse(text.as_bytes()))
+}
+
+/// `built_from` with many repositories: a `pipos` package fails on the
+/// count first, and any other package finds the repeat in one pass.
+#[test]
+fn sdk_json_built_from_of_many_entries_checks_fast() {
+    let base: Value = serde_json::from_str(SDK).unwrap();
+    let entry = |n: usize| {
+        let mut e = base["built_from"][0].clone();
+        e["repo"] = Value::from(format!("r{n}"));
+        e
+    };
+    let many: Vec<Value> = (0..crate::quick::MANY).map(entry).collect();
+    let mut pipos: Value = serde_json::from_str(SDK).unwrap();
+    pipos["built_from"] = Value::from(many.clone());
+    let e = timed_sdk("built_from of pipos", &pipos).unwrap_err();
+    assert!(e.to_string().contains("names two"), "{e}");
+    let mut other: Value = serde_json::from_str(SDK_TEMPLATES).unwrap();
+    let mut twice = many;
+    twice.push(entry(0));
+    other["built_from"] = Value::from(twice);
+    let e = timed_sdk("built_from", &other).unwrap_err();
+    assert!(e.to_string().contains("comes twice"), "{e}");
+}
+
+/// `files` with many paths, the last of which differs from another only
+/// in case.
+#[test]
+fn sdk_json_files_of_many_paths_check_fast() {
+    let mut v: Value = serde_json::from_str(SDK_TEMPLATES).unwrap();
+    let first = v["files"][0].clone();
+    let files = v["files"].as_array_mut().unwrap();
+    for n in 0..crate::quick::MANY {
+        let mut f = first.clone();
+        f["path"] = Value::from(format!("x/{n:06}"));
+        files.push(f);
+    }
+    let mut f = first.clone();
+    f["path"] = Value::from("x/a");
+    files.push(f);
+    let mut f = first;
+    f["path"] = Value::from("x/b");
+    files.push(f);
+    // `X/A` sorts before `x/...` in byte order, so it goes first in a copy.
+    let mut clash = v.clone();
+    let files = clash["files"].as_array_mut().unwrap();
+    let mut f = files[0].clone();
+    f["path"] = Value::from("x/B");
+    files.insert(files.len() - 2, f);
+    timed_sdk("files", &v).unwrap();
+    let e = timed_sdk("files with a case pair", &clash).unwrap_err();
+    assert!(e.to_string().contains("only in case"), "{e}");
+}
+
+/// `licences` with many prefixes, before the one that covers the files,
+/// and many files to cover.
+#[test]
+fn sdk_json_licence_prefixes_of_many_paths_check_fast() {
+    let mut v: Value = serde_json::from_str(SDK_TEMPLATES).unwrap();
+    let paths: Vec<Value> = (0..crate::quick::MANY)
+        .map(|n| Value::from(format!("p/{n}")))
+        .collect();
+    let all = serde_json::json!({"paths": paths, "spdx": "MIT"});
+    v["licences"].as_array_mut().unwrap().insert(0, all);
+    let first = v["files"][0].clone();
+    let files = v["files"].as_array_mut().unwrap();
+    for n in 0..crate::quick::MANY {
+        let mut f = first.clone();
+        f["path"] = Value::from(format!("x/{n:06}"));
+        files.push(f);
+    }
+    timed_sdk("licence prefixes", &v).unwrap();
+    v["licences"][0]["paths"]
+        .as_array_mut()
+        .unwrap()
+        .push(Value::from("p/0"));
+    let e = timed_sdk("licence prefixes twice", &v).unwrap_err();
+    assert!(e.to_string().contains("comes twice in licences"), "{e}");
+}
+
+/// One licence expression of many identifiers, the last one twice.
+#[test]
+fn sdk_json_licence_ids_of_many_check_fast() {
+    let mut v: Value = serde_json::from_str(SDK_TEMPLATES).unwrap();
+    let mut ids: Vec<String> = (0..crate::quick::MANY)
+        .map(|n| format!("LicenseRef-a{n}"))
+        .collect();
+    ids.push("LicenseRef-a0".to_owned());
+    v["licences"][0]["spdx"] = Value::from(ids.join(" AND "));
+    let e = timed_sdk("licence ids", &v).unwrap_err();
+    assert!(e.to_string().contains("twice"), "{e}");
+}
+
+/// `requires` with many names, the last one twice.
+#[test]
+fn sdk_json_requires_of_many_check_fast() {
+    let mut v: Value = serde_json::from_str(SDK).unwrap();
+    let mut req: Vec<Value> = (0..crate::quick::MANY)
+        .map(|n| serde_json::json!({"name": format!("p{n}"), "abi": "1.0"}))
+        .collect();
+    req.push(serde_json::json!({"name": "p0", "abi": "1.0"}));
+    v["requires"] = Value::from(req);
+    let e = timed_sdk("requires", &v).unwrap_err();
+    assert!(e.to_string().contains("comes twice"), "{e}");
+}
+
+/// Many paths for [`case_clash`], with and without a pair at the end.
+#[test]
+fn case_clash_of_many_paths_is_fast() {
+    let mut paths: Vec<String> = (0..crate::quick::MANY)
+        .map(|n| format!("d{}/f{n}", n % 100))
+        .collect();
+    let list = |p: &[String]| case_clash(p.iter().map(|s| (s.as_str(), true)));
+    assert_eq!(
+        crate::quick::within_bound("case_clash", || list(&paths)),
+        None
+    );
+    paths.push("D7/x".to_owned());
+    let pair = crate::quick::within_bound("case_clash with a pair", || list(&paths));
+    assert_eq!(pair, Some(("D7".to_owned(), "d7".to_owned())));
+}

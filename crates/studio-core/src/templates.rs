@@ -305,7 +305,7 @@ pub fn validate(
         )));
     }
     let parsed = parse(bytes)?;
-    let ids: Vec<&str> = parsed.iter().map(|t| t.id.as_str()).collect();
+    let ids: BTreeSet<&str> = parsed.iter().map(|t| t.id.as_str()).collect();
 
     if let Some(e) = entries.iter().find(|e| e.kind == Kind::Other) {
         return Err(Error::manifest(format!(
@@ -384,12 +384,14 @@ pub fn validate(
         .filter(|e| is_file(e))
         .map(|e| (e.path.as_str(), e.size))
         .collect();
+    // The first part of every entry: a template is held when its id is one.
+    let firsts: BTreeSet<&str> = entries
+        .iter()
+        .map(|e| e.path.split('/').next().unwrap_or(&e.path))
+        .collect();
     for t in &parsed {
         let prefix = format!("{}/", t.id);
-        let held = entries
-            .iter()
-            .any(|e| e.path == t.id || e.path.starts_with(&prefix));
-        if !held {
+        if !firsts.contains(t.id.as_str()) {
             return Err(Error::manifest(format!(
                 "{}/: listed in {TEMPLATES_LIST}, and the package does not hold it",
                 t.id
@@ -617,7 +619,7 @@ pub fn substitute(b: &[u8], name: &[u8]) -> Result<Vec<u8>, String> {
 /// `sdk.json`, `templates.json`, `LICENSES/MIT.txt` and one folder per id
 /// in `ids`, and nothing else. What lies under a template folder is
 /// checked against its `files`.
-fn layout_allows(path: &str, folder: bool, ids: &[&str]) -> bool {
+fn layout_allows(path: &str, folder: bool, ids: &BTreeSet<&str>) -> bool {
     let (first, rest) = match path.split_once('/') {
         Some((f, r)) => (f, Some(r)),
         None => (path, None),
