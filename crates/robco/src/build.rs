@@ -502,8 +502,17 @@ fn list_dir(
         {
             continue;
         }
+        // Type first, names after: a match that is not a regular file is
+        // skipped whatever its name. A name that is not UTF-8 cannot go
+        // through `manifest_file`, so its type is read here, links
+        // followed. The plain name rule below binds only regular files.
         if !utf8 {
-            return Err(not_plain(patterns, &project_path));
+            match fs::metadata(entry.path()) {
+                Ok(md) if md.is_file() => return Err(not_plain(patterns, &project_path)),
+                Ok(_) => continue,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(read_failure(&entry.path(), &e)),
+            }
         }
         match manifest_file(root, "build.sources", &project_path)? {
             // Rule 4 of "Syntax" binds what a `*` matches too: the name
@@ -1278,6 +1287,41 @@ mod tests {
             "{}",
             e.detail
         );
+    }
+
+    /// Type first, names after: for each name rule, a folder that breaks
+    /// it beside `src/main.c` leaves the source list as it is, and a
+    /// regular file of the same name fails with the rule's code. A row the
+    /// file system refuses to make is skipped with a message.
+    #[cfg(unix)]
+    #[test]
+    fn a_matched_folder_is_skipped_whatever_its_name() {
+        use std::os::unix::ffi::OsStrExt;
+        let rows: [(&str, &[u8]); 5] = [
+            ("plain", b"x.c"),
+            ("characters", b"a b.c"),
+            ("device", b"aux.c"),
+            ("utf8", b"p\xff.c"),
+            ("case", b"Main.c"),
+        ];
+        for (i, (rule, name)) in rows.into_iter().enumerate() {
+            let entry = PathBuf::from("src").join(std::ffi::OsStr::from_bytes(name));
+            let d = Dir::new(&format!("skip-{i}"));
+            if let Err(e) = fs::create_dir(d.0.join(&entry)) {
+                eprintln!("{rule}: skipped, the system refuses the folder: {e}");
+                continue;
+            }
+            let p = read_project(&d.0).unwrap_or_else(|e| panic!("{rule}: {}", e.detail));
+            assert_eq!(p.files, vec!["src/main.c".to_owned()], "{rule}");
+            assert_eq!(p.sources, vec!["src/main.c".to_owned()], "{rule}");
+            fs::remove_dir(d.0.join(&entry)).unwrap();
+            fs::write(d.0.join(&entry), "int f(void) { return 0; }\n").unwrap();
+            match (rule, read_project(&d.0)) {
+                ("plain", got) => assert_eq!(got.map(|p| p.files.len()).ok(), Some(2)),
+                (_, Ok(_)) => panic!("{rule}: a regular file was accepted"),
+                (_, Err(e)) => assert_eq!(e.code, "manifest: sources", "{rule}: {}", e.detail),
+            }
+        }
     }
 
     #[test]

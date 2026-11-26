@@ -31,7 +31,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
-- Every name that the suite or a project writes must be a plain name: only `A` to `Z`, `a` to `z`, `0` to `9`, `.`, `_`, `-` and `+`, no dot at the end and no device name. This holds for package entry names, `files` paths, index `url` and `root`, template paths, `flags.json` paths, manifest paths, files a source pattern matches, tool versions and `firmware.tag`.
+- Every name that the suite or a project writes must be a plain name: only `A` to `Z`, `a` to `z`, `0` to `9`, `.`, `_`, `-` and `+`, no dot at the end and no device name. This holds for package entry names, `files` paths, index `url` and `root`, template paths, `flags.json` paths, manifest paths, regular files a source pattern matches, tool versions and `firmware.tag`. A pattern skips a match that is not a regular file whatever its name.
 - The device names now include `COM0`, `LPT0`, and `COM` and `LPT` with `¹`, `²` or `³`. `project.name` and the `NAME` of `robco new` refuse them too.
 - Names that differ only in case are compared by folding `A` to `Z` alone. Two tool versions of one tool that differ only in case fail with `index: duplicate`.
 - `robco build` refuses a folder or an icon spelled in another case than its folder holds it, and two sources that differ only in case.
