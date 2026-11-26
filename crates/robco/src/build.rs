@@ -1334,7 +1334,9 @@ mod tests {
     fn a_link_loop_under_a_name_that_is_not_utf8_is_a_read_error() {
         use std::os::unix::ffi::OsStrExt;
         let d = Dir::new("loop-utf8");
-        let link = d.0.join("src").join(std::ffi::OsStr::from_bytes(b"p\xff.c"));
+        let link =
+            d.0.join("src")
+                .join(std::ffi::OsStr::from_bytes(b"p\xff.c"));
         if let Err(e) = std::os::unix::fs::symlink(&link, &link) {
             eprintln!("skipped, the system refuses the link: {e}");
             return;
