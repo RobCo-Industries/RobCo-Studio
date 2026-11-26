@@ -184,8 +184,7 @@ fn check_formats(v: Option<&Value>) -> Result<(), Error> {
 pub fn parse(bytes: &[u8]) -> Result<SdkJson, Error> {
     let text =
         std::str::from_utf8(bytes).map_err(|_| manifest("the file is not UTF-8".to_owned()))?;
-    let root: Value =
-        serde_json::from_str(text).map_err(|e| manifest(format!("the file is not JSON: {e}")))?;
+    let root: Value = crate::json::parse(text).map_err(|e| manifest(e.to_string()))?;
     let o = root
         .as_object()
         .ok_or_else(|| manifest("the top value is not an object".to_owned()))?;

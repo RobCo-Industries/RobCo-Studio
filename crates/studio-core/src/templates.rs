@@ -658,8 +658,7 @@ const FILE_KEYS: &[&str] = &["path", "substitute"];
 /// `format`, unknown fields, then each field.
 fn parse(bytes: &[u8]) -> Result<Vec<RawTemplate>, Error> {
     let text = std::str::from_utf8(bytes).map_err(|_| Error::list("the file is not UTF-8"))?;
-    let root: Value = serde_json::from_str(text)
-        .map_err(|e| Error::list(format!("the file is not JSON: {e}")))?;
+    let root: Value = crate::json::parse(text).map_err(|e| Error::list(e.to_string()))?;
     let o = root
         .as_object()
         .ok_or_else(|| Error::list("the top value is not an object"))?;

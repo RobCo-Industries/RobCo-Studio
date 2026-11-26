@@ -1596,6 +1596,7 @@ fn verdict_cases() -> Vec<(&'static str, Pkg, bool)> {
         ("a scenario name that is not one", Pkg::edit("{\"path\": \"tests/golden/", "{\"path\": \"tests/Begin.toml\", \"substitute\": false},\n        {\"path\": \"tests/golden/").with("holotape-c/tests/Begin.toml", b"x\n"), true),
         ("a golden image marked substitute", Pkg::edit("{\"path\": \"tests/golden/start/ready.png\", \"substitute\": false}", "{\"path\": \"tests/golden/start/ready.png\", \"substitute\": true}").without("holotape-c/tests/golden/start/ready.png").with("holotape-c/tests/golden/start/ready.png", b"\x89PNG\r\n\x1a\n"), true),
         ("sdk.json at its limit", Pkg::spec().pad(max), true),
+        ("templates.json 33 levels deep", Pkg::edit("\"format\": 1", &format!("\"format\": 1, \"deep\": {}1{}", "[".repeat(32), "]".repeat(32))), false),
         ("id with no folder", Pkg::json(&two_ids_json()), false),
         ("extra root file", Pkg::spec().with("README.txt", b"x\n"), false),
         ("extra root folder", Pkg::spec().dir("docs/"), false),

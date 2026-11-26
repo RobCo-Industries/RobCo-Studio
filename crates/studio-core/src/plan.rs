@@ -138,10 +138,8 @@ impl std::error::Error for FlagsError {}
 /// | `sdk.json` `name`, `version`; the tool manifest's name, version, host | The absolute `PKG` and toolchain folders, program paths, path maps | Names and versions | The cache folder name checks of `install` | Nothing: the folder is absolute, under the cache |
 /// | The project root | `cwd`, a path map | The person's own folder | Not checked: not package text | Nothing: the person chose it |
 pub fn parse_flags(bytes: &[u8]) -> Result<Flags, FlagsError> {
-    let root: Value = std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|t| serde_json::from_str(t).ok())
-        .ok_or_else(|| FlagsError::Manifest("not UTF-8 JSON".into()))?;
+    let text = std::str::from_utf8(bytes).map_err(|_| FlagsError::Manifest("not UTF-8".into()))?;
+    let root = crate::json::parse(text).map_err(|e| FlagsError::Manifest(e.to_string()))?;
     let Value::Object(root) = root else {
         return Err(FlagsError::Manifest("the top is not an object".into()));
     };

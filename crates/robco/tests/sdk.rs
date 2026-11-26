@@ -1066,6 +1066,11 @@ impl Pipos {
     }
 }
 
+/// `n` arrays, one inside the other, around a number.
+fn nest(n: usize) -> Value {
+    (0..n).fold(json!(1), |v, _| json!([v]))
+}
+
 /// The table: a name, a package, and `None` when the install takes it or
 /// the code it fails with. Each broken row breaks one rule.
 #[rustfmt::skip]
@@ -1120,6 +1125,12 @@ fn pipos_cases() -> Vec<(&'static str, Pipos, Option<&'static str>)> {
         ("an identifier twice", Pipos::spec().sdk("/licences/1/spdx", json!("MIT AND MIT")), m),
         ("an identifier with no text", Pipos::spec().sdk("/licences/1/spdx", json!("MIT AND LicenseRef-Other")), m),
         ("flags.json not JSON", Pipos::spec().file("flags.json", b"{"), m),
+        ("flags.json 32 levels deep", Pipos::spec().flags("/deep", Some(nest(31))), None),
+        ("flags.json 33 levels deep", Pipos::spec().flags("/deep", Some(nest(32))), m),
+        ("boot.json 32 levels deep", Pipos::spec().boot("/deep", Some(nest(31))), None),
+        ("boot.json 33 levels deep", Pipos::spec().boot("/deep", Some(nest(32))), m),
+        ("sdk.json 32 levels deep", Pipos::spec().sdk("/deep", nest(31)), None),
+        ("sdk.json 33 levels deep", Pipos::spec().sdk("/deep", nest(32)), m),
         ("flags.json over its limit", Pipos::spec().file("flags.json", &pad(FLAGS)), m),
         ("flags.json of a newer format", Pipos::spec().flags("/format", Some(json!(2))), Some("package: format")),
         ("flags.json without crt0", Pipos::spec().flags("/crt0", None), m),

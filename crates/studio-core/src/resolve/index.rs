@@ -491,8 +491,7 @@ pub fn read_file(path: &Path) -> Result<Index, Error> {
 pub fn parse(bytes: &[u8], source: IndexSource) -> Result<Index, Error> {
     let text = std::str::from_utf8(bytes)
         .map_err(|e| Error::IndexSyntax(format!("not UTF-8 at byte {}", e.valid_up_to())))?;
-    let root: Value =
-        serde_json::from_str(text).map_err(|e| Error::IndexSyntax(format!("not JSON: {e}")))?;
+    let root: Value = crate::json::parse(text).map_err(|e| Error::IndexSyntax(e.to_string()))?;
     let obj = root
         .as_object()
         .ok_or_else(|| Error::IndexSyntax("the top value is not an object".to_owned()))?;

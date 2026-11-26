@@ -247,6 +247,8 @@ fn bad_cases() -> Vec<(&'static str, Pkg, &'static str, &'static str)> {
         ("other kind", Pkg::edit("\"kind\": \"holotape\"", "\"kind\": \"app\""), m, "kind"),
         ("empty list", Pkg::json("{\"format\": 1, \"templates\": []}"), m, "empty"),
         ("not JSON", Pkg::json("{"), m, "JSON"),
+        ("32 levels deep: read, then the key refused", Pkg::edit("\"format\": 1", &format!("\"format\": 1, \"deep\": {}1{}", "[".repeat(31), "]".repeat(31))), m, "deep is not a field"),
+        ("33 levels deep", Pkg::edit("\"format\": 1", &format!("\"format\": 1, \"deep\": {}1{}", "[".repeat(32), "]".repeat(32))), m, "levels deep"),
         ("format 2", Pkg::edit("\"format\": 1", "\"format\": 2"), "templates: format", "newer tool"),
         ("format 0", Pkg::edit("\"format\": 1", "\"format\": 0"), "templates: format", "positive"),
         ("ids not sorted", Pkg::json(&two.replace("holotape-b", "holotape-z")), m, "sorted"),

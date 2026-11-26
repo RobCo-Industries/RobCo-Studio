@@ -20,6 +20,7 @@ pub mod child_env;
 pub mod codes;
 pub mod guard;
 pub mod install;
+pub mod json;
 pub mod manifest;
 pub mod plan;
 #[cfg(test)]

@@ -374,7 +374,7 @@ fn not_allowed(at: impl Into<String>, value: &str) -> BootError {
 /// ignored in the top object and in a board entry. Board keys, mode keys,
 /// names and arguments are closed.
 pub fn parse(text: &str) -> Result<BootFile, BootError> {
-    let root: Value = serde_json::from_str(text).map_err(|e| BootError::Json(e.to_string()))?;
+    let root: Value = crate::json::parse(text).map_err(|e| BootError::Json(e.to_string()))?;
     if !root.is_object() {
         return Err(BootError::Json("the top value is not an object".into()));
     }
