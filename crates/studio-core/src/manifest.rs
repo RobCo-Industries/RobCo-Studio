@@ -513,6 +513,13 @@ fn check_name(name: &str) -> Result<(), ManifestError> {
             "{name:?}: {c:?} is not one of A to Z, 0 to 9, _ and -"
         )));
     }
+    // The name becomes a folder and the files `build/NAME.HTP` and
+    // `build/NAME.elf`, and on Windows `NUL.HTP` is the null device.
+    if is_device_stem(name) {
+        return Err(ManifestError::Name(format!(
+            "{name:?}: a device name on Windows"
+        )));
+    }
     Ok(())
 }
 

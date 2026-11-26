@@ -424,6 +424,12 @@ fn new_a_bad_name_fails_with_one_line_and_writes_nothing() {
         "PI~1",
         "PI PES",
         "É",
+        "CON",
+        "NUL",
+        "COM0",
+        "LPT0",
+        "COM9",
+        "AUX",
     ] {
         let d = refused(&f, "holotape-c", name, "new: name", 3);
         assert!(!d.is_empty());
