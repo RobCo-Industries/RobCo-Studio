@@ -473,8 +473,10 @@ fn spelled_as_on_disk(root: &Path, rel: &str) -> Result<bool, Failure> {
 /// kind fails with `manifest: sources`. Names are matched first, by the manifest's own matcher, and
 /// only a matched entry is looked at, so an entry no pattern matches never
 /// fails the build. A matched entry goes through [`resolve`] before its
-/// type is read, through [`manifest_file`], so one rule decides for links out, loops, dangling links
-/// and host refusals.
+/// type is read, through [`manifest_file`], so one rule decides for links
+/// out, loops, dangling links and host refusals. A name that is not UTF-8
+/// skips rule 5: its link is followed and counts as what it leads to, and
+/// a loop under it is `io: read`.
 fn list_dir(
     root: &Path,
     dir: &Path,
@@ -1322,6 +1324,23 @@ mod tests {
                 (_, Err(e)) => assert_eq!(e.code, "manifest: sources", "{rule}: {}", e.detail),
             }
         }
+    }
+
+    /// Step 2 of a match: a link whose name is not valid Unicode text is
+    /// followed without rule 5, so a loop under such a name is `io: read`.
+    /// A file system that refuses the name skips the test with a message.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_loop_under_a_name_that_is_not_utf8_is_a_read_error() {
+        use std::os::unix::ffi::OsStrExt;
+        let d = Dir::new("loop-utf8");
+        let link = d.0.join("src").join(std::ffi::OsStr::from_bytes(b"p\xff.c"));
+        if let Err(e) = std::os::unix::fs::symlink(&link, &link) {
+            eprintln!("skipped, the system refuses the link: {e}");
+            return;
+        }
+        let e = read_project(&d.0).err().expect("a loop was accepted");
+        assert_eq!(e.code, "io: read", "{}", e.detail);
     }
 
     #[test]
