@@ -477,6 +477,8 @@ fn tool(v: &Value, at: &str, source: IndexSource) -> Result<Option<IndexTool>, E
 /// Reads a local index file. A file that is missing or cannot be read
 /// gives `index: read`.
 pub fn read_file(path: &Path) -> Result<Index, Error> {
+    // The person names this file with `--index`. The spec sets it no size
+    // limit and no rule on links, so it is not read by `untrusted`.
     let bytes = std::fs::read(path)
         .map_err(|e| Error::IndexRead(format!("{}: {}", path.display(), e.kind())))?;
     parse(&bytes, IndexSource::Local)

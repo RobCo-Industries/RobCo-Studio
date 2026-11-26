@@ -34,6 +34,7 @@ use studio_core::resolve::index::{Index, IndexPackage, is_plain_name};
 use studio_core::resolve::lock::{self, Installed, LockedPackage, LockedTool, Resolution};
 use studio_core::resolve::sdk_json::{self, SdkJson};
 use studio_core::resolve::{self, Abi, PIPOS, Target};
+use studio_core::untrusted;
 
 use crate::index;
 use crate::lines::{Out, Val};
@@ -251,6 +252,9 @@ pub fn run(out: &mut Out<'_>, cache: &Path, net: &Net, req: &Request<'_>) -> Res
 /// file, its keys, then the icon file and the source patterns.
 fn read_project(root: &Path) -> Result<Project, Failure> {
     let path = root.join(MANIFEST);
+    // A file of the project, not of a package: the spec lets a project
+    // path be a link inside the root and sets no size limit, so it is not
+    // read by `untrusted`. A named pipe here blocks the command.
     let bytes = match fs::read(&path) {
         Ok(b) => b,
         Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -281,6 +285,7 @@ fn read_project(root: &Path) -> Result<Project, Failure> {
                         "{rel}: not a regular file"
                     ))));
                 }
+                // A project file, read as `robco.toml` is, above.
                 Found::File(p) => match fs::read(&p) {
                     Ok(d) => Some(d),
                     Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -580,16 +585,16 @@ fn read_sdk(cache: &Path, p: &LockedPackage) -> Result<SdkJson, Failure> {
 /// regular file the host refuses to read is `io: read`. No link is
 /// followed.
 fn read_package_file(path: &Path, name: &str) -> Result<Vec<u8>, Failure> {
-    install::read_package_file(path, install::MAX_MANIFEST).map_err(|e| match e {
-        install::PackageFileError::NotFile => Failure::new(
-            "package: manifest",
-            format!("{name} is missing from the installed package, or is not a regular file"),
-        ),
-        install::PackageFileError::TooLarge => Failure::new(
+    untrusted::read(path, install::MAX_MANIFEST).map_err(|e| match e {
+        untrusted::ReadError::Io(e) if e.kind() != ErrorKind::NotFound => read_failure(path, &e),
+        untrusted::ReadError::TooLarge => Failure::new(
             "package: manifest",
             format!("{name} holds more than {} bytes", install::MAX_MANIFEST),
         ),
-        install::PackageFileError::Io(e) => read_failure(path, &e),
+        _ => Failure::new(
+            "package: manifest",
+            format!("{name} is missing from the installed package, or is not a regular file"),
+        ),
     })
 }
 
@@ -806,6 +811,7 @@ fn build(
     // 6. Seal and validate.
     out.step("seal", "", "start");
     let raw_path = root.join(&bp.raw);
+    // The link of this build wrote it.
     let raw = fs::read(&raw_path).map_err(|e| read_failure(&raw_path, &e))?;
     let sealed = seal(m, project.icon.as_ref(), &raw)?;
     out.step("seal", "", "done");
@@ -819,6 +825,7 @@ fn build(
 /// the host refuses.
 fn open_source(root: &Path, src: &str) -> Result<(), Failure> {
     let path = root.join(src);
+    // A source of the project, which the compiler reads, not Studio.
     fs::File::open(&path).map_err(|e| read_failure(&path, &e))?;
     Ok(())
 }

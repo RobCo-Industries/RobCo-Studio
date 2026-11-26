@@ -49,6 +49,7 @@ use crate::resolve::index::{
 use crate::resolve::{self, sdk_json};
 use crate::resolve::{is_host_name, is_package_name, is_tool_version};
 use crate::templates;
+use crate::untrusted;
 
 /// The file of "What the cache records", right under an installed folder.
 pub const RECORD: &str = ".robco-archive";
@@ -142,8 +143,14 @@ impl Transport for LocalFiles {
         let path = join_inside(&self.base, url, || {
             format!("nothing was fetched from {url}: not a path inside the index folder")
         })?;
-        let mut file = File::open(&path)
-            .map_err(|e| format!("nothing was fetched from {}: {}", path.display(), e.kind()))?;
+        let (mut file, _) = untrusted::open(&path, u64::MAX).map_err(|e| {
+            let why = match e {
+                untrusted::ReadError::Io(e) => e.kind().to_string(),
+                untrusted::ReadError::Link => "a link, not followed".into(),
+                _ => "not a regular file".into(),
+            };
+            format!("nothing was fetched from {}: {why}", path.display())
+        })?;
         io::copy(&mut file, out)
             .map(|_| ())
             .map_err(|e| format!("{}: {e}", path.display()))
@@ -342,13 +349,13 @@ pub fn cached(dir: &Path) -> Result<Cached, Error> {
         Ok(_) => {}
     }
     let record = dir.join(RECORD);
-    match fs::symlink_metadata(&record) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Cached::Unfinished),
-        Err(e) => return Err(read_err(&record, &e)),
-        Ok(m) if !m.is_file() || m.len() != 65 => return Ok(Cached::Unfinished),
-        Ok(_) => {}
-    }
-    let bytes = fs::read(&record).map_err(|e| read_err(&record, &e))?;
+    let bytes = match untrusted::read(&record, 65) {
+        Ok(b) if b.len() == 65 => b,
+        Err(untrusted::ReadError::Io(e)) if e.kind() != ErrorKind::NotFound => {
+            return Err(read_err(&record, &e));
+        }
+        _ => return Ok(Cached::Unfinished),
+    };
     match bytes.split_last() {
         Some((b'\n', hash)) => match std::str::from_utf8(hash) {
             Ok(h) if is_hash(h) => Ok(Cached::Holds(h.to_owned())),
@@ -942,6 +949,7 @@ fn extract_package(
     limits: Limits,
 ) -> Result<(), Error> {
     let bad = |d: String| Error::PackageArchive(d);
+    // The archive was written by this run, in its own temporary folder.
     let file = File::open(archive).map_err(|e| read_err(archive, &e))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| bad(format!("not a zip archive: {e}")))?;
 
@@ -1292,12 +1300,12 @@ fn check_pipos_files(dir: &Path, limit: u64) -> Result<(), Error> {
     let manifest = |d: String| Error::Manifest(resolve::Error::PackageManifest(d));
     let read = |name: &str| {
         let path = dir.join(name);
-        read_package_file(&path, limit).map_err(|e| match e {
-            PackageFileError::NotFile => manifest(format!("{name}: not a regular file")),
-            PackageFileError::TooLarge => {
+        untrusted::read(&path, limit).map_err(|e| match e {
+            untrusted::ReadError::Io(e) if e.kind() != ErrorKind::NotFound => read_err(&path, &e),
+            untrusted::ReadError::TooLarge => {
                 manifest(format!("{name}: holds more than {limit} bytes"))
             }
-            PackageFileError::Io(e) => read_err(&path, &e),
+            _ => manifest(format!("{name}: not a regular file")),
         })
     };
     let flags = read("flags.json")?;
@@ -1318,55 +1326,6 @@ fn check_pipos_files(dir: &Path, limit: u64) -> Result<(), Error> {
         }
     })?;
     Ok(())
-}
-
-/// Why [`read_package_file`] gave no bytes.
-#[derive(Debug)]
-pub enum PackageFileError {
-    /// The path is missing, is a link, or is not a regular file.
-    NotFile,
-    /// The file holds more bytes than the limit.
-    TooLarge,
-    /// The host refused the read.
-    Io(io::Error),
-}
-
-/// Reads a regular file of a package folder: never through a link, and
-/// never more than `limit` bytes. The read stops one byte past the limit.
-/// On Unix the file that opens must be the one that was looked at, so a
-/// link put in its place meanwhile is not followed either.
-pub fn read_package_file(path: &Path, limit: u64) -> Result<Vec<u8>, PackageFileError> {
-    let md = match fs::symlink_metadata(path) {
-        Ok(md) => md,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Err(PackageFileError::NotFile),
-        Err(e) => return Err(PackageFileError::Io(e)),
-    };
-    if !md.file_type().is_file() {
-        return Err(PackageFileError::NotFile);
-    }
-    if md.len() > limit {
-        return Err(PackageFileError::TooLarge);
-    }
-    let file = File::open(path).map_err(PackageFileError::Io)?;
-    let opened = file.metadata().map_err(PackageFileError::Io)?;
-    if !opened.is_file() {
-        return Err(PackageFileError::NotFile);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if (opened.dev(), opened.ino()) != (md.dev(), md.ino()) {
-            return Err(PackageFileError::NotFile);
-        }
-    }
-    let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(PackageFileError::Io)?;
-    if bytes.len() as u64 > limit {
-        return Err(PackageFileError::TooLarge);
-    }
-    Ok(bytes)
 }
 
 /// "Layout of pipos": a file of the layout that the archive lacks, or that
@@ -1513,6 +1472,7 @@ enum Entry {
 /// folder that `root` names, once it holds `bin/` and no record.
 fn extract_tool(archive: &Path, out: &Path, root: &str, limits: Limits) -> Result<PathBuf, Error> {
     let bad = |d: String| Error::ToolArchive(d);
+    // The archive was written by this run, in its own temporary folder.
     let mut file = File::open(archive).map_err(|e| read_err(archive, &e))?;
     let mut magic = [0u8; 4];
     let n = file.read(&mut magic).map_err(|e| read_err(archive, &e))?;
@@ -1931,6 +1891,7 @@ fn too_many(limits: Limits) -> Error {
 fn extract_tool_zip(archive: &Path, out: &Path, limits: Limits) -> Result<(), Error> {
     let mut listed = Vec::new();
     let bad = |d: String| Error::ToolArchive(d);
+    // The archive was written by this run, in its own temporary folder.
     let file = File::open(archive).map_err(|e| read_err(archive, &e))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| bad(format!("not a zip archive: {e}")))?;
     if zip.len() as u64 > limits.tool_entries {
@@ -2015,6 +1976,7 @@ impl<R: Read> Read for Meter<R> {
 /// memory are bounded too.
 fn extract_tool_tar(archive: &Path, out: &Path, limits: Limits) -> Result<(), Error> {
     let bad = |d: String| Error::ToolArchive(d);
+    // The archive was written by this run, in its own temporary folder.
     let file = File::open(archive).map_err(|e| read_err(archive, &e))?;
     let mark = std::rc::Rc::new(std::cell::Cell::new(Mark {
         read: 0,

@@ -9,7 +9,8 @@
 //! [`guard`], which starts a child process that dies with Studio, and
 //! [`manifest`], which reads `robco.toml`, [`plan`], which lists the
 //! commands of a build, [`resolve`], which picks packages and tools, and
-//! [`install`], which downloads, checks and installs them into the cache.
+//! [`install`], which downloads, checks and installs them into the cache,
+//! and [`untrusted`], the one way to read a file that Studio did not write.
 //! It must never depend on a window or toolkit crate, nor on the two
 //! programs. It holds no `unsafe` code.
 #![forbid(unsafe_code)]
@@ -22,6 +23,7 @@ pub mod manifest;
 pub mod plan;
 pub mod resolve;
 pub mod templates;
+pub mod untrusted;
 
 /// The version of Studio, from `workspace.package.version` in the root
 /// `Cargo.toml`. Every program prints this one value.
