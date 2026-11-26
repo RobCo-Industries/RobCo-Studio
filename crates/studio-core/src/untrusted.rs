@@ -91,14 +91,19 @@ fn open_no_follow(path: &Path) -> io::Result<File> {
 
 /// On Windows: `FILE_FLAG_OPEN_REPARSE_POINT`, so a link opens as itself,
 /// not as its target. It is then refused by its attributes.
+/// `FILE_FLAG_BACKUP_SEMANTICS` lets a folder, or a junction, open at all,
+/// so the handle can say what it is. Without it a folder fails the open
+/// with an error that reads as a failed read, not as "no file".
 #[cfg(windows)]
 fn open_no_follow(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     /// `FILE_FLAG_OPEN_REPARSE_POINT` of the Windows API.
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    /// `FILE_FLAG_BACKUP_SEMANTICS` of the Windows API.
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     OpenOptions::new()
         .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
 }
 
