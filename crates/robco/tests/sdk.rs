@@ -1141,7 +1141,37 @@ fn pipos_cases() -> Vec<(&'static str, Pipos, Option<&'static str>)> {
         ("a default mode the board lacks", Pipos::spec().boot("/boards/raspi0/default_mode", Some(json!("hyp2"))), m),
         ("an unknown placeholder", Pipos::spec().boot("/common/0", Some(json!("{card}"))), m),
         ("a placeholder in a machine name", Pipos::spec().boot("/boards/raspi0/machine", Some(json!("{image}"))), m),
+        // Each field of boot.json, held to TESTING.md at the install.
+        ("boot.json of the shape the harness writes", Pipos::spec().file("boot.json", &harness_boot()), None),
+        ("boot.json of format 1.0", Pipos::spec().boot("/format", Some(json!(1.0))), Some("package: format")),
+        ("boot.json without common", Pipos::spec().boot("/common", None), m),
+        ("a number in common", Pipos::spec().boot("/common/0", Some(json!(1))), m),
+        ("boot.json without sd", Pipos::spec().boot("/sd", None), m),
+        ("a placeholder with a space in sd", Pipos::spec().boot("/sd/1", Some(json!("file={ sd}"))), m),
+        ("a board without qemu", Pipos::spec().boot("/boards/raspi0/qemu", None), m),
+        ("a program other than QEMU", Pipos::spec().boot("/boards/raspi0/qemu", Some(json!("sh"))), m),
+        ("a QEMU program with a path", Pipos::spec().boot("/boards/raspi0/qemu", Some(json!("/tmp/qemu-system-arm"))), m),
+        ("a placeholder in a program", Pipos::spec().boot("/boards/raspi0/qemu", Some(json!("{stub}"))), m),
+        ("a board without machine", Pipos::spec().boot("/boards/raspi0/machine", None), m),
+        ("a board without default_mode", Pipos::spec().boot("/boards/raspi0/default_mode", None), m),
+        ("a board without svc", Pipos::spec().boot("/boards/raspi2b/modes/svc", None), m),
+        ("a default mode the reader drops", Pipos::spec()
+            .boot("/boards/raspi0/modes/evil", Some(json!(["-S"])))
+            .boot("/boards/raspi0/default_mode", Some(json!("evil"))), m),
+        ("a mode that is not a list", Pipos::spec().boot("/boards/raspi0/modes/svc", Some(json!({}))), m),
+        ("a string in a mode that is a number", Pipos::spec().boot("/boards/raspi3b/modes/hyp/0", Some(json!(0))), m),
+        ("an unknown mode the reader ignores", Pipos::spec().boot("/boards/raspi0/modes/evil", Some(json!([1]))), None),
+        ("an unknown board key the reader ignores", Pipos::spec().boot("/boards/raspi0/note", Some(json!(1))), None),
     ]
+}
+
+/// The example of `boot.json` as RobCo-Core's harness writes it: Python's
+/// `json.dumps` with an indent of 2 and a final newline.
+fn harness_boot() -> Vec<u8> {
+    let v: Value = serde_json::from_slice(BOOT).unwrap();
+    let mut text = serde_json::to_string_pretty(&v).unwrap();
+    text.push('\n');
+    text.into_bytes()
 }
 
 /// Each package of the table installs, or fails with the code the spec

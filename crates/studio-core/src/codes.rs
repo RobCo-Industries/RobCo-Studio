@@ -283,6 +283,10 @@ mod tests {
             BootError::UnknownDefaultMode { at: s(), mode: s() },
             BootError::UnknownPlaceholder { at: s(), name: s() },
             BootError::PlaceholderInName(s()),
+            BootError::UnknownProgram {
+                at: s(),
+                program: s(),
+            },
             BootError::MissingCard {
                 board: s(),
                 placeholder: s(),
@@ -301,6 +305,7 @@ mod tests {
                 | BootError::UnknownDefaultMode { .. }
                 | BootError::UnknownPlaceholder { .. }
                 | BootError::PlaceholderInName(_)
+                | BootError::UnknownProgram { .. }
                 | BootError::MissingCard { .. } => {}
             }
         }

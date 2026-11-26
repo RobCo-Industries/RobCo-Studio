@@ -30,6 +30,13 @@ use serde_json::Value;
 /// The `format` this module reads. A larger one fails.
 pub const FORMAT: u64 = 1;
 
+/// The two QEMU programs a board's `qemu` may name.
+pub const PROGRAMS: [&str; 2] = ["qemu-system-arm", "qemu-system-aarch64"];
+
+/// The modes a board may list. `svc` is required. A reader ignores any
+/// other key of `modes`, as it ignores any field it does not know.
+pub const MODES: [&str; 2] = ["svc", "hyp"];
+
 /// The host that QMP, qtest and the serial ports listen on or connect to.
 pub const HOST: &str = "127.0.0.1";
 
@@ -146,6 +153,14 @@ pub enum BootError {
     },
     /// A name field, `qemu` or `machine`, holds a `{`. Holds the field's path.
     PlaceholderInName(String),
+    /// A board's `qemu` names neither of the two QEMU programs. Holds the
+    /// field's path and its value.
+    UnknownProgram {
+        /// The path of the field, such as `boards.raspi0.qemu`.
+        at: String,
+        /// The value.
+        program: String,
+    },
     /// A board's arguments use `{sd}` and no SD image was given.
     MissingCard {
         /// The board.
@@ -190,6 +205,11 @@ impl fmt::Display for BootError {
                 f,
                 "boot.json: `{at}` holds a `{{`, and placeholders are not allowed there: it is a name, not a path"
             ),
+            Self::UnknownProgram { at, program } => write!(
+                f,
+                "boot.json: `{at}` is `{program}`, and it must be `{}` or `{}`",
+                PROGRAMS[0], PROGRAMS[1]
+            ),
             Self::MissingCard { board, placeholder } => write!(
                 f,
                 "board `{board}` uses `{placeholder}` and no SD image was given, so it cannot boot"
@@ -214,7 +234,8 @@ impl crate::codes::ErrorCode for BootError {
             | Self::Field(_)
             | Self::UnknownDefaultMode { .. }
             | Self::UnknownPlaceholder { .. }
-            | Self::PlaceholderInName(_) => "package: manifest",
+            | Self::PlaceholderInName(_)
+            | Self::UnknownProgram { .. } => "package: manifest",
             Self::NewerFormat(_) | Self::OlderFormat(_) | Self::BadFormat => "package: format",
             Self::UnknownBoard(_) | Self::UnknownMode { .. } => "run: board",
             Self::PathNotUtf8(_) | Self::MissingCard { .. } => "internal",
@@ -264,14 +285,25 @@ pub fn parse(text: &str) -> Result<BootFile, BootError> {
                 return Err(BootError::PlaceholderInName(format!("{at}.{key}")));
             }
         }
+        if !PROGRAMS.contains(&qemu.as_str()) {
+            return Err(BootError::UnknownProgram {
+                at: format!("{at}.qemu"),
+                program: qemu,
+            });
+        }
         let modes_value = entry
             .get("modes")
             .and_then(Value::as_object)
             .ok_or_else(|| BootError::Field(format!("{at}.modes")))?;
+        if !modes_value.contains_key("svc") {
+            return Err(BootError::Field(format!("{at}.modes.svc")));
+        }
         let mut modes = BTreeMap::new();
-        for mode in modes_value.keys() {
+        // Only `svc` and `hyp` exist. Any other key is a field the reader
+        // does not know, so it is dropped unread.
+        for mode in MODES.into_iter().filter(|m| modes_value.contains_key(*m)) {
             let list = strings(&entry["modes"], mode, &format!("{at}.modes.{mode}"))?;
-            modes.insert(mode.clone(), list);
+            modes.insert(mode.to_owned(), list);
         }
         if !modes.contains_key(&default_mode) {
             return Err(BootError::UnknownDefaultMode {
@@ -891,5 +923,141 @@ mod tests {
         assert_eq!(e.exit_code(), 4);
         let e = parse(&FIXTURE.replacen("\"format\": 1", "\"format\": 2", 1)).unwrap_err();
         assert_eq!(e.error_code(), "package: format");
+    }
+
+    /// One row per field: a value outside what the spec allows fails at
+    /// parse with its code, and a value inside it parses.
+    #[test]
+    fn each_field_is_held_to_the_spec() {
+        use crate::codes::ErrorCode;
+        let m = Some("package: manifest");
+        let f = Some("package: format");
+        let rows: [(&str, &str, Option<Value>, Option<&str>); 24] = [
+            ("format 1.0", "/format", Some(serde_json::json!(1.0)), f),
+            ("format -1", "/format", Some(serde_json::json!(-1)), f),
+            ("format as text", "/format", Some(serde_json::json!("1")), f),
+            ("no common", "/common", None, m),
+            (
+                "common not a list",
+                "/common",
+                Some(serde_json::json!("-S")),
+                m,
+            ),
+            (
+                "a number in common",
+                "/common/0",
+                Some(serde_json::json!(1)),
+                m,
+            ),
+            ("no sd", "/sd", None, m),
+            (
+                "a placeholder with a space",
+                "/sd/1",
+                Some(serde_json::json!("file={ sd}")),
+                m,
+            ),
+            (
+                "a doubled brace",
+                "/sd/1",
+                Some(serde_json::json!("{{sd}")),
+                m,
+            ),
+            (
+                "boards not an object",
+                "/boards",
+                Some(serde_json::json!([])),
+                m,
+            ),
+            (
+                "a board not an object",
+                "/boards/raspi0",
+                Some(serde_json::json!(1)),
+                m,
+            ),
+            ("no qemu", "/boards/raspi0/qemu", None, m),
+            (
+                "another program",
+                "/boards/raspi0/qemu",
+                Some(serde_json::json!("sh")),
+                m,
+            ),
+            (
+                "a program with a path",
+                "/boards/raspi0/qemu",
+                Some(serde_json::json!("/bin/qemu-system-arm")),
+                m,
+            ),
+            (
+                "a program in capitals",
+                "/boards/raspi0/qemu",
+                Some(serde_json::json!("QEMU-SYSTEM-ARM")),
+                m,
+            ),
+            ("no machine", "/boards/raspi0/machine", None, m),
+            (
+                "a brace in machine",
+                "/boards/raspi0/machine",
+                Some(serde_json::json!("raspi0}")),
+                None,
+            ),
+            ("no default mode", "/boards/raspi0/default_mode", None, m),
+            ("no svc mode", "/boards/raspi2b/modes/svc", None, m),
+            (
+                "a default mode the file drops",
+                "/boards/raspi0/modes/evil",
+                Some(serde_json::json!(["-S"])),
+                None,
+            ),
+            (
+                "a mode not a list",
+                "/boards/raspi0/modes/svc",
+                Some(serde_json::json!({})),
+                m,
+            ),
+            (
+                "a hyp mode not a list",
+                "/boards/raspi2b/modes/hyp",
+                Some(serde_json::json!(null)),
+                m,
+            ),
+            (
+                "aarch64 on raspi0",
+                "/boards/raspi0/qemu",
+                Some(serde_json::json!("qemu-system-aarch64")),
+                None,
+            ),
+            (
+                "an unknown key",
+                "/boards/raspi0/x",
+                Some(serde_json::json!(1)),
+                None,
+            ),
+        ];
+        for (tag, ptr, to, want) in rows {
+            let mut v: Value = serde_json::from_str(FIXTURE).unwrap();
+            let (parent, key) = ptr.rsplit_once('/').unwrap();
+            let obj = v.pointer_mut(parent).unwrap();
+            match (to, obj) {
+                (Some(to), Value::Array(a)) => a[key.parse::<usize>().unwrap()] = to,
+                (Some(to), Value::Object(o)) => {
+                    o.insert(key.into(), to);
+                }
+                (None, Value::Object(o)) => {
+                    o.remove(key);
+                }
+                _ => panic!("{tag}: bad row"),
+            }
+            let got = parse(&v.to_string()).err().map(|e| e.error_code());
+            assert_eq!(got, want, "{tag}");
+        }
+        // A mode other than svc and hyp is dropped, so a default mode
+        // cannot name it.
+        let mut v: Value = serde_json::from_str(FIXTURE).unwrap();
+        v["boards"]["raspi0"]["modes"]["evil"] = serde_json::json!(["-S"]);
+        v["boards"]["raspi0"]["default_mode"] = serde_json::json!("evil");
+        let e = parse(&v.to_string()).unwrap_err();
+        assert!(matches!(e, BootError::UnknownDefaultMode { .. }), "{e}");
+        let e = parse(&FIXTURE.replacen("qemu-system-arm", "sh", 1)).unwrap_err();
+        assert!(e.to_string().contains("boards.raspi0.qemu"), "{e}");
     }
 }

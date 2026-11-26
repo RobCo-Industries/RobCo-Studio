@@ -50,6 +50,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - The one check holds the rules of `robco.toml` to the bytes `robco new` writes, with the shortest name and the longest in place of `@NAME@`. The icon a template names must have `substitute` set to `false`, or the package fails with `templates: manifest`: a substituted icon would change with the name.
 - A `project.title` in `robco.toml` with a control character, below U+0020 or U+007F, fails with `manifest: title`.
 - A missing or bad `format` in `boot.json` fails with `package: format`.
+- A board of `boot.json` must name `qemu-system-arm` or `qemu-system-aarch64` as its `qemu` and list an `svc` mode, or the file fails with `package: manifest`. A mode other than `svc` and `hyp` is ignored as an unknown field, so `default_mode` cannot name one.
 - `robco.toml` unknown keys are reported in file order, and a `build.backend` other than `robco` counts as one.
 - `external/robco-core` moves from `c6b6482` to `e004c73`, which holds the final specs in `docs/spec/`. No file that `studio-sys` compiles or includes changed.
 - `external/robco-core` moves from `e004c73` to `ef5079f`, which holds the C sealer and packer and keeps the vector files' bytes on a Windows checkout. Of the files `studio-sys` compiles or includes, only `include/robco/rimg.h` changed: it gains the seal and pack declarations. The card image bytes did not change.
