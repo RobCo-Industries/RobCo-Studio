@@ -917,11 +917,14 @@ fn parse_pbm(data: &[u8]) -> Result<[u8; ICON_SIZE], String> {
         }
         tokens.push(&data[start..i]);
     }
+    // "Numbers in a PBM header" of IMAGE_FORMAT.md: 1 to 9 ASCII digits,
+    // leading zeros allowed. Nine digits fit a u32, so the sum cannot
+    // overflow.
     let dim = |t: &[u8]| {
-        std::str::from_utf8(t)
-            .ok()
-            .and_then(|s| s.parse::<u32>().ok())
-            .ok_or_else(|| "bad PBM header".to_string())
+        if !(1..=9).contains(&t.len()) || !t.iter().all(u8::is_ascii_digit) {
+            return Err("bad PBM header: a width or height is not 1 to 9 ASCII digits".to_string());
+        }
+        Ok(t.iter().fold(0u32, |n, d| n * 10 + u32::from(d - b'0')))
     };
     let (w, h) = (dim(tokens[1])?, dim(tokens[2])?);
     if (w, h) != (32, 32) {
