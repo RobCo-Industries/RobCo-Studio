@@ -25,8 +25,8 @@
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 
+use studio_core::child_env;
 use studio_core::install::{self, Cached, LocalFiles, Phase, Pin, Progress, sha256_hex};
 use studio_core::manifest::{self, Manifest, ManifestError, OnDisk};
 use studio_core::plan::{self, BuildPlan, Host, PlanError, PlanInput, Step};
@@ -780,7 +780,7 @@ fn build(
         if let Step::Compile(src) = &c.step {
             open_source(root, src)?;
         }
-        let output = Command::new(&c.program)
+        let output = child_env::command(Path::new(&c.program))
             .args(&c.args)
             .current_dir(&c.cwd)
             .output()

@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 pub mod boot;
+pub mod child_env;
 pub mod codes;
 pub mod guard;
 pub mod install;

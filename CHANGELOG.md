@@ -31,6 +31,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
+- `robco build` starts `gcc` and `objcopy` in an environment it builds from nothing: `PATH` is the tool's `bin` folder, `LC_ALL` and `LANG` are `C`, and only the temporary folder passes, with `SystemRoot` and `windir` on Windows. A person's `CPATH`, `LIBRARY_PATH` or `GCC_EXEC_PREFIX` no longer reaches the compiler.
 - Every name that the suite or a project writes must be a plain name: only `A` to `Z`, `a` to `z`, `0` to `9`, `.`, `_`, `-` and `+`, no dot at the end and no device name. This holds for package entry names, `files` paths, index `url` and `root`, template paths, `flags.json` paths, manifest paths, regular files a source pattern matches, tool versions and `firmware.tag`. A pattern skips a match that is not a regular file whatever its name. A source pattern is checked with `_` in the place of each `*`, so `*ux.c` and `con*.c` pass while `aux.*` and `*.` fail.
 - The device names now include `COM0`, `LPT0`, and `COM` and `LPT` with `¹`, `²` or `³`. `project.name` and the `NAME` of `robco new` refuse them too.
 - Names that differ only in case are compared by folding `A` to `Z` alone. Two tool versions of one tool that differ only in case fail with `index: duplicate`.

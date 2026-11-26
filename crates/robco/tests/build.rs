@@ -151,11 +151,18 @@ impl Fixture {
 
     /// Runs `robco` in the project with only the variables it needs.
     fn robco(&self, args: &[&str]) -> Output {
+        self.robco_with(args, &[])
+    }
+
+    /// Runs `robco` as [`Fixture::robco`] does, with the variables `extra`
+    /// set too.
+    fn robco_with(&self, args: &[&str], extra: &[(&str, &str)]) -> Output {
         let mut c = Command::new(env!("CARGO_BIN_EXE_robco"));
         c.args(args)
             .current_dir(self.proj())
             .env_clear()
-            .env("ROBCO_CACHE", self.cache());
+            .env("ROBCO_CACHE", self.cache())
+            .envs(extra.iter().copied());
         // Windows needs its system root, and gcc there its temporary folder.
         for key in ["SYSTEMROOT", "TEMP", "TMP"] {
             if let Some(v) = std::env::var_os(key) {
@@ -771,7 +778,7 @@ fn warm_cache(f: &Fixture, hook: &str) {
     let raw = f.dir.join("raw.bin");
     let gcc_sh = "#!/bin/sh\nprintf '%s\\n' \"$@\" >> ../gcc.args\nprev=\nfor a; do [ \"$prev\" = -o ] && : > \"$a\"; prev=$a; done\n";
     let objcopy_sh = format!(
-        "#!/bin/sh\nfor a; do last=$a; done\ncp '{}' \"$last\"\n{hook}\n",
+        "#!/bin/sh\nfor a; do last=$a; done\n/bin/cp '{}' \"$last\"\n{hook}\n",
         raw.display()
     );
     for (name, body) in [
@@ -873,7 +880,7 @@ fn a_source_removed_during_the_build_leaves_no_failure_after_the_tape() {
     // holds its source list, so it reports it and does not fail after the
     // tape is in place.
     let f = Fixture::new("gone");
-    warm_cache(&f, "rm src/main.c");
+    warm_cache(&f, "/bin/rm src/main.c");
     let o = f.robco(&["build", "--json"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
     assert!(f.tape().is_file());
@@ -980,6 +987,39 @@ fn a_compiler_that_writes_nothing_fails_and_leaves_no_tape() {
     assert_eq!(failure(&o), ("build: compile".to_owned(), 5));
     assert!(!f.tape().exists());
     assert!(!f.proj().join("build/obj/crt0.o").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_compiler_gets_none_of_the_persons_variables() {
+    // The stand-in records the names of its variables, never the values.
+    let f = Fixture::new("child-env");
+    warm_cache(&f, "");
+    gcc_stand_in(&f, "/usr/bin/env | /usr/bin/cut -d= -f1 > ../gcc.env");
+    let o = f.robco_with(
+        &["build", "--json"],
+        &[
+            ("CPATH", "/x"),
+            ("LIBRARY_PATH", "/x"),
+            ("GCC_EXEC_PREFIX", "/x"),
+            ("ROBCO_TEST_CANARY", "1"),
+        ],
+    );
+    assert_eq!(failure(&o), ("build: compile".to_owned(), 5));
+    let names = fs::read_to_string(f.dir.join("gcc.env")).unwrap();
+    let names: Vec<&str> = names.lines().collect();
+    for bad in [
+        "CPATH",
+        "LIBRARY_PATH",
+        "GCC_EXEC_PREFIX",
+        "ROBCO_TEST_CANARY",
+        "ROBCO_CACHE",
+    ] {
+        assert!(!names.contains(&bad), "{bad} reached the compiler");
+    }
+    for good in ["PATH", "LC_ALL", "LANG"] {
+        assert!(names.contains(&good), "{good} did not reach the compiler");
+    }
 }
 
 #[cfg(unix)]
