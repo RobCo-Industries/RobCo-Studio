@@ -1587,6 +1587,141 @@ fn resolve_https_url_needs_a_rest_and_no_control_character() {
     assert_eq!(code(parse_index(&text)), "index: entry");
 }
 
+/// The forms of `sdk.json` that the spec's update added: `built_from`,
+/// `requires`, a format the kind does not carry, `firmware.base_url` and
+/// the whole `licences` form. Each row breaks one rule.
+#[test]
+fn resolve_sdk_json_refuses_each_broken_form() {
+    let pf = r#"{"paths": [""], "spdx": "MIT"}"#;
+    let rows: Vec<(&str, Option<Value>, &str)> = vec![
+        ("/built_from", j("[]"), "built_from is empty"),
+        ("/built_from/1/repo", j("\"Pip-OS\""), "comes twice"),
+        (
+            "/built_from/1/repo",
+            j("\"Robco Core\""),
+            "built_from[1].repo",
+        ),
+        ("/built_from/1", None, "pipos names two"),
+        (
+            "/requires",
+            j(r#"[{"name": "pipos", "abi": "1.3"}]"#),
+            "cannot require itself",
+        ),
+        (
+            "/requires",
+            j(r#"[{"name": "gfx", "abi": "1.3"}, {"name": "gfx", "abi": "1.4"}]"#),
+            "comes twice",
+        ),
+        ("/formats/templates", j("1"), "formats.templates is present"),
+        (
+            "/firmware/base_url",
+            j("\"https://x/boot/\""),
+            "firmware.base_url",
+        ),
+        (
+            "/firmware/base_url",
+            j("\"http://x/boot\""),
+            "firmware.base_url",
+        ),
+        (
+            "/firmware/base_url",
+            j("\"https://x/a b\""),
+            "firmware.base_url",
+        ),
+        ("/licences", j("[]"), "licences is empty"),
+        ("/licences/0/paths", j("[]"), "licences[0].paths is empty"),
+        ("/licences/1/paths/0", j("\"boot/\""), "licences[1].paths"),
+        ("/licences/1/paths/0", j("\"/boot\""), "licences[1].paths"),
+        (
+            "/licences/1/paths/0",
+            j("\"boot/../x\""),
+            "licences[1].paths",
+        ),
+        ("/licences/1/paths/0", j("\"\""), "comes twice"),
+        (
+            "/licences/1/paths/1",
+            j("\"boot/PIPOS.IMG\""),
+            "comes twice",
+        ),
+        (
+            "/licences/1/spdx",
+            j("\"MIT OR LicenseRef-FatFs\""),
+            "licences[1].spdx",
+        ),
+        (
+            "/licences/1/spdx",
+            j("\"MIT  AND LicenseRef-FatFs\""),
+            "licences[1].spdx",
+        ),
+        (
+            "/licences/1/spdx",
+            j("\"MIT AND MIT\""),
+            "names one identifier twice",
+        ),
+        ("/licences/1/spdx", j("\"(MIT)\""), "licences[1].spdx"),
+        ("/licences/1/spdx", j("\"\""), "licences[1].spdx"),
+        (
+            "/licences/1/spdx",
+            j("\"MIT AND LicenseRef-Other\""),
+            "LICENSES/LicenseRef-Other.txt",
+        ),
+        (
+            "/licences",
+            j(&format!("[{pf}]").replace("\"\"", "\"lib\"")),
+            "covered by no prefix",
+        ),
+        (
+            "/licences",
+            j(&format!("[{pf}]").replace("\"\"", "\"li\"")),
+            "covered by no prefix",
+        ),
+    ];
+    for (ptr, to, place) in rows {
+        let shown = format!("{ptr} = {to:?}");
+        let e = sdk_json::parse(edit_json(SDK, ptr, to).as_bytes()).unwrap_err();
+        assert_eq!(e.code(), "package: manifest", "{shown}: {e}");
+        assert!(e.to_string().contains(place), "{shown}: {e}");
+    }
+    // A tool checks the form only. An entry that covers no path, and a
+    // list other than the one of "Licences of pipos", are the checker's.
+    let good: Vec<(&str, Option<Value>)> = vec![
+        ("/licences/1/paths/0", j("\"boot/NONE.IMG\"")),
+        ("/licences", j(&format!("[{pf}]"))),
+        ("/licences/1/paths/0", j("\"boot\"")),
+    ];
+    for (ptr, to) in good {
+        let shown = format!("{ptr} = {to:?}");
+        let r = sdk_json::parse(edit_json(SDK, ptr, to).as_bytes());
+        assert!(r.is_ok(), "{shown}: {r:?}");
+    }
+    // The index refuses a `requires` that names itself or one name twice.
+    for bad in [
+        r#"[{"name": "pipos", "abi": "1.3"}]"#,
+        r#"[{"name": "gfx", "abi": "1.3"}, {"name": "gfx", "abi": "1.3"}]"#,
+    ] {
+        let text = edit_json(INDEX, "/packages/0/requires", j(bad));
+        assert_eq!(code(parse_index(&text)), "index: entry", "{bad}");
+    }
+    // The index takes a known format that the kind does not carry.
+    let text = edit_json(INDEX, "/packages/0/formats/templates", j("1"));
+    assert!(parse_index(&text).is_ok());
+}
+
+#[test]
+fn resolve_licence_prefix_covers_a_whole_path_or_whole_folders() {
+    for (prefix, path, want) in [
+        ("", "a/b", true),
+        ("lib", "lib", true),
+        ("lib", "lib/libpip.a", true),
+        ("lib", "libs/x", false),
+        ("lib", "library.h", false),
+        ("lib/", "lib/libpip.a", false),
+        ("boot/PIPOS.IMG", "boot/PIPOS.IMG", true),
+    ] {
+        assert_eq!(sdk_json::covers(prefix, path), want, "{prefix:?} {path:?}");
+    }
+}
+
 #[test]
 fn resolve_sdk_json_file_path_keeps_the_archive_rules() {
     for bad in [
@@ -2725,28 +2860,28 @@ fn resolve_sdk_json_field_table_rows() {
             "sdk.json: files[0].sha256",
         ),
         (
-            "/files/1/path",
+            "/files/3/path",
             j("\"LICENSES/MIT.txt\""),
             "package: manifest",
-            "sdk.json: files[1].path",
+            "sdk.json: files[3].path",
         ),
         (
-            "/files/1/path",
+            "/files/3/path",
             j("\"A.txt\""),
             "package: manifest",
-            "sdk.json: files[1].path",
+            "sdk.json: files[3].path",
         ),
         (
-            "/files/1/path",
+            "/files/3/path",
             j("\"licenses/mit.txt\""),
             "package: manifest",
-            "sdk.json: files[1].path",
+            "sdk.json: files[3].path",
         ),
         (
-            "/files/1/path",
+            "/files/3/path",
             j("\"sdk.json\""),
             "package: manifest",
-            "sdk.json: files[1].path",
+            "sdk.json: files[3].path",
         ),
     ];
     for (ptr, to, want, place) in bad {
@@ -2803,7 +2938,6 @@ fn resolve_sdk_json_field_table_rows() {
         ("/licences/0/when", j("1")),
         ("/files/0/when", j("1")),
         ("/files/0/size", j("0")),
-        ("/files", j("[]")),
     ];
     for (ptr, to) in good {
         let shown = format!("{ptr} = {to:?}");

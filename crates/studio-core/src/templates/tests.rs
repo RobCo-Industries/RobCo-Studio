@@ -225,7 +225,7 @@ fn bad_cases() -> Vec<(&'static str, Pkg, &'static str, &'static str)> {
         ("extra root file", Pkg::spec().with("README.txt", b"x"), m, "README.txt"),
         ("extra root folder", Pkg::spec().folder("docs"), m, "docs"),
         ("extra licence", Pkg::spec().with("LICENSES/OTHER.txt", b"x"), m, "LICENSES/OTHER.txt"),
-        ("no licence", Pkg::spec().without("LICENSES/MIT.txt"), m, "LICENSES/MIT.txt"),
+        ("no licence", Pkg::spec().without("LICENSES/MIT.txt"), "package: manifest", "LICENSES/MIT.txt"),
         ("no templates.json", Pkg::spec().without(TEMPLATES_LIST), m, TEMPLATES_LIST),
         ("folders differ by case", Pkg::spec().with("holotape-c/Src/x.c", b"x").not_in_sdk("holotape-c/Src/x.c"), m, "only in case"),
         ("files differ by case", Pkg::edit("\"icon.pbm\"", "\"ROBCO.toml\"").without("holotape-c/icon.pbm").with("holotape-c/ROBCO.toml", b"x").not_in_sdk("holotape-c/ROBCO.toml"), m, "only in case"),
@@ -265,10 +265,12 @@ fn bad_cases() -> Vec<(&'static str, Pkg, &'static str, &'static str)> {
         ("formats of pipos", Pkg::spec().sdk_edit("\"scenario\": 1", "\"scenario\": 1, \"rimg\": 1"), "package: manifest", "formats.rimg"),
         ("formats unknown value", Pkg::spec().sdk_edit("\"project\": 1", "\"project\": 2"), "package: format", "project"),
         ("licence not MIT", Pkg::spec().sdk_edit("\"spdx\": \"MIT\"", "\"spdx\": \"GPL-3.0-only\""), "package: manifest", "GPL-3.0-only"),
-        ("a second licence", Pkg::spec().sdk_edit("\"spdx\": \"MIT\"}", "\"spdx\": \"MIT\"}, {\"paths\": [\"holotape-c/src/\"], \"spdx\": \"Apache-2.0\"}"), "package: manifest", "Apache-2.0"),
-        ("a path no licence covers", Pkg::spec().sdk_edit("\"paths\": [\"\"]", "\"paths\": [\"holotape-c\", \"LICENSES/\"]"), "package: manifest", "templates.json"),
+        ("a second licence", Pkg::spec().sdk_edit("\"spdx\": \"MIT\"}", "\"spdx\": \"MIT\"}, {\"paths\": [\"holotape-c/src\"], \"spdx\": \"Apache-2.0\"}"), "package: manifest", "Apache-2.0"),
+        ("a prefix that ends with a slash", Pkg::spec().sdk_edit("\"paths\": [\"\"]", "\"paths\": [\"holotape-c/\", \"LICENSES\", \"templates.json\"]"), "package: manifest", "holotape-c/"),
+        ("a prefix twice", Pkg::spec().sdk_edit("\"paths\": [\"\"]", "\"paths\": [\"\", \"LICENSES\", \"LICENSES\"]"), "package: manifest", "comes twice"),
+        ("a path no licence covers", Pkg::spec().sdk_edit("\"paths\": [\"\"]", "\"paths\": [\"holotape-c\", \"LICENSES\"]"), "package: manifest", "templates.json"),
         ("a prefix is no folder", Pkg::spec().sdk_edit("\"paths\": [\"\"]", "\"paths\": [\"holotape\", \"LICENSES\", \"templates.json\"]"), "package: manifest", "holotape-c/icon.pbm"),
-        ("no licences", Pkg::spec().sdk_edit("{\"paths\": [\"\"], \"spdx\": \"MIT\"}", ""), "package: manifest", "LICENSES/MIT.txt"),
+        ("no licences", Pkg::spec().sdk_edit("{\"paths\": [\"\"], \"spdx\": \"MIT\"}", ""), "package: manifest", "licences is empty"),
     ]
 }
 
@@ -290,7 +292,7 @@ fn the_package_reel_builds_and_licences_by_folder_are_valid() {
     assert!(reel.check(&Limits::DEFAULT).is_ok());
     let by_folder = Pkg::spec().sdk_edit(
         "{\"paths\": [\"\"], \"spdx\": \"MIT\"}",
-        "{\"paths\": [\"holotape-c/\", \"LICENSES\"], \"spdx\": \"MIT\"}, {\"paths\": [\"templates.json\"], \"spdx\": \"MIT\"}",
+        "{\"paths\": [\"holotape-c\", \"LICENSES\"], \"spdx\": \"MIT\"}, {\"paths\": [\"templates.json\"], \"spdx\": \"MIT\"}",
     );
     assert!(by_folder.check(&Limits::DEFAULT).is_ok());
 }

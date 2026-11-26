@@ -241,9 +241,11 @@ pub fn is_root(s: &str) -> bool {
 }
 
 /// Reads a `requires` array, shared with `sdk.json`. `err` builds the error
-/// for a place and a reason. An absent array is empty.
+/// for a place and a reason. An absent array is empty. No entry names
+/// `package` itself, and no `name` comes twice.
 pub(super) fn requires(
     v: Option<&Value>,
+    package: &str,
     at: &str,
     err: &dyn Fn(String) -> Error,
 ) -> Result<Vec<Requirement>, Error> {
@@ -270,6 +272,14 @@ pub(super) fn requires(
             .and_then(Value::as_str)
             .and_then(Abi::parse)
             .ok_or_else(|| err(format!("{here}.abi is missing or not MAJOR.MINOR")))?;
+        if name == package {
+            return Err(err(format!(
+                "{here}.name = {name:?}: a package cannot require itself"
+            )));
+        }
+        if out.iter().any(|r: &Requirement| r.name == name) {
+            return Err(err(format!("{here}.name = {name:?} comes twice")));
+        }
         out.push(Requirement {
             name: name.to_owned(),
             abi,
@@ -410,7 +420,7 @@ fn package(v: &Value, at: &str, source: IndexSource) -> Result<IndexPackage, Err
         )
     })?;
     let abi = abi(obj.get("abi"), &name, version, &dot, &Error::IndexEntry)?;
-    let requires = requires(obj.get("requires"), &dot, &Error::IndexEntry)?;
+    let requires = requires(obj.get("requires"), &name, &dot, &Error::IndexEntry)?;
     let tools = tool_pins(obj.get("tools"), &name, &dot, &Error::IndexEntry)?;
     let formats = formats(obj.get("formats"), &name, &dot, &Error::IndexEntry)?;
     let url = url(obj, at, source)?.to_owned();

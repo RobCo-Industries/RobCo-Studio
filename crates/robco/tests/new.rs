@@ -1291,10 +1291,11 @@ fn verdict_cases() -> Vec<(&'static str, Pkg, bool)> {
         ("listed file absent", Pkg::spec().without("holotape-c/icon.pbm"), false),
         ("unknown field", Pkg::edit("\"kind\": \"holotape\",", "\"kind\": \"holotape\", \"x\": 1,"), false),
         ("token in a path", Pkg::edit("\"icon.pbm\"", "\"@NAME@.pbm\"").without("holotape-c/icon.pbm").with("holotape-c/@NAME@.pbm", b"x\n"), false),
-        ("licences by folder, all MIT", Pkg::spec().set("licences", json!([{"paths": ["holotape-c/", "LICENSES/", "templates.json"], "spdx": "MIT"}])), true),
+        ("licences by folder, all MIT", Pkg::spec().set("licences", json!([{"paths": ["holotape-c", "LICENSES", "templates.json"], "spdx": "MIT"}])), true),
+        ("a licence prefix that ends with a slash", Pkg::spec().set("licences", json!([{"paths": ["holotape-c/", "LICENSES", "templates.json"], "spdx": "MIT"}])), false),
         ("requires nonempty", Pkg::spec().set("requires", json!([{"name": "pipos", "abi": "1.3"}])), false),
         ("licence not MIT", Pkg::spec().set("licences", json!([{"paths": [""], "spdx": "GPL-3.0-only"}])), false),
-        ("a path no licence covers", Pkg::spec().set("licences", json!([{"paths": ["holotape-c/", "LICENSES/"], "spdx": "MIT"}])), false),
+        ("a path no licence covers", Pkg::spec().set("licences", json!([{"paths": ["holotape-c", "LICENSES"], "spdx": "MIT"}])), false),
         ("abi present", Pkg::spec().set("abi", json!("0.1")), false),
         ("built_from other repo", Pkg::spec().set("built_from", json!([{"repo": "Pip-OS", "commit": "3333333333333333333333333333333333333333"}])), false),
     ]

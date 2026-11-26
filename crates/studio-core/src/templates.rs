@@ -197,7 +197,8 @@ pub const LICENCE: &str = "MIT";
 /// `tools` and `firmware`, requires the three formats, and refuses a format
 /// it does not know. This checks the rest: `requires` is empty,
 /// `built_from` is one `RobCo-Reel` entry, `formats` holds the three
-/// formats and no other, and every file has an MIT licence and no other.
+/// formats and no other, and every licence is MIT. `sdk_json::parse`
+/// holds the form of `licences`, so every file is covered already.
 fn check_sdk(sdk: &SdkJson) -> Result<(), Error> {
     if let Some(r) = sdk.requires.first() {
         return Err(Error::package(format!(
@@ -226,33 +227,7 @@ fn check_sdk(sdk: &SdkJson) -> Result<(), Error> {
             l.spdx
         )));
     }
-    let covered = |path: &str| {
-        sdk.licences
-            .iter()
-            .flat_map(|l| &l.paths)
-            .any(|p| covers(p, path))
-    };
-    if let Some(f) = sdk.files.iter().find(|f| !covered(&f.path)) {
-        return Err(Error::package(format!(
-            "{SDK_JSON}: {}: no licences entry covers it",
-            f.path
-        )));
-    }
     Ok(())
-}
-
-/// Whether the licence prefix `prefix` covers `path`. A prefix is a whole
-/// path or whole folders: `""` covers every path, `a` and `a/` cover
-/// `a/b`, and `a` does not cover `ab`.
-fn covers(prefix: &str, path: &str) -> bool {
-    if prefix.is_empty() || prefix == path {
-        return true;
-    }
-    if prefix.ends_with('/') {
-        return path.starts_with(prefix);
-    }
-    path.strip_prefix(prefix)
-        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Checks a whole `templates` package and returns its templates.

@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use super::index::{self, IndexPackage};
 use super::{
     Abi, Error, KNOWN_FORMATS, PIPOS, Requirement, TEMPLATES, ToolPin, Version, is_package_name,
-    is_sha256, is_tool_version, same_but_case,
+    is_sha256, is_tool_version, required_formats, same_but_case,
 };
 
 /// The `sdk.json` `format` this module reads. A larger one fails.
@@ -74,9 +74,9 @@ pub struct Firmware {
 /// A `licences` entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Licence {
-    /// Path prefixes in the archive.
+    /// Path prefixes in the archive: `""` or a plain path.
     pub paths: Vec<String>,
-    /// The SPDX identifier.
+    /// The licence expression: identifiers joined by ` AND `.
     pub spdx: String,
 }
 
@@ -217,18 +217,51 @@ pub fn parse(bytes: &[u8]) -> Result<SdkJson, Error> {
         .ok_or_else(|| bad("version", "is not X.Y.Z with no leading zero"))?;
     let abi = index::abi(o.get("abi"), &name, version, "", &manifest)?;
 
-    let mut built_from = Vec::new();
+    let mut built_from: Vec<BuiltFrom> = Vec::new();
     for (i, v) in arr(o, "", "built_from")?.iter().enumerate() {
         let at = format!("built_from[{i}].");
         let e = obj(v, &at)?;
+        let repo = string(e, &at, "repo")?;
+        if !is_repo_name(&repo) {
+            return Err(bad(
+                &format!("{at}repo = {repo:?}"),
+                "is not 1 to 64 characters from A to Z, a to z, 0 to 9, ., _ and -",
+            ));
+        }
+        if built_from.iter().any(|b| b.repo == repo) {
+            return Err(bad(&format!("{at}repo = {repo:?}"), "comes twice"));
+        }
         built_from.push(BuiltFrom {
-            repo: string(e, &at, "repo")?,
+            repo,
             commit: commit(e, &at)?,
         });
     }
+    if built_from.is_empty() {
+        return Err(bad("built_from", "is empty: it needs one entry or more"));
+    }
+    // "Which package carries which field": a tool holds the count of a
+    // `pipos` package, one entry per repository, and leaves which
+    // repositories to the checker.
+    if name == PIPOS && built_from.len() != 2 {
+        return Err(bad(
+            "built_from",
+            &format!("holds {} entries, and {PIPOS} names two", built_from.len()),
+        ));
+    }
 
     let formats = index::formats(o.get("formats"), &name, "", &manifest)?;
-    let requires = index::requires(o.get("requires"), "", &manifest)?;
+    // A format the tool knows that the kind does not carry, such as `rimg`
+    // in `templates`. The index does not refuse it: only `sdk.json` does.
+    let carried = required_formats(&name);
+    if !carried.is_empty()
+        && let Some(f) = formats.keys().find(|f| !carried.contains(&f.as_str()))
+    {
+        return Err(bad(
+            &format!("formats.{f}"),
+            &format!("is present, and {name} carries only {}", carried.join(", ")),
+        ));
+    }
+    let requires = index::requires(o.get("requires"), &name, "", &manifest)?;
     let tools = index::tool_pins(o.get("tools"), &name, "", &manifest)?;
 
     let firmware = match o.get("firmware") {
@@ -261,6 +294,12 @@ pub fn parse(bytes: &[u8]) -> Result<SdkJson, Error> {
             }
             let commit = commit(f, at)?;
             let base_url = string(f, at, "base_url")?;
+            if !index::is_url(&base_url, index::IndexSource::Https) || base_url.ends_with('/') {
+                return Err(bad(
+                    "firmware.base_url",
+                    &format!("= {base_url:?} is not an https URL that does not end with /"),
+                ));
+            }
             let mut files = Vec::new();
             for (i, v) in arr(f, at, "files")?.iter().enumerate() {
                 let at = format!("firmware.files[{i}].");
@@ -293,22 +332,38 @@ pub fn parse(bytes: &[u8]) -> Result<SdkJson, Error> {
         }
     };
 
-    let mut licences = Vec::new();
+    let mut licences: Vec<Licence> = Vec::new();
     for (i, v) in arr(o, "", "licences")?.iter().enumerate() {
         let at = format!("licences[{i}].");
         let e = obj(v, &at)?;
-        let mut paths = Vec::new();
+        let mut paths: Vec<String> = Vec::new();
         for p in arr(e, &at, "paths")? {
-            paths.push(
-                p.as_str().map(str::to_owned).ok_or_else(|| {
-                    bad(&format!("{at}paths"), "holds a value that is not a string")
-                })?,
-            );
+            let p = p
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| bad(&format!("{at}paths"), "holds a value that is not a string"))?;
+            if !(p.is_empty() || index::is_archive_path(&p)) {
+                return Err(bad(
+                    &format!("{at}paths: {p:?}"),
+                    "is not \"\" or a plain path that does not end with /",
+                ));
+            }
+            if paths.contains(&p) || licences.iter().any(|l| l.paths.contains(&p)) {
+                return Err(bad(&format!("{at}paths: {p:?}"), "comes twice in licences"));
+            }
+            paths.push(p);
         }
-        licences.push(Licence {
-            paths,
-            spdx: string(e, &at, "spdx")?,
-        });
+        if paths.is_empty() {
+            return Err(bad(&format!("{at}paths"), "is empty"));
+        }
+        let spdx = string(e, &at, "spdx")?;
+        if let Err(why) = check_expression(&spdx) {
+            return Err(bad(&format!("{at}spdx = {spdx:?}"), why));
+        }
+        licences.push(Licence { paths, spdx });
+    }
+    if licences.is_empty() {
+        return Err(bad("licences", "is empty: it needs one entry or more"));
     }
 
     let mut files: Vec<FileEntry> = Vec::new();
@@ -370,6 +425,8 @@ pub fn parse(bytes: &[u8]) -> Result<SdkJson, Error> {
         ));
     }
 
+    check_licence_files(&licences, &files)?;
+
     Ok(SdkJson {
         name,
         version,
@@ -382,6 +439,85 @@ pub fn parse(bytes: &[u8]) -> Result<SdkJson, Error> {
         licences,
         files,
     })
+}
+
+/// A repository name of `built_from`: 1 to 64 characters from `A` to `Z`,
+/// `a` to `z`, `0` to `9`, `.`, `_` and `-`.
+fn is_repo_name(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// A licence identifier: 1 to 64 characters from `A` to `Z`, `a` to `z`,
+/// `0` to `9`, `.`, `-` and `+`. A tool cannot hold the SPDX list, so it
+/// checks the form only.
+fn is_licence_id(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+}
+
+/// The identifiers of a licence expression, in order.
+pub fn licence_ids(spdx: &str) -> impl Iterator<Item = &str> {
+    spdx.split(" AND ")
+}
+
+/// A licence expression by "Licences": one identifier, or several joined
+/// by ` AND `, none twice.
+fn check_expression(spdx: &str) -> Result<(), &'static str> {
+    let ids: Vec<&str> = licence_ids(spdx).collect();
+    if !ids.iter().all(|id| is_licence_id(id)) {
+        return Err("is not identifiers joined by \" AND \"");
+    }
+    if ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id)) {
+        return Err("names one identifier twice");
+    }
+    Ok(())
+}
+
+/// Whether the licence prefix `prefix` covers `path`, by "Licences": `""`
+/// covers every path, and a prefix `P` covers `P` itself and every path
+/// that starts with `P/`. So `lib` covers `lib/libpip.a` and not
+/// `libs/x`.
+pub fn covers(prefix: &str, path: &str) -> bool {
+    prefix.is_empty()
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The two rules of "Licences" that read `files` too: every path is
+/// covered by a prefix, and every identifier has its text
+/// `LICENSES/<identifier>.txt` in `files`. An entry that covers no path is
+/// the checker's to refuse, not a tool's.
+fn check_licence_files(licences: &[Licence], files: &[FileEntry]) -> Result<(), Error> {
+    if let Some(f) = files.iter().find(|f| {
+        !licences
+            .iter()
+            .flat_map(|l| &l.paths)
+            .any(|p| covers(p, &f.path))
+    }) {
+        return Err(bad(
+            &format!("files: {:?}", f.path),
+            "is covered by no prefix of licences",
+        ));
+    }
+    for l in licences {
+        for id in licence_ids(&l.spdx) {
+            let text = format!("LICENSES/{id}.txt");
+            if files
+                .binary_search_by(|f| f.path.as_str().cmp(text.as_str()))
+                .is_err()
+            {
+                return Err(bad(
+                    &format!("licences: {id}"),
+                    &format!("has no text {text} in files"),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl SdkJson {
