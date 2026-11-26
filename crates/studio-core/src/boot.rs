@@ -5,9 +5,15 @@
 //! `boot.json` holds the boot arguments of each board as data. The format is
 //! the "boot.json" section of `docs/spec/TESTING.md` in RobCo-Core, with
 //! "Order of checks" of `docs/spec/STUDIO_CLI.md`, read at commit
-//! `e004c73`. This
-//! module reads the file and builds the program and its arguments for a
-//! board, a mode, three paths and the TCP ports. It starts no process.
+//! `e004c73`. This module reads the file and builds the program and its
+//! arguments for a board, a mode, three paths and the TCP ports. It starts
+//! no process.
+//!
+//! Boards, programs, modes and arguments are closed: the parser holds them
+//! to the forms of RobCo-Core's package checker, `tools/sdk_check.py`, and
+//! keeps each as a typed value. So the command line holds no string the
+//! parser did not check. A key of an object that the reader does not know
+//! is ignored, as the spec says for a tool, where the checker refuses it.
 //!
 //! The order of the command line is the spec's:
 //!
@@ -30,38 +36,183 @@ use serde_json::Value;
 /// The `format` this module reads. A larger one fails.
 pub const FORMAT: u64 = 1;
 
-/// The two QEMU programs a board's `qemu` may name.
-pub const PROGRAMS: [&str; 2] = ["qemu-system-arm", "qemu-system-aarch64"];
-
-/// The modes a board may list. `svc` is required. A reader ignores any
-/// other key of `modes`, as it ignores any field it does not know.
-pub const MODES: [&str; 2] = ["svc", "hyp"];
-
 /// The host that QMP, qtest and the serial ports listen on or connect to.
 pub const HOST: &str = "127.0.0.1";
+
+/// A board, by its QEMU machine name. A board's key and its `machine`
+/// are the same name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Machine {
+    /// `raspi0`.
+    Raspi0,
+    /// `raspi1ap`.
+    Raspi1ap,
+    /// `raspi2b`.
+    Raspi2b,
+    /// `raspi3b`.
+    Raspi3b,
+}
+
+impl Machine {
+    /// Every board, in the spec's order.
+    pub const ALL: [Self; 4] = [Self::Raspi0, Self::Raspi1ap, Self::Raspi2b, Self::Raspi3b];
+
+    /// The QEMU machine name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Raspi0 => "raspi0",
+            Self::Raspi1ap => "raspi1ap",
+            Self::Raspi2b => "raspi2b",
+            Self::Raspi3b => "raspi3b",
+        }
+    }
+
+    /// The board of a name, if it is one of the four.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+
+    /// Whether the board may list a `hyp` mode.
+    pub fn has_hyp(self) -> bool {
+        matches!(self, Self::Raspi2b | Self::Raspi3b)
+    }
+}
+
+/// The QEMU program of a board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Program {
+    /// `qemu-system-arm`.
+    Arm,
+    /// `qemu-system-aarch64`.
+    Aarch64,
+}
+
+impl Program {
+    /// The program name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Arm => "qemu-system-arm",
+            Self::Aarch64 => "qemu-system-aarch64",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        [Self::Arm, Self::Aarch64]
+            .into_iter()
+            .find(|p| p.name() == name)
+    }
+}
+
+/// A mode a board may list. `svc` is required.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ModeName {
+    /// `svc`.
+    Svc,
+    /// `hyp`, on `raspi2b` and `raspi3b` only.
+    Hyp,
+}
+
+impl ModeName {
+    /// The mode's name in the file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Svc => "svc",
+            Self::Hyp => "hyp",
+        }
+    }
+
+    /// The mode of a name, if it is `svc` or `hyp`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Svc, Self::Hyp]
+            .into_iter()
+            .find(|m| m.name() == name)
+    }
+}
+
+/// An argument pair or flag of `common`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommonArg {
+    /// `-display none`.
+    DisplayNone,
+    /// `-monitor none`.
+    MonitorNone,
+    /// `-no-user-config`.
+    NoUserConfig,
+}
+
+impl CommonArg {
+    fn push(self, out: &mut Vec<String>) {
+        let words: &[&str] = match self {
+            Self::DisplayNone => &["-display", "none"],
+            Self::MonitorNone => &["-monitor", "none"],
+            Self::NoUserConfig => &["-no-user-config"],
+        };
+        out.extend(words.iter().map(|w| (*w).to_owned()));
+    }
+}
+
+/// An argument pair of `sd`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SdArg {
+    /// `-drive if=sd,format=raw,file={sd}`.
+    Drive,
+}
+
+/// A `-device` pair of a mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeArg {
+    /// `loader,file={stub},addr=0x0,force-raw=on`.
+    LoadStub,
+    /// `loader,file={image},addr=0x8000,force-raw=on`.
+    LoadImage,
+    /// `loader,addr=<addr>,data=<data>,data-len=4`: one 32-bit word at a
+    /// 4-aligned address under 4 GiB.
+    Word {
+        /// The address.
+        addr: u32,
+        /// The word.
+        data: u32,
+    },
+    /// `loader,addr=0x80000,cpu-num=<cpu>`: core 0 to 3 starts at 0x80000.
+    Start {
+        /// The core.
+        cpu: u8,
+    },
+}
+
+impl ModeArg {
+    fn value(self, stub: &str, image: &str) -> String {
+        match self {
+            Self::LoadStub => format!("loader,file={stub},addr=0x0,force-raw=on"),
+            Self::LoadImage => format!("loader,file={image},addr=0x8000,force-raw=on"),
+            Self::Word { addr, data } => {
+                format!("loader,addr=0x{addr:x},data=0x{data:08x},data-len=4")
+            }
+            Self::Start { cpu } => format!("loader,addr=0x80000,cpu-num={cpu}"),
+        }
+    }
+}
 
 /// A parsed `boot.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootFile {
     /// Arguments every boot passes after `-M`.
-    pub common: Vec<String>,
+    pub common: Vec<CommonArg>,
     /// Arguments that attach an SD image.
-    pub sd: Vec<String>,
-    /// The boards, keyed by QEMU machine name.
-    pub boards: BTreeMap<String, Board>,
+    pub sd: Vec<SdArg>,
+    /// The boards. A board's key is its `machine`.
+    pub boards: BTreeMap<Machine, Board>,
 }
 
 /// One board entry of `boot.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Board {
-    /// The QEMU program, such as `qemu-system-arm`.
-    pub qemu: String,
-    /// The `-M` value.
-    pub machine: String,
+    /// The QEMU program.
+    pub qemu: Program,
     /// The mode used when the caller asks for the default.
-    pub default_mode: String,
-    /// The arguments of each mode, keyed by mode name.
-    pub modes: BTreeMap<String, Vec<String>>,
+    pub default_mode: ModeName,
+    /// The arguments of each mode.
+    pub modes: BTreeMap<ModeName, Vec<ModeArg>>,
 }
 
 /// The mode a caller asks for.
@@ -144,29 +295,13 @@ pub enum BootError {
         /// The mode it names.
         mode: String,
     },
-    /// A string holds a `{` that does not start `{stub}`, `{image}` or `{sd}`.
-    UnknownPlaceholder {
-        /// The path of the string, such as `boards.raspi0.modes.svc[3]`.
-        at: String,
-        /// The text from the `{` to the next `}`, or to the end.
-        name: String,
-    },
-    /// A name field, `qemu` or `machine`, holds a `{`. Holds the field's path.
-    PlaceholderInName(String),
-    /// A board's `qemu` names neither of the two QEMU programs. Holds the
-    /// field's path and its value.
-    UnknownProgram {
-        /// The path of the field, such as `boards.raspi0.qemu`.
+    /// A board key, a name or an argument is outside the closed forms of
+    /// the spec.
+    NotAllowed {
+        /// The path of the value, such as `boards.raspi0.modes.svc[3]`.
         at: String,
         /// The value.
-        program: String,
-    },
-    /// A board's arguments use `{sd}` and no SD image was given.
-    MissingCard {
-        /// The board.
-        board: String,
-        /// The placeholder, `{sd}`.
-        placeholder: String,
+        value: String,
     },
 }
 
@@ -197,22 +332,9 @@ impl fmt::Display for BootError {
                 f,
                 "boot.json: `{at}` names mode `{mode}`, which the board does not list"
             ),
-            Self::UnknownPlaceholder { at, name } => write!(
+            Self::NotAllowed { at, value } => write!(
                 f,
-                "boot.json: `{at}` holds the unknown placeholder `{name}`; the known ones are {{stub}}, {{image}} and {{sd}}"
-            ),
-            Self::PlaceholderInName(at) => write!(
-                f,
-                "boot.json: `{at}` holds a `{{`, and placeholders are not allowed there: it is a name, not a path"
-            ),
-            Self::UnknownProgram { at, program } => write!(
-                f,
-                "boot.json: `{at}` is `{program}`, and it must be `{}` or `{}`",
-                PROGRAMS[0], PROGRAMS[1]
-            ),
-            Self::MissingCard { board, placeholder } => write!(
-                f,
-                "board `{board}` uses `{placeholder}` and no SD image was given, so it cannot boot"
+                "boot.json: `{at}` is `{value}`, which the spec does not allow there"
             ),
         }
     }
@@ -226,24 +348,29 @@ impl crate::codes::ErrorCode for BootError {
     /// `package: manifest`, a bad `format` is `package: format`, and a board
     /// the file does not list is `run: board`. A mode the file does not
     /// list takes the code of a board it does not list. A path that is not
-    /// UTF-8 and a missing SD image have no code in the spec, so they take
-    /// `internal`.
+    /// UTF-8 has no code in the spec, so it takes `internal`.
     fn error_code(&self) -> &'static str {
         match self {
             Self::Json(_)
             | Self::Field(_)
             | Self::UnknownDefaultMode { .. }
-            | Self::UnknownPlaceholder { .. }
-            | Self::PlaceholderInName(_)
-            | Self::UnknownProgram { .. } => "package: manifest",
+            | Self::NotAllowed { .. } => "package: manifest",
             Self::NewerFormat(_) | Self::OlderFormat(_) | Self::BadFormat => "package: format",
             Self::UnknownBoard(_) | Self::UnknownMode { .. } => "run: board",
-            Self::PathNotUtf8(_) | Self::MissingCard { .. } => "internal",
+            Self::PathNotUtf8(_) => "internal",
         }
     }
 }
 
-/// Reads the text of a `boot.json`. Fields it does not know are ignored.
+fn not_allowed(at: impl Into<String>, value: &str) -> BootError {
+    BootError::NotAllowed {
+        at: at.into(),
+        value: value.to_owned(),
+    }
+}
+
+/// Reads the text of a `boot.json`. A key of an object that the reader does
+/// not know is ignored. Board keys, names and arguments are closed.
 pub fn parse(text: &str) -> Result<BootFile, BootError> {
     let root: Value = serde_json::from_str(text).map_err(|e| BootError::Json(e.to_string()))?;
     if !root.is_object() {
@@ -261,8 +388,13 @@ pub fn parse(text: &str) -> Result<BootFile, BootError> {
         // A fraction or a number too large for an integer.
         _ => return Err(BootError::BadFormat),
     }
-    let common = strings(&root, "common", "common")?;
-    let sd = strings(&root, "sd", "sd")?;
+    let common = args(
+        &strings(&root, "common", "common")?,
+        "common",
+        &["-display", "-monitor"],
+        common_arg,
+    )?;
+    let sd = args(&strings(&root, "sd", "sd")?, "sd", &["-drive"], sd_arg)?;
     let boards_value = root
         .get("boards")
         .and_then(Value::as_object)
@@ -270,27 +402,24 @@ pub fn parse(text: &str) -> Result<BootFile, BootError> {
     let mut boards = BTreeMap::new();
     for (name, entry) in boards_value {
         let at = format!("boards.{name}");
+        let machine = Machine::from_name(name).ok_or_else(|| not_allowed("boards", name))?;
+        if !entry.is_object() {
+            return Err(BootError::Field(at));
+        }
         let text = |key: &str| {
             entry
                 .get(key)
                 .and_then(Value::as_str)
-                .map(str::to_owned)
                 .ok_or_else(|| BootError::Field(format!("{at}.{key}")))
         };
         let qemu = text("qemu")?;
-        let machine = text("machine")?;
+        let qemu =
+            Program::from_name(qemu).ok_or_else(|| not_allowed(format!("{at}.qemu"), qemu))?;
+        let machine_name = text("machine")?;
+        if machine_name != name {
+            return Err(not_allowed(format!("{at}.machine"), machine_name));
+        }
         let default_mode = text("default_mode")?;
-        for (key, value) in [("qemu", &qemu), ("machine", &machine)] {
-            if value.contains('{') {
-                return Err(BootError::PlaceholderInName(format!("{at}.{key}")));
-            }
-        }
-        if !PROGRAMS.contains(&qemu.as_str()) {
-            return Err(BootError::UnknownProgram {
-                at: format!("{at}.qemu"),
-                program: qemu,
-            });
-        }
         let modes_value = entry
             .get("modes")
             .and_then(Value::as_object)
@@ -298,64 +427,116 @@ pub fn parse(text: &str) -> Result<BootFile, BootError> {
         if !modes_value.contains_key("svc") {
             return Err(BootError::Field(format!("{at}.modes.svc")));
         }
+        if modes_value.contains_key("hyp") && !machine.has_hyp() {
+            return Err(not_allowed(format!("{at}.modes"), "hyp"));
+        }
         let mut modes = BTreeMap::new();
         // Only `svc` and `hyp` exist. Any other key is a field the reader
         // does not know, so it is dropped unread.
-        for mode in MODES.into_iter().filter(|m| modes_value.contains_key(*m)) {
-            let list = strings(&entry["modes"], mode, &format!("{at}.modes.{mode}"))?;
-            modes.insert(mode.to_owned(), list);
+        for mode in [ModeName::Svc, ModeName::Hyp] {
+            if !modes_value.contains_key(mode.name()) {
+                continue;
+            }
+            let mode_at = format!("{at}.modes.{}", mode.name());
+            let list = strings(&entry["modes"], mode.name(), &mode_at)?;
+            modes.insert(mode, args(&list, &mode_at, &["-device"], mode_arg)?);
         }
-        if !modes.contains_key(&default_mode) {
-            return Err(BootError::UnknownDefaultMode {
+        let default_mode = ModeName::from_name(default_mode)
+            .filter(|m| modes.contains_key(m))
+            .ok_or_else(|| BootError::UnknownDefaultMode {
                 at: format!("{at}.default_mode"),
-                mode: default_mode,
-            });
-        }
-        for (mode, list) in &modes {
-            check_placeholders(list, &format!("{at}.modes.{mode}"))?;
-        }
+                mode: default_mode.to_owned(),
+            })?;
         boards.insert(
-            name.clone(),
+            machine,
             Board {
                 qemu,
-                machine,
                 default_mode,
                 modes,
             },
         );
     }
-    check_placeholders(&common, "common")?;
-    check_placeholders(&sd, "sd")?;
     Ok(BootFile { common, sd, boards })
 }
 
-const PLACEHOLDERS: [&str; 3] = ["{stub}", "{image}", "{sd}"];
+/// Reads one argument: the option and its value give the typed form and
+/// whether it used the value.
+type ReadArg<T> = fn(&str, Option<&str>) -> Option<(T, bool)>;
 
-/// The placeholder that starts `tail`, which starts with `{`, or the
-/// unknown text from the `{` to the next `}`, or to the end.
-fn placeholder_at(tail: &str) -> Result<&'static str, String> {
-    PLACEHOLDERS
-        .into_iter()
-        .find(|p| tail.starts_with(p))
-        .ok_or_else(|| match tail.find('}') {
-            Some(end) => tail[..=end].to_owned(),
-            None => tail.to_owned(),
-        })
+/// Reads an argument list with `one`, which takes the option and its value
+/// and returns the typed form and whether it used the value. `paired`
+/// names the options of the list that take a value, so a bad value is
+/// named apart from a bad option.
+fn args<T>(
+    list: &[String],
+    at: &str,
+    paired: &[&str],
+    one: ReadArg<T>,
+) -> Result<Vec<T>, BootError> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < list.len() {
+        let value = list.get(i + 1).map(String::as_str);
+        let (arg, took) = one(&list[i], value).ok_or_else(|| match value {
+            Some(v) if paired.contains(&list[i].as_str()) => {
+                not_allowed(format!("{at}[{}]", i + 1), v)
+            }
+            _ => not_allowed(format!("{at}[{i}]"), &list[i]),
+        })?;
+        out.push(arg);
+        i += if took { 2 } else { 1 };
+    }
+    Ok(out)
 }
 
-fn check_placeholders(list: &[String], at: &str) -> Result<(), BootError> {
-    for (i, arg) in list.iter().enumerate() {
-        let mut rest = arg.as_str();
-        while let Some(start) = rest.find('{') {
-            let tail = &rest[start..];
-            let p = placeholder_at(tail).map_err(|name| BootError::UnknownPlaceholder {
-                at: format!("{at}[{i}]"),
-                name,
-            })?;
-            rest = &tail[p.len()..];
-        }
+fn common_arg(option: &str, value: Option<&str>) -> Option<(CommonArg, bool)> {
+    match (option, value) {
+        ("-display", Some("none")) => Some((CommonArg::DisplayNone, true)),
+        ("-monitor", Some("none")) => Some((CommonArg::MonitorNone, true)),
+        ("-no-user-config", _) => Some((CommonArg::NoUserConfig, false)),
+        _ => None,
     }
-    Ok(())
+}
+
+fn sd_arg(option: &str, value: Option<&str>) -> Option<(SdArg, bool)> {
+    (option == "-drive" && value == Some("if=sd,format=raw,file={sd}"))
+        .then_some((SdArg::Drive, true))
+}
+
+fn mode_arg(option: &str, value: Option<&str>) -> Option<(ModeArg, bool)> {
+    if option != "-device" {
+        return None;
+    }
+    device(value?).map(|d| (d, true))
+}
+
+/// The four forms of a `-device` value of a mode.
+fn device(value: &str) -> Option<ModeArg> {
+    match value {
+        "loader,file={stub},addr=0x0,force-raw=on" => return Some(ModeArg::LoadStub),
+        "loader,file={image},addr=0x8000,force-raw=on" => return Some(ModeArg::LoadImage),
+        _ => {}
+    }
+    if let Some(cpu) = value.strip_prefix("loader,addr=0x80000,cpu-num=") {
+        return match cpu.as_bytes() {
+            [c @ b'0'..=b'3'] => Some(ModeArg::Start { cpu: c - b'0' }),
+            _ => None,
+        };
+    }
+    let rest = value
+        .strip_prefix("loader,addr=0x")?
+        .strip_suffix(",data-len=4")?;
+    let (addr, data) = rest.split_once(",data=0x")?;
+    let hex = |s: &str| s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    // The checker's form: 0x[0-9a-f]{0,7}[048c] and 0x[0-9a-f]{8}.
+    let aligned = matches!(addr.as_bytes().last(), Some(b'0' | b'4' | b'8' | b'c'));
+    if !(1..=8).contains(&addr.len()) || !hex(addr) || !aligned || data.len() != 8 || !hex(data) {
+        return None;
+    }
+    Some(ModeArg::Word {
+        addr: u32::from_str_radix(addr, 16).ok()?,
+        data: u32::from_str_radix(data, 16).ok()?,
+    })
 }
 
 fn strings(parent: &Value, key: &str, at: &str) -> Result<Vec<String>, BootError> {
@@ -383,97 +564,62 @@ fn path_text(path: &Path) -> Result<String, BootError> {
 
 /// Builds the QEMU program and arguments for a request.
 pub fn command(file: &BootFile, request: &BootRequest<'_>) -> Result<QemuCommand, BootError> {
-    let board = file
-        .boards
-        .get(request.board)
-        .ok_or_else(|| BootError::UnknownBoard(request.board.to_owned()))?;
+    let unknown_board = || BootError::UnknownBoard(request.board.to_owned());
+    let machine = Machine::from_name(request.board).ok_or_else(unknown_board)?;
+    let board = file.boards.get(&machine).ok_or_else(unknown_board)?;
+    let unknown_mode = |mode: &str| BootError::UnknownMode {
+        board: request.board.to_owned(),
+        mode: mode.to_owned(),
+    };
     let mode = match request.mode {
-        Mode::Default => board.default_mode.as_str(),
-        Mode::Named(m) => m,
+        Mode::Default => board.default_mode,
+        Mode::Named(m) => ModeName::from_name(m).ok_or_else(|| unknown_mode(m))?,
     };
     let mode_args = board
         .modes
-        .get(mode)
-        .ok_or_else(|| BootError::UnknownMode {
-            board: request.board.to_owned(),
-            mode: mode.to_owned(),
-        })?;
+        .get(&mode)
+        .ok_or_else(|| unknown_mode(mode.name()))?;
 
     let stub = path_text(request.stub)?;
     let image = path_text(request.image)?;
     let card = request.card.map(path_text).transpose()?;
-    // One pass over the string, so a path that holds a placeholder's text is
-    // never replaced again.
-    let fill = |at: &str, arg: &String| -> Result<String, BootError> {
-        let mut out = String::with_capacity(arg.len());
-        let mut rest = arg.as_str();
-        while let Some(i) = rest.find('{') {
-            out.push_str(&rest[..i]);
-            let tail = &rest[i..];
-            let p = placeholder_at(tail).map_err(|name| BootError::UnknownPlaceholder {
-                at: at.to_owned(),
-                name,
-            })?;
-            let text = match p {
-                "{stub}" => stub.as_str(),
-                "{image}" => image.as_str(),
-                _ => card.as_deref().ok_or_else(|| BootError::MissingCard {
-                    board: request.board.to_owned(),
-                    placeholder: p.to_owned(),
-                })?,
-            };
-            out.push_str(text);
-            rest = &tail[p.len()..];
-        }
-        out.push_str(rest);
-        Ok(out)
-    };
-    let mode_at = format!("boards.{}.modes.{mode}", request.board);
 
-    // Every source of the command line, in the spec's order. Each string,
-    // from the file or built here, passes through `fill` on its way out.
+    let mut args = vec!["-M".to_owned(), machine.name().to_owned()];
+    for a in &file.common {
+        a.push(&mut args);
+    }
     let ports = request.ports;
-    let mut parts: Vec<(String, Vec<String>)> = Vec::new();
-    parts.push((
-        format!("boards.{}.machine", request.board),
-        vec!["-M".to_owned(), board.machine.clone()],
-    ));
-    parts.push(("common".to_owned(), file.common.clone()));
-    let mut ours = vec![
-        "-qmp".to_owned(),
-        format!("tcp:{HOST}:{},server=on,wait=off", ports.qmp),
-    ];
+    args.push("-qmp".into());
+    args.push(format!("tcp:{HOST}:{},server=on,wait=off", ports.qmp));
     if let Some(port) = ports.qtest {
-        ours.push("-qtest".into());
-        ours.push(format!("tcp:{HOST}:{port}"));
+        args.push("-qtest".into());
+        args.push(format!("tcp:{HOST}:{port}"));
     }
     let mut serial = |id: &str, port: u16| {
-        ours.push("-chardev".into());
-        ours.push(format!(
+        args.push("-chardev".into());
+        args.push(format!(
             "socket,id={id},host={HOST},port={port},server=on,wait=off"
         ));
-        ours.push("-serial".into());
-        ours.push(format!("chardev:{id}"));
+        args.push("-serial".into());
+        args.push(format!("chardev:{id}"));
     };
     serial("ser0", ports.pl011);
     if let Some(port) = ports.mini_uart {
         serial("ser1", port);
     }
-    ours.push("-S".into());
-    parts.push(("ports".to_owned(), ours));
-    parts.push((mode_at, mode_args.clone()));
-    if card.is_some() {
-        parts.push(("sd".to_owned(), file.sd.clone()));
+    args.push("-S".into());
+    for a in mode_args {
+        args.push("-device".into());
+        args.push(a.value(&stub, &image));
     }
-
-    let mut args = Vec::new();
-    for (at, list) in &parts {
-        for (i, arg) in list.iter().enumerate() {
-            args.push(fill(&format!("{at}[{i}]"), arg)?);
+    if let Some(card) = &card {
+        for SdArg::Drive in &file.sd {
+            args.push("-drive".into());
+            args.push(format!("if=sd,format=raw,file={card}"));
         }
     }
     Ok(QemuCommand {
-        program: board.qemu.clone(),
+        program: board.qemu.name().to_owned(),
         args,
     })
 }
@@ -482,6 +628,8 @@ pub fn command(file: &BootFile, request: &BootRequest<'_>) -> Result<QemuCommand
 mod tests {
     use super::*;
 
+    /// The file RobCo-Core's harness writes, `tests/harness/bootjson.py`,
+    /// byte for byte.
     const FIXTURE: &str = include_str!("../tests/fixtures/boot.json");
 
     const PORTS: Ports = Ports {
@@ -730,22 +878,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_field_is_ignored() {
-        let text = FIXTURE
-            .replacen(
-                "\"format\": 1,",
-                "\"format\": 1, \"extra\": {\"x\": [1]},",
-                1,
-            )
-            .replacen(
-                "\"qemu\": \"qemu-system-arm\",",
-                "\"qemu\": \"qemu-system-arm\", \"note\": 5,",
-                1,
-            );
-        assert_eq!(parse(&text).unwrap(), file());
-    }
-
-    #[test]
     fn a_missing_field_fails_with_its_path() {
         let cases = [
             ("\"common\":", "\"x_common\":", "common"),
@@ -810,95 +942,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_placeholder_fails_at_parse() {
-        let text = FIXTURE.replacen("file={stub}", "file={kernel}", 1);
-        let e = parse(&text).unwrap_err();
-        assert_eq!(
-            e,
-            BootError::UnknownPlaceholder {
-                at: "boards.raspi0.modes.svc[1]".into(),
-                name: "{kernel}".into()
-            }
-        );
-        assert!(e.to_string().contains("{kernel}"));
-        let text = FIXTURE.replacen("file={sd}", "file={sd", 1);
-        assert!(matches!(
-            parse(&text).unwrap_err(),
-            BootError::UnknownPlaceholder { at, .. } if at == "sd[1]"
-        ));
-        let text = FIXTURE.replacen("\"none\",", "\"{x}\",", 1);
-        assert!(matches!(
-            parse(&text).unwrap_err(),
-            BootError::UnknownPlaceholder { at, .. } if at == "common[1]"
-        ));
-    }
-
-    #[test]
-    fn sd_in_a_mode_without_a_card_fails() {
-        let text = FIXTURE.replacen("file={image}", "file={sd}", 1);
-        let e = command(&parse(&text).unwrap(), &req("raspi0", Mode::Default)).unwrap_err();
-        assert_eq!(
-            e,
-            BootError::MissingCard {
-                board: "raspi0".into(),
-                placeholder: "{sd}".into()
-            }
-        );
-        assert!(e.to_string().contains("raspi0") && e.to_string().contains("{sd}"));
-    }
-
-    #[test]
-    fn placeholders_in_common_are_filled() {
-        for (ph, want) in [
-            ("{stub}", "x=s,,1"),
-            ("{image}", "x=i,,2"),
-            ("{sd}", "x=c,,3"),
-        ] {
-            let text = FIXTURE.replacen("\"none\",", &format!("\"x={ph}\","), 1);
-            let mut r = req("raspi0", Mode::Default);
-            r.stub = Path::new("s,1");
-            r.image = Path::new("i,2");
-            r.card = Some(Path::new("c,3"));
-            let args = command(&parse(&text).unwrap(), &r).unwrap().args;
-            assert_eq!(args[3], want, "{ph}");
-            assert!(!args.iter().any(|a| a.contains(ph)), "{ph}");
-        }
-    }
-
-    #[test]
-    fn sd_in_common_without_a_card_fails() {
-        let text = FIXTURE.replacen("\"none\",", "\"x={sd}\",", 1);
-        let e = command(&parse(&text).unwrap(), &req("raspi0", Mode::Default)).unwrap_err();
-        assert_eq!(
-            e,
-            BootError::MissingCard {
-                board: "raspi0".into(),
-                placeholder: "{sd}".into()
-            }
-        );
-    }
-
-    #[test]
-    fn a_placeholder_in_a_name_fails_at_parse() {
-        for (from, to, at) in [
-            (
-                "\"qemu\": \"qemu-system-arm\"",
-                "\"qemu\": \"{stub}\"",
-                "boards.raspi0.qemu",
-            ),
-            (
-                "\"machine\": \"raspi0\"",
-                "\"machine\": \"{image}\"",
-                "boards.raspi0.machine",
-            ),
-        ] {
-            let e = parse(&FIXTURE.replacen(from, to, 1)).unwrap_err();
-            assert_eq!(e, BootError::PlaceholderInName(at.into()));
-            assert!(e.to_string().contains(at));
-        }
-    }
-
-    #[test]
     fn a_wrong_type_fails() {
         let text = FIXTURE.replacen("\"format\": 1", "\"format\": \"1\"", 1);
         assert_eq!(parse(&text).unwrap_err(), BootError::BadFormat);
@@ -925,139 +968,504 @@ mod tests {
         assert_eq!(e.error_code(), "package: format");
     }
 
-    /// One row per field: a value outside what the spec allows fails at
-    /// parse with its code, and a value inside it parses.
+    #[test]
+    fn an_unknown_key_of_an_object_is_ignored() {
+        let mut v: Value = serde_json::from_str(FIXTURE).unwrap();
+        v["extra"] = serde_json::json!({"x": [1]});
+        v["boards"]["raspi0"]["note"] = serde_json::json!(5);
+        v["boards"]["raspi0"]["modes"]["later"] = serde_json::json!([1]);
+        assert_eq!(parse(&v.to_string()).unwrap(), file());
+    }
+
+    #[test]
+    fn the_harness_file_parses_into_typed_forms() {
+        let f = file();
+        assert_eq!(
+            f.common,
+            [
+                CommonArg::DisplayNone,
+                CommonArg::MonitorNone,
+                CommonArg::NoUserConfig
+            ]
+        );
+        assert_eq!(f.sd, [SdArg::Drive]);
+        assert_eq!(f.boards.keys().copied().collect::<Vec<_>>(), Machine::ALL);
+        let pi3 = &f.boards[&Machine::Raspi3b];
+        assert_eq!(pi3.qemu, Program::Aarch64);
+        assert_eq!(pi3.default_mode, ModeName::Hyp);
+        let svc = &pi3.modes[&ModeName::Svc];
+        assert_eq!(svc[0], ModeArg::LoadStub);
+        assert_eq!(svc[1], ModeArg::LoadImage);
+        assert_eq!(
+            svc[2],
+            ModeArg::Word {
+                addr: 0x7f00,
+                data: 0x5746_4352
+            }
+        );
+        assert_eq!(svc.last(), Some(&ModeArg::Start { cpu: 3 }));
+    }
+
+    /// The fixture with the value at `ptr` set, or removed for `None`.
+    fn with(ptr: &str, to: Option<Value>) -> String {
+        let mut v: Value = serde_json::from_str(FIXTURE).unwrap();
+        let (parent, key) = ptr.rsplit_once('/').unwrap();
+        match (to, v.pointer_mut(parent).unwrap()) {
+            (Some(to), Value::Array(a)) => a[key.parse::<usize>().unwrap()] = to,
+            (Some(to), Value::Object(o)) => {
+                o.insert(key.into(), to);
+            }
+            (None, Value::Object(o)) => {
+                o.remove(key);
+            }
+            _ => panic!("{ptr}: bad row"),
+        }
+        v.to_string()
+    }
+
+    /// One row per field and per argument list: a value outside the closed
+    /// forms of the checker fails at parse with its code, and a value
+    /// inside them parses.
     #[test]
     fn each_field_is_held_to_the_spec() {
         use crate::codes::ErrorCode;
+        use serde_json::json;
         let m = Some("package: manifest");
         let f = Some("package: format");
-        let rows: [(&str, &str, Option<Value>, Option<&str>); 24] = [
-            ("format 1.0", "/format", Some(serde_json::json!(1.0)), f),
-            ("format -1", "/format", Some(serde_json::json!(-1)), f),
-            ("format as text", "/format", Some(serde_json::json!("1")), f),
-            ("no common", "/common", None, m),
+        let svc = "/boards/raspi0/modes/svc";
+        let dev = |v: &str| json!(["-device", v]);
+        let rows: Vec<(&str, String, Option<&str>)> = vec![
+            // format.
+            ("format 1.0", with("/format", Some(json!(1.0))), f),
+            ("format -1", with("/format", Some(json!(-1))), f),
+            ("format as text", with("/format", Some(json!("1"))), f),
+            // Board keys.
             (
-                "common not a list",
-                "/common",
-                Some(serde_json::json!("-S")),
+                "another board key",
+                with("/boards/virt", Some(json!({}))),
                 m,
             ),
             (
-                "a number in common",
-                "/common/0",
-                Some(serde_json::json!(1)),
-                m,
-            ),
-            ("no sd", "/sd", None, m),
-            (
-                "a placeholder with a space",
-                "/sd/1",
-                Some(serde_json::json!("file={ sd}")),
-                m,
-            ),
-            (
-                "a doubled brace",
-                "/sd/1",
-                Some(serde_json::json!("{{sd}")),
-                m,
-            ),
-            (
-                "boards not an object",
-                "/boards",
-                Some(serde_json::json!([])),
+                "a board key in capitals",
+                with("/boards/RASPI0", Some(json!({}))),
                 m,
             ),
             (
                 "a board not an object",
-                "/boards/raspi0",
-                Some(serde_json::json!(1)),
+                with("/boards/raspi0", Some(json!(1))),
                 m,
             ),
-            ("no qemu", "/boards/raspi0/qemu", None, m),
+            ("boards not an object", with("/boards", Some(json!([]))), m),
+            (
+                "one board only",
+                with(
+                    "/boards",
+                    Some(
+                        json!({"raspi0": serde_json::from_str::<Value>(FIXTURE).unwrap()["boards"]["raspi0"]}),
+                    ),
+                ),
+                None,
+            ),
+            // machine.
+            ("no machine", with("/boards/raspi0/machine", None), m),
+            (
+                "machine of another board",
+                with("/boards/raspi0/machine", Some(json!("raspi2b"))),
+                m,
+            ),
+            (
+                "machine with a comma",
+                with("/boards/raspi0/machine", Some(json!("raspi0,usb=on"))),
+                m,
+            ),
+            (
+                "machine outside the four",
+                with("/boards/raspi0/machine", Some(json!("virt"))),
+                m,
+            ),
+            (
+                "a placeholder in machine",
+                with("/boards/raspi0/machine", Some(json!("{image}"))),
+                m,
+            ),
+            // qemu.
+            ("no qemu", with("/boards/raspi0/qemu", None), m),
+            (
+                "aarch64 on raspi0",
+                with("/boards/raspi0/qemu", Some(json!("qemu-system-aarch64"))),
+                None,
+            ),
             (
                 "another program",
-                "/boards/raspi0/qemu",
-                Some(serde_json::json!("sh")),
+                with("/boards/raspi0/qemu", Some(json!("sh"))),
                 m,
             ),
             (
                 "a program with a path",
-                "/boards/raspi0/qemu",
-                Some(serde_json::json!("/bin/qemu-system-arm")),
+                with("/boards/raspi0/qemu", Some(json!("/bin/qemu-system-arm"))),
                 m,
             ),
             (
                 "a program in capitals",
-                "/boards/raspi0/qemu",
-                Some(serde_json::json!("QEMU-SYSTEM-ARM")),
+                with("/boards/raspi0/qemu", Some(json!("QEMU-SYSTEM-ARM"))),
                 m,
             ),
-            ("no machine", "/boards/raspi0/machine", None, m),
             (
-                "a brace in machine",
-                "/boards/raspi0/machine",
-                Some(serde_json::json!("raspi0}")),
-                None,
-            ),
-            ("no default mode", "/boards/raspi0/default_mode", None, m),
-            ("no svc mode", "/boards/raspi2b/modes/svc", None, m),
-            (
-                "a default mode the file drops",
-                "/boards/raspi0/modes/evil",
-                Some(serde_json::json!(["-S"])),
-                None,
-            ),
-            (
-                "a mode not a list",
-                "/boards/raspi0/modes/svc",
-                Some(serde_json::json!({})),
+                "a placeholder in qemu",
+                with("/boards/raspi0/qemu", Some(json!("{stub}"))),
                 m,
             ),
+            // default_mode and modes.
+            (
+                "no default mode",
+                with("/boards/raspi0/default_mode", None),
+                m,
+            ),
+            (
+                "default mode svc on raspi2b",
+                with("/boards/raspi2b/default_mode", Some(json!("svc"))),
+                None,
+            ),
+            (
+                "default mode outside the two",
+                with("/boards/raspi0/default_mode", Some(json!("usr"))),
+                m,
+            ),
+            (
+                "default mode hyp unlisted",
+                with("/boards/raspi0/default_mode", Some(json!("hyp"))),
+                m,
+            ),
+            ("no svc mode", with("/boards/raspi2b/modes/svc", None), m),
+            (
+                "hyp on raspi0",
+                with("/boards/raspi0/modes/hyp", Some(json!([]))),
+                m,
+            ),
+            (
+                "hyp on raspi1ap",
+                with(
+                    "/boards/raspi1ap/modes/hyp",
+                    Some(dev("loader,addr=0x80000,cpu-num=0")),
+                ),
+                m,
+            ),
+            (
+                "no hyp on raspi3b",
+                with("/boards/raspi3b/modes/hyp", None),
+                m,
+            ),
+            ("a mode not a list", with(svc, Some(json!({}))), m),
             (
                 "a hyp mode not a list",
-                "/boards/raspi2b/modes/hyp",
-                Some(serde_json::json!(null)),
+                with("/boards/raspi2b/modes/hyp", Some(json!(null))),
                 m,
             ),
             (
-                "aarch64 on raspi0",
-                "/boards/raspi0/qemu",
-                Some(serde_json::json!("qemu-system-aarch64")),
+                "a number in a mode",
+                with("/boards/raspi3b/modes/hyp/0", Some(json!(0))),
+                m,
+            ),
+            // common.
+            ("no common", with("/common", None), m),
+            ("common not a list", with("/common", Some(json!("-S"))), m),
+            ("a number in common", with("/common/0", Some(json!(1))), m),
+            (
+                "common empty, as the checker",
+                with("/common", Some(json!([]))),
                 None,
             ),
             (
-                "an unknown key",
-                "/boards/raspi0/x",
-                Some(serde_json::json!(1)),
+                "common option twice",
+                with(
+                    "/common",
+                    Some(json!(["-display", "none", "-display", "none"])),
+                ),
                 None,
             ),
+            (
+                "common outside the forms",
+                with("/common", Some(json!(["-S"]))),
+                m,
+            ),
+            (
+                "a host file in common",
+                with(
+                    "/common",
+                    Some(json!(["-drive", "if=sd,format=raw,file=/etc/passwd"])),
+                ),
+                m,
+            ),
+            ("another display", with("/common/1", Some(json!("gtk"))), m),
+            (
+                "an option without its value",
+                with("/common", Some(json!(["-monitor"]))),
+                m,
+            ),
+            (
+                "an extra word after a flag",
+                with("/common", Some(json!(["-no-user-config", "x"]))),
+                m,
+            ),
+            (
+                "an extra word after a value",
+                with("/common/1", Some(json!("none,x"))),
+                m,
+            ),
+            (
+                "sd's form in common",
+                with(
+                    "/common",
+                    Some(json!(["-drive", "if=sd,format=raw,file={sd}"])),
+                ),
+                m,
+            ),
+            (
+                "a placeholder in common",
+                with("/common/1", Some(json!("{stub}"))),
+                m,
+            ),
+            // sd.
+            ("no sd", with("/sd", None), m),
+            (
+                "sd empty, as the checker",
+                with("/sd", Some(json!([]))),
+                None,
+            ),
+            (
+                "a host file in sd",
+                with("/sd/1", Some(json!("if=sd,format=raw,file=/etc/passwd"))),
+                m,
+            ),
+            (
+                "another placeholder in sd",
+                with("/sd/1", Some(json!("if=sd,format=raw,file={image}"))),
+                m,
+            ),
+            (
+                "a placeholder with a space",
+                with("/sd/1", Some(json!("if=sd,format=raw,file={ sd}"))),
+                m,
+            ),
+            (
+                "an extra word in sd",
+                with(
+                    "/sd/1",
+                    Some(json!("if=sd,format=raw,file={sd},readonly=off")),
+                ),
+                m,
+            ),
+            (
+                "a mode's form in sd",
+                with("/sd", Some(dev("loader,file={stub},addr=0x0,force-raw=on"))),
+                m,
+            ),
+            (
+                "common's form in sd",
+                with("/sd", Some(json!(["-display", "none"]))),
+                m,
+            ),
+            // A mode.
+            (
+                "svc empty, as the checker",
+                with(svc, Some(json!([]))),
+                None,
+            ),
+            (
+                "each mode form",
+                with(
+                    svc,
+                    Some(json!([
+                        "-device",
+                        "loader,file={stub},addr=0x0,force-raw=on",
+                        "-device",
+                        "loader,file={image},addr=0x8000,force-raw=on",
+                        "-device",
+                        "loader,addr=0x0,data=0xffffffff,data-len=4",
+                        "-device",
+                        "loader,addr=0xfffffffc,data=0x00000000,data-len=4",
+                        "-device",
+                        "loader,addr=0x80000,cpu-num=3"
+                    ])),
+                ),
+                None,
+            ),
+            (
+                "another option in a mode",
+                with(svc, Some(json!(["-kernel", "{image}"]))),
+                m,
+            ),
+            ("another device", with(svc, Some(dev("virtio-net"))), m),
+            (
+                "a host file in a loader",
+                with(
+                    svc,
+                    Some(dev("loader,file=/etc/passwd,addr=0x0,force-raw=on")),
+                ),
+                m,
+            ),
+            (
+                "the stub at the image's address",
+                with(
+                    svc,
+                    Some(dev("loader,file={stub},addr=0x8000,force-raw=on")),
+                ),
+                m,
+            ),
+            (
+                "{sd} in a loader",
+                with(svc, Some(dev("loader,file={sd},addr=0x0,force-raw=on"))),
+                m,
+            ),
+            (
+                "an odd address",
+                with(
+                    svc,
+                    Some(dev("loader,addr=0x7f02,data=0x00000000,data-len=4")),
+                ),
+                m,
+            ),
+            (
+                "an address over 4 GiB",
+                with(
+                    svc,
+                    Some(dev("loader,addr=0x100000000,data=0x00000000,data-len=4")),
+                ),
+                m,
+            ),
+            (
+                "an address in capitals",
+                with(
+                    svc,
+                    Some(dev("loader,addr=0x7F00,data=0x00000000,data-len=4")),
+                ),
+                m,
+            ),
+            (
+                "a short word",
+                with(svc, Some(dev("loader,addr=0x7f00,data=0x0,data-len=4"))),
+                m,
+            ),
+            (
+                "another data length",
+                with(
+                    svc,
+                    Some(dev("loader,addr=0x7f00,data=0x00000000,data-len=8")),
+                ),
+                m,
+            ),
+            (
+                "core 4",
+                with(svc, Some(dev("loader,addr=0x80000,cpu-num=4"))),
+                m,
+            ),
+            (
+                "a core at another address",
+                with(svc, Some(dev("loader,addr=0x0,cpu-num=0"))),
+                m,
+            ),
+            (
+                "an extra word after a core",
+                with(svc, Some(dev("loader,addr=0x80000,cpu-num=0,x=1"))),
+                m,
+            ),
+            (
+                "an extra word after a loader",
+                with(
+                    svc,
+                    Some(dev("loader,file={image},addr=0x8000,force-raw=on,x")),
+                ),
+                m,
+            ),
+            (
+                "common's form in a mode",
+                with(svc, Some(json!(["-display", "none"]))),
+                m,
+            ),
+            (
+                "sd's form in a mode",
+                with(svc, Some(json!(["-drive", "if=sd,format=raw,file={sd}"]))),
+                m,
+            ),
+            (
+                "a device without its value",
+                with(svc, Some(json!(["-device"]))),
+                m,
+            ),
         ];
-        for (tag, ptr, to, want) in rows {
-            let mut v: Value = serde_json::from_str(FIXTURE).unwrap();
-            let (parent, key) = ptr.rsplit_once('/').unwrap();
-            let obj = v.pointer_mut(parent).unwrap();
-            match (to, obj) {
-                (Some(to), Value::Array(a)) => a[key.parse::<usize>().unwrap()] = to,
-                (Some(to), Value::Object(o)) => {
-                    o.insert(key.into(), to);
-                }
-                (None, Value::Object(o)) => {
-                    o.remove(key);
-                }
-                _ => panic!("{tag}: bad row"),
+        let mut wrong = Vec::new();
+        for (tag, text, want) in rows {
+            let got = parse(&text).err().map(|e| e.error_code());
+            if got != want {
+                wrong.push(format!("{tag}: want {want:?}, got {got:?}"));
             }
-            let got = parse(&v.to_string()).err().map(|e| e.error_code());
-            assert_eq!(got, want, "{tag}");
         }
-        // A mode other than svc and hyp is dropped, so a default mode
-        // cannot name it.
-        let mut v: Value = serde_json::from_str(FIXTURE).unwrap();
-        v["boards"]["raspi0"]["modes"]["evil"] = serde_json::json!(["-S"]);
-        v["boards"]["raspi0"]["default_mode"] = serde_json::json!("evil");
-        let e = parse(&v.to_string()).unwrap_err();
-        assert!(matches!(e, BootError::UnknownDefaultMode { .. }), "{e}");
-        let e = parse(&FIXTURE.replacen("qemu-system-arm", "sh", 1)).unwrap_err();
-        assert!(e.to_string().contains("boards.raspi0.qemu"), "{e}");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_bad_value_is_named_by_its_path() {
+        let cases = [
+            (
+                "/boards/virt",
+                Some(serde_json::json!({})),
+                "boards",
+                "virt",
+            ),
+            (
+                "/boards/raspi0/machine",
+                Some(serde_json::json!("raspi0,usb=on")),
+                "boards.raspi0.machine",
+                "raspi0,usb=on",
+            ),
+            (
+                "/boards/raspi0/qemu",
+                Some(serde_json::json!("sh")),
+                "boards.raspi0.qemu",
+                "sh",
+            ),
+            (
+                "/boards/raspi0/modes/hyp",
+                Some(serde_json::json!([])),
+                "boards.raspi0.modes",
+                "hyp",
+            ),
+            (
+                "/common/1",
+                Some(serde_json::json!("gtk")),
+                "common[1]",
+                "gtk",
+            ),
+            (
+                "/common/0",
+                Some(serde_json::json!("-S")),
+                "common[0]",
+                "-S",
+            ),
+            (
+                "/sd/1",
+                Some(serde_json::json!("if=sd,format=raw,file=/x")),
+                "sd[1]",
+                "if=sd,format=raw,file=/x",
+            ),
+            (
+                "/boards/raspi0/modes/svc/1",
+                Some(serde_json::json!("virtio-net")),
+                "boards.raspi0.modes.svc[1]",
+                "virtio-net",
+            ),
+        ];
+        for (ptr, to, at, value) in cases {
+            let e = parse(&with(ptr, to)).unwrap_err();
+            assert_eq!(
+                e,
+                BootError::NotAllowed {
+                    at: at.into(),
+                    value: value.into()
+                },
+                "{ptr}"
+            );
+            assert!(e.to_string().contains(at), "{e}");
+        }
     }
 }

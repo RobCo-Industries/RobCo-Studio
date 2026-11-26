@@ -73,7 +73,7 @@ fn opts() -> SimpleFileOptions {
 
 /// The spec's example of `flags.json`.
 const FLAGS: &[u8] = include_bytes!("../../studio-core/tests/fixtures/flags.json");
-/// The example of `boot.json` of TESTING.md.
+/// `boot.json` as RobCo-Core's harness writes it for the four boards.
 const BOOT: &[u8] = include_bytes!("../../studio-core/tests/fixtures/boot.json");
 
 /// The `licences` of "Licences of pipos".
@@ -1098,7 +1098,6 @@ fn pipos_cases() -> Vec<(&'static str, Pipos, Option<&'static str>)> {
         ("a key twice in flags.json", Pipos::spec().file("flags.json", &{ let mut b = b"{\"format\": 9,".to_vec(); b.extend(&FLAGS[1..]); b }), None),
         ("flags.json without rom keys", Pipos::spec().flags("/linker_scripts/rom", None).flags("/crt0_defines/rom", None), None),
         ("flags.json with one more key in each object", Pipos::spec().flags("/linker_scripts/later", Some(json!("lib/rom.ld"))).flags("/crt0_defines/later", Some(json!(["LATER=1"]))), None),
-        ("{sd} in another argument list", Pipos::spec().boot("/common/0", Some(json!("file={sd}"))), None),
         ("a bad value under one more key", Pipos::spec().flags("/linker_scripts/later", Some(json!("../x.ld"))), m),
         ("a bad define under one more key", Pipos::spec().flags("/crt0_defines/later", Some(json!(["LATER=a;b"]))), m),
         ("flags.json at its limit", Pipos::spec().file("flags.json", &{ let mut b = pad(FLAGS); b.pop(); b }), None),
@@ -1142,7 +1141,6 @@ fn pipos_cases() -> Vec<(&'static str, Pipos, Option<&'static str>)> {
         ("an unknown placeholder", Pipos::spec().boot("/common/0", Some(json!("{card}"))), m),
         ("a placeholder in a machine name", Pipos::spec().boot("/boards/raspi0/machine", Some(json!("{image}"))), m),
         // Each field of boot.json, held to TESTING.md at the install.
-        ("boot.json of the shape the harness writes", Pipos::spec().file("boot.json", &harness_boot()), None),
         ("boot.json of format 1.0", Pipos::spec().boot("/format", Some(json!(1.0))), Some("package: format")),
         ("boot.json without common", Pipos::spec().boot("/common", None), m),
         ("a number in common", Pipos::spec().boot("/common/0", Some(json!(1))), m),
@@ -1160,18 +1158,33 @@ fn pipos_cases() -> Vec<(&'static str, Pipos, Option<&'static str>)> {
             .boot("/boards/raspi0/default_mode", Some(json!("evil"))), m),
         ("a mode that is not a list", Pipos::spec().boot("/boards/raspi0/modes/svc", Some(json!({}))), m),
         ("a string in a mode that is a number", Pipos::spec().boot("/boards/raspi3b/modes/hyp/0", Some(json!(0))), m),
+        // The closed forms of boot.json, as the checker holds them.
+        ("{sd} in another argument list", Pipos::spec().boot("/common/0", Some(json!("file={sd}"))), m),
+        ("another board key", Pipos::spec().boot("/boards/virt", Some(json!({}))), m),
+        ("machine of another board", Pipos::spec().boot("/boards/raspi0/machine", Some(json!("raspi2b"))), m),
+        ("machine with a comma", Pipos::spec().boot("/boards/raspi0/machine", Some(json!("raspi0,usb=on"))), m),
+        ("aarch64 on raspi0", Pipos::spec().boot("/boards/raspi0/qemu", Some(json!("qemu-system-aarch64"))), None),
+        ("a default mode outside the two", Pipos::spec().boot("/boards/raspi0/default_mode", Some(json!("usr"))), m),
+        ("hyp on a board without it", Pipos::spec().boot("/boards/raspi0/modes/hyp", Some(json!([]))), m),
+        ("a host file in common", Pipos::spec().boot("/common", Some(json!(["-drive", "if=sd,format=raw,file=/etc/passwd"]))), m),
+        ("an argument outside the forms", Pipos::spec().boot("/common/1", Some(json!("gtk"))), m),
+        ("an option without its value", Pipos::spec().boot("/common", Some(json!(["-monitor"]))), m),
+        ("an extra word after a flag", Pipos::spec().boot("/common", Some(json!(["-no-user-config", "x"]))), m),
+        ("a host file in sd", Pipos::spec().boot("/sd/1", Some(json!("if=sd,format=raw,file=/etc/passwd"))), m),
+        ("an extra word in sd", Pipos::spec().boot("/sd/1", Some(json!("if=sd,format=raw,file={sd},readonly=off"))), m),
+        ("sd's form in a mode", Pipos::spec().boot("/boards/raspi0/modes/svc", Some(json!(["-drive", "if=sd,format=raw,file={sd}"]))), m),
+        ("a mode's form in common", Pipos::spec().boot("/common", Some(json!(["-device", "loader,addr=0x80000,cpu-num=0"]))), m),
+        ("a host file in a loader", Pipos::spec().boot("/boards/raspi0/modes/svc/1", Some(json!("loader,file=/etc/passwd,addr=0x0,force-raw=on"))), m),
+        ("the image placeholder in the stub's form", Pipos::spec().boot("/boards/raspi0/modes/svc/1", Some(json!("loader,file={image},addr=0x0,force-raw=on"))), m),
+        ("another device", Pipos::spec().boot("/boards/raspi0/modes/svc/1", Some(json!("virtio-net"))), m),
+        ("an odd address", Pipos::spec().boot("/boards/raspi0/modes/svc/5", Some(json!("loader,addr=0x7f02,data=0x57464352,data-len=4"))), m),
+        ("core 4", Pipos::spec().boot("/boards/raspi3b/modes/svc/33", Some(json!("loader,addr=0x80000,cpu-num=4"))), m),
+        ("an extra word after a core", Pipos::spec().boot("/boards/raspi3b/modes/svc/33", Some(json!("loader,addr=0x80000,cpu-num=3,x=1"))), m),
+        ("another option in a mode", Pipos::spec().boot("/boards/raspi0/modes/svc/0", Some(json!("-kernel"))), m),
+        ("an empty mode, as the checker", Pipos::spec().boot("/boards/raspi0/modes/svc", Some(json!([]))), None),
         ("an unknown mode the reader ignores", Pipos::spec().boot("/boards/raspi0/modes/evil", Some(json!([1]))), None),
         ("an unknown board key the reader ignores", Pipos::spec().boot("/boards/raspi0/note", Some(json!(1))), None),
     ]
-}
-
-/// The example of `boot.json` as RobCo-Core's harness writes it: Python's
-/// `json.dumps` with an indent of 2 and a final newline.
-fn harness_boot() -> Vec<u8> {
-    let v: Value = serde_json::from_slice(BOOT).unwrap();
-    let mut text = serde_json::to_string_pretty(&v).unwrap();
-    text.push('\n');
-    text.into_bytes()
 }
 
 /// Each package of the table installs, or fails with the code the spec

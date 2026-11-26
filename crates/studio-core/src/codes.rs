@@ -281,15 +281,9 @@ mod tests {
             BootError::OlderFormat(0),
             BootError::BadFormat,
             BootError::UnknownDefaultMode { at: s(), mode: s() },
-            BootError::UnknownPlaceholder { at: s(), name: s() },
-            BootError::PlaceholderInName(s()),
-            BootError::UnknownProgram {
+            BootError::NotAllowed {
                 at: s(),
-                program: s(),
-            },
-            BootError::MissingCard {
-                board: s(),
-                placeholder: s(),
+                value: s(),
             },
         ];
         for e in &all {
@@ -303,10 +297,7 @@ mod tests {
                 | BootError::OlderFormat(_)
                 | BootError::BadFormat
                 | BootError::UnknownDefaultMode { .. }
-                | BootError::UnknownPlaceholder { .. }
-                | BootError::PlaceholderInName(_)
-                | BootError::UnknownProgram { .. }
-                | BootError::MissingCard { .. } => {}
+                | BootError::NotAllowed { .. } => {}
             }
         }
         all
