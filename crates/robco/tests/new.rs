@@ -475,28 +475,284 @@ fn new_no_package_is_templates_none() {
     refused(&f, "holotape-c", "PIPES", "templates: none", 4);
 }
 
+/// Runs `new holotape-c NAME` in `cwd` and returns the error code.
+#[cfg(unix)]
+fn code_in(f: &Fixture, cwd: &Path, name: &str) -> String {
+    let o = f.robco_in(cwd, &["new", "holotape-c", name, "--json"]);
+    failure(&o).0
+}
+
+/// Makes a folder whose name is not Unicode text under `at`, or `None`
+/// when the system refuses one, as macOS does.
+#[cfg(unix)]
+fn odd_folder(at: &Path) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let odd = at.join(std::ffi::OsStr::from_bytes(b"p\xffq"));
+    match fs::create_dir(&odd) {
+        Ok(()) => Some(odd),
+        Err(e) => {
+            println!("skipped a row: the system refuses a folder name that is not text: {e}");
+            None
+        }
+    }
+}
+
+/// Takes read permission from `dir` while `run` runs. `None` when this
+/// process lists the folder anyway, as root does.
+#[cfg(unix)]
+fn unlisted<T>(dir: &Path, run: impl FnOnce() -> T) -> Option<T> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o300)).unwrap();
+    let listed = fs::read_dir(dir).is_ok();
+    let got = run();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+    if listed {
+        println!("skipped a row: this process lists a folder without read permission");
+        return None;
+    }
+    Some(got)
+}
+
+/// Two faults at once report the one of the earlier check, for each pair
+/// of neighbouring checks of "robco new", 1 to 9.
 #[test]
 fn new_the_checks_come_in_the_order_of_the_spec() {
-    let f = Fixture::new("order");
-    // 1 before 2: a bad name and no package.
+    // 1 before 2: a current folder that is not text, and a bad name.
+    #[cfg(unix)]
+    {
+        let f = Fixture::new("order12");
+        f.good();
+        if let Some(odd) = odd_folder(&f.work()) {
+            assert_eq!(code_in(&f, &odd, "pipes"), "project: path");
+            assert_eq!(fs::read_dir(&odd).unwrap().count(), 0);
+        }
+    }
+    // 2 before 3: a bad name and no package.
+    let f = Fixture::new("order23");
     refused(&f, "holotape-c", "pipes", "new: name", 3);
+    // 3 before 4: a bad sdk.json in a folder whose install did not end is
+    // no package.
+    f.good();
+    fs::write(f.pkg().join("sdk.json"), "not json").unwrap();
+    fs::remove_file(f.pkg().join(".robco-archive")).unwrap();
+    refused(&f, "holotape-c", "PIPES", "templates: none", 4);
+    // 4 before 5: a bad sdk.json and a bad templates.json.
+    let f = Fixture::new("order45");
     f.installed(&TEMPLATES_JSON.replace("\"format\": 1", "\"format\": 2"));
-    f.put("work/PIPES/x", b"x");
-    // 4 before 5 and 7.
+    let sdk = f.pkg().join("sdk.json");
+    let good = fs::read_to_string(&sdk).unwrap();
+    fs::write(&sdk, "not json").unwrap();
+    refused(&f, "nope", "PIPES", "package: manifest", 4);
+    // 5 before 6: a later format and an unknown template.
+    fs::write(&sdk, good).unwrap();
     refused(&f, "nope", "PIPES", "templates: format", 4);
-    // 5 before 7.
-    let f = Fixture::new("order2");
+    // 6 before 7: an unknown template and a bad token.
+    let f = Fixture::new("order67");
     f.good();
     f.put("work/PIPES/x", b"x");
     refused(&f, "nope", "PIPES", "new: template", 3);
-    // 6 before 7.
     fs::write(
         f.pkg().join("holotape-c/robco.toml"),
         ROBCO_TOML.replace("title = \"@NAME@\"", "title = \"@TITLE@\""),
     )
     .unwrap();
+    // 7 before 9.
     let d = refused(&f, "holotape-c", "PIPES", "templates: token", 4);
     assert!(d.contains("robco.toml") && d.contains("@TITLE@"), "{d}");
+    #[cfg(unix)]
+    {
+        // 7 before 8: a bad token and a current folder the host will
+        // not list.
+        if let Some(c) = unlisted(&f.work(), || code_in(&f, &f.work(), "PIPES")) {
+            assert_eq!(c, "templates: token");
+        }
+        // 8 before 9: a folder the host will not list, which holds an
+        // entry that differs from NAME only in case.
+        let f = Fixture::new("order89");
+        f.good();
+        f.put("work/Pipes/x", b"x");
+        if let Some(c) = unlisted(&f.work(), || code_in(&f, &f.work(), "PIPES")) {
+            assert_eq!(c, "io: read");
+        }
+        assert_eq!(f.in_work(), vec!["Pipes".to_owned()]);
+    }
+    // 9 alone: the entry that differs only in case.
+    let f = Fixture::new("order9");
+    f.good();
+    f.put("work/Pipes/x", b"x");
+    let d = refused(&f, "holotape-c", "PIPES", "new: exists", 3);
+    assert!(d.contains("Pipes"), "{d}");
+    // An empty folder in another case fails too: it is still another
+    // spelling.
+    let f = Fixture::new("order9e");
+    f.good();
+    fs::create_dir(f.work().join("pipes")).unwrap();
+    refused(&f, "holotape-c", "PIPES", "new: exists", 3);
+}
+
+/// "What robco new leaves": for each row, a template or a current folder
+/// that breaks it, which `new` refuses with the row's code and writes
+/// nothing for. Then the project `new` wrote passes every check of
+/// `robco build` before it needs the index: the build stops at step 6,
+/// with `index: location`, as a first build without `--index` must.
+///
+/// Step 4, the scenario files and golden images, has no row: this tool
+/// does not read scenario files yet.
+#[test]
+fn new_leaves_a_project_the_build_accepts() {
+    let row = |tag: &str, p: Pkg, name: &str, code: &str| {
+        let f = Fixture::new("leaves");
+        p.place(&f);
+        let o = f.robco(&["new", "holotape-c", name, "--json"]);
+        let (c, d, _) = failure(&o);
+        assert_eq!(c, code, "{tag}: {d}");
+        assert!(f.in_work().is_empty(), "{tag}: wrote something");
+    };
+    // Step 1, the place of the cache.
+    let f = Fixture::new("leaves-cache");
+    f.good();
+    let o = Command::new(env!("CARGO_BIN_EXE_robco"))
+        .args(["new", "holotape-c", "PIPES", "--json"])
+        .current_dir(f.work())
+        .env_clear()
+        .env("ROBCO_CACHE", "relative")
+        .output()
+        .unwrap();
+    assert_eq!(failure(&o).0, "cache: path");
+    assert!(f.in_work().is_empty());
+    #[cfg(unix)]
+    {
+        // Step 1, the project folder's path is text.
+        let f = Fixture::new("leaves-path");
+        f.good();
+        if let Some(odd) = odd_folder(&f.work()) {
+            assert_eq!(code_in(&f, &odd, "PIPES"), "project: path");
+            assert_eq!(fs::read_dir(&odd).unwrap().count(), 0);
+        }
+        // Steps 1 and 2, the host resolves and lists the folder.
+        let f = Fixture::new("leaves-list");
+        f.good();
+        if let Some(c) = unlisted(&f.work(), || code_in(&f, &f.work(), "PIPES")) {
+            assert_eq!(c, "io: read");
+        }
+        assert!(f.in_work().is_empty());
+    }
+    // Step 2, robco.toml is there.
+    let json = TEMPLATES_JSON.replacen(
+        "        {\"path\": \"robco.toml\", \"substitute\": true},\n",
+        "",
+        1,
+    );
+    row(
+        "no robco.toml",
+        Pkg::json(&json).without("holotape-c/robco.toml"),
+        "PIPES",
+        "templates: manifest",
+    );
+    // Step 2, robco.toml parses and every key is in its form.
+    row(
+        "an unknown key",
+        Pkg::spec().toml("[target]", "[target]\nx = 1"),
+        "PIPES",
+        "templates: manifest",
+    );
+    row(
+        "a later format",
+        Pkg::spec().toml("format = 1", "format = 2"),
+        "PIPES",
+        "templates: manifest",
+    );
+    // Step 2, project.name.
+    row("a bad NAME", Pkg::spec(), "pipes", "new: name");
+    row(
+        "a fixed name",
+        Pkg::spec().toml("name = \"@NAME@\"", "name = \"PIPES\""),
+        "PIPES",
+        "templates: manifest",
+    );
+    // Step 2, the paths of the manifest.
+    row(
+        "an icon path with ..",
+        Pkg::spec().toml("icon = \"icon.pbm\"", "icon = \"../icon.pbm\""),
+        "PIPES",
+        "templates: manifest",
+    );
+    // Step 2, the icon.
+    row(
+        "an icon not listed",
+        Pkg::spec().toml("icon = \"icon.pbm\"", "icon = \"Icon.pbm\""),
+        "PIPES",
+        "templates: manifest",
+    );
+    row(
+        "an icon that is no icon",
+        Pkg::spec()
+            .without("holotape-c/icon.pbm")
+            .with("holotape-c/icon.pbm", b"P1\n1 1\n1\n"),
+        "PIPES",
+        "templates: manifest",
+    );
+    // Step 2, the sources.
+    row(
+        "sources that match nothing",
+        Pkg::spec().toml("src/*.c", "lib/*.c"),
+        "PIPES",
+        "templates: manifest",
+    );
+    row(
+        "sources that match a file not .c",
+        Pkg::spec().toml("src/*.c", "tests/*"),
+        "PIPES",
+        "templates: manifest",
+    );
+    // Step 3, build.
+    row(
+        "a path under build",
+        Pkg::edit(
+            "{\"path\": \"src/main.c\"",
+            "{\"path\": \"build/x\", \"substitute\": false},\n        {\"path\": \"src/main.c\"",
+        )
+        .with("holotape-c/build/x", b"x\n"),
+        "PIPES",
+        "templates: manifest",
+    );
+    // Step 5, robco.lock.
+    row(
+        "a robco.lock",
+        Pkg::edit(
+            "{\"path\": \"robco.toml\"",
+            "{\"path\": \"robco.lock\", \"substitute\": false},\n        {\"path\": \"robco.toml\"",
+        )
+        .with("holotape-c/robco.lock", b"x\n"),
+        "PIPES",
+        "templates: manifest",
+    );
+
+    // The good case: the build passes steps 1 to 5 and stops at 6.
+    for (tag, p) in [
+        ("spec", Pkg::spec()),
+        (
+            "long title",
+            Pkg::spec().toml(
+                "title = \"@NAME@\"",
+                "title = \"@NAME@xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"",
+            ),
+        ),
+    ] {
+        let f = Fixture::new("leaves-good");
+        p.place(&f);
+        let o = f.robco(&["new", "holotape-c", "LONGNAME", "--json"]);
+        assert_eq!(
+            o.status.code(),
+            Some(0),
+            "{tag}: {}",
+            String::from_utf8_lossy(&o.stdout)
+        );
+        let o = f.robco_in(&f.work().join("LONGNAME"), &["build", "--json"]);
+        let (c, d, _) = failure(&o);
+        assert_eq!(c, "index: location", "{tag}: {d}");
+        assert!(!f.work().join("LONGNAME").join("robco.lock").exists());
+    }
 }
 
 #[test]
@@ -1188,6 +1444,15 @@ impl Pkg {
         self.files.retain(|(p, _)| p != path);
         self
     }
+    /// The package with `robco.toml` of the template edited: `from`
+    /// replaced by `to`.
+    fn toml(self, from: &str, to: &str) -> Self {
+        assert!(ROBCO_TOML.contains(from), "{from}");
+        self.without("holotape-c/robco.toml").with(
+            "holotape-c/robco.toml",
+            ROBCO_TOML.replacen(from, to, 1).as_bytes(),
+        )
+    }
     fn dir(mut self, path: &str) -> Self {
         self.dirs.push(path.into());
         self
@@ -1250,7 +1515,25 @@ fn two_ids_json() -> String {
     )
 }
 
-/// `TEMPLATES_JSON` with only `robco.toml`: the real shape at its smallest.
+/// `TEMPLATES_JSON` with only `robco.toml` and `src/main.c`: the real
+/// shape at its smallest.
+fn two_files_json() -> String {
+    let mut s = TEMPLATES_JSON.to_owned();
+    for p in ["icon.pbm", "tests/golden/start/ready.png"] {
+        s = s.replacen(
+            &format!("        {{\"path\": \"{p}\", \"substitute\": false}},\n"),
+            "",
+            1,
+        );
+    }
+    s.replacen(
+        ",\n        {\"path\": \"tests/start.toml\", \"substitute\": false}",
+        "",
+        1,
+    )
+}
+
+/// `TEMPLATES_JSON` with only `robco.toml`.
 fn one_file_json() -> String {
     let mut s = TEMPLATES_JSON.to_owned();
     for p in ["icon.pbm", "src/main.c", "tests/golden/start/ready.png"] {
@@ -1271,11 +1554,28 @@ fn one_file_json() -> String {
 #[rustfmt::skip]
 fn verdict_cases() -> Vec<(&'static str, Pkg, bool)> {
     let one = Pkg::json(&one_file_json()).without("holotape-c/icon.pbm").without("holotape-c/src/main.c").without("holotape-c/tests/golden/start/ready.png").without("holotape-c/tests/start.toml");
+    let two = Pkg::json(&two_files_json()).without("holotape-c/icon.pbm").without("holotape-c/tests/golden/start/ready.png").without("holotape-c/tests/start.toml").toml("icon = \"icon.pbm\"\n", "");
     let max = studio_core::install::MAX_MANIFEST;
+    let long = |n: usize| format!("title = \"@NAME@{}\"", "x".repeat(n));
     vec![
         ("spec example", Pkg::spec(), true),
         ("spec example with folders", Pkg::spec().dir("holotape-c/").dir("holotape-c/src/").dir("LICENSES/"), true),
-        ("one template, one file", one, true),
+        ("robco.toml and one source, no icon, no scenario", two, true),
+        ("robco.toml alone: its icon and sources are missing", one, false),
+        ("another token in robco.toml", Pkg::spec().toml("version", "# @TITLE@\nversion"), false),
+        ("another token in a copied file", Pkg::spec().without("holotape-c/src/main.c").with("holotape-c/src/main.c", b"/* @TITLE@ */\n"), true),
+        ("robco.toml not substituted", Pkg::edit("{\"path\": \"robco.toml\", \"substitute\": true}", "{\"path\": \"robco.toml\", \"substitute\": false}"), false),
+        ("robco.toml is no manifest", Pkg::spec().toml("[target]", "[target]\nx = 1"), false),
+        ("a fixed project.name", Pkg::spec().toml("name = \"@NAME@\"", "name = \"PIPES\""), false),
+        ("project.name by an escape", Pkg::spec().toml("name = \"@NAME@\"", "name = \"\\u0040NAME@\""), false),
+        ("a title of 64 with the name at 8", Pkg::spec().toml("title = \"@NAME@\"", &long(56)), true),
+        ("a title of 65 with the name at 8", Pkg::spec().toml("title = \"@NAME@\"", &long(57)), false),
+        ("a token in project.version", Pkg::spec().toml("version = \"0.1.0\"", "version = \"@NAME@\""), false),
+        ("an icon the template does not list", Pkg::spec().toml("icon = \"icon.pbm\"", "icon = \"other.pbm\""), false),
+        ("an icon outside the root", Pkg::spec().toml("icon = \"icon.pbm\"", "icon = \"../icon.pbm\""), false),
+        ("an icon that fails the icon rules", Pkg::spec().without("holotape-c/icon.pbm").with("holotape-c/icon.pbm", b"P1\n2 2\n0 1 1 0\n"), false),
+        ("sources that match nothing", Pkg::spec().toml("src/*.c", "lib/*.c"), false),
+        ("sources that match a file not .c", Pkg::spec().toml("src/*.c", "tests/*"), false),
         ("sdk.json at its limit", Pkg::spec().pad(max), true),
         ("id with no folder", Pkg::json(&two_ids_json()), false),
         ("extra root file", Pkg::spec().with("README.txt", b"x\n"), false),

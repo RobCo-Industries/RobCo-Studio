@@ -5,8 +5,11 @@
 //! `docs/spec/SDK_PACKAGE.md`.
 //!
 //! The program holds no template: every byte it writes comes from the
-//! installed `templates` package. It makes the seven checks of the spec in
-//! order and writes nothing until all have passed.
+//! installed `templates` package. It makes the nine checks of the spec in
+//! order and writes nothing until all have passed. The spec states the
+//! rule they serve in "What robco new leaves": a project this command
+//! wrote passes every check a build makes before it needs the index or a
+//! package.
 //!
 //! A package comes from an index, so nothing in it may make the command
 //! write outside the new project folder. Three rules hold that:
@@ -14,8 +17,9 @@
 //! - The package is checked whole by `studio_core::templates::validate`,
 //!   the check the installer makes too: each template path follows the
 //!   path rules of a manifest path, and a few more that keep it one plain
-//!   file name per component on every system. Only the token rule of a
-//!   file body stays here, since it needs the bytes.
+//!   file name per component on every system. The files of the template
+//!   are then read and held to `studio_core::templates::validate_files`,
+//!   the same part the installer runs.
 //! - The package is read without following a link at the last component
 //!   of a path: `templates.json`, `sdk.json` and each template file must
 //!   be regular files, read up to a size limit, and a link under the
@@ -55,14 +59,15 @@
 //!   process that can already write in the person's own folder can do
 //!   this, and closing it needs the same folder by folder opening.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use studio_core::install::{self, Cached};
 use studio_core::manifest;
-use studio_core::resolve::{TEMPLATES, Version, sdk_json};
-use studio_core::templates::{self, Entry, Kind, Template};
+use studio_core::resolve::{self, TEMPLATES, Version, sdk_json};
+use studio_core::templates::{self, Entry, Kind, Template, TemplateFile};
 
 use crate::Failure;
 use crate::lines::{Out, Val};
@@ -83,13 +88,24 @@ pub struct Request<'a> {
 /// Runs the command. The caller writes the error and the failed `result`
 /// line from the returned failure.
 pub fn run(out: &mut Out<'_>, cache: &Path, req: &Request<'_>) -> Result<(), Failure> {
-    // 1. The name, as given.
+    // 1. The path of the current folder is text.
+    if let Some(part) = crate::cache::non_unicode_part(req.cwd) {
+        return Err(Failure::new(
+            "project: path",
+            format!(
+                "{}: the current folder's path must be valid Unicode text, and {part} is not",
+                req.cwd.display()
+            ),
+        ));
+    }
+
+    // 2. The name, as given.
     manifest::check_project_name(req.name).map_err(|e| Failure::new("new: name", e.detail()))?;
 
-    // 2. The newest templates package in the cache.
+    // 3. The newest templates package in the cache.
     let pkg = newest_package(cache)?;
 
-    // 3. Its sdk.json.
+    // 4. Its sdk.json.
     let sdk = read_regular(
         &pkg.join("sdk.json"),
         install::MAX_MANIFEST,
@@ -106,7 +122,7 @@ pub fn run(out: &mut Out<'_>, cache: &Path, req: &Request<'_>) -> Result<(), Fai
     })?;
     let sdk = sdk_json::parse(&sdk).map_err(|e| Failure::of(&e))?;
 
-    // 4. The whole package, by the check the installer makes too.
+    // 5. The part of the one check that reads no file of a template.
     let list = read_regular(
         &pkg.join(install::TEMPLATES_LIST),
         install::MAX_TEMPLATES_LIST,
@@ -116,7 +132,7 @@ pub fn run(out: &mut Out<'_>, cache: &Path, req: &Request<'_>) -> Result<(), Fai
     let list = templates::validate(&sdk, list.as_deref(), &entries, &templates::Limits::DEFAULT)
         .map_err(|e| invalid_package(&pkg, e))?;
 
-    // 5. The template asked for.
+    // 6. The template asked for.
     let Some(t) = list.iter().find(|t| t.id == req.template) else {
         let ids: Vec<&str> = list.iter().map(|t| t.id.as_str()).collect();
         return Err(Failure::new(
@@ -130,14 +146,35 @@ pub fn run(out: &mut Out<'_>, cache: &Path, req: &Request<'_>) -> Result<(), Fai
         ));
     };
 
-    // 6. Read every file, and check the tokens of each substitute file.
-    let files = read_template(&pkg, t, req.name)?;
+    // 7. Every file of it, and the part of the one check that reads them.
+    let mut cached = CacheFiles {
+        pkg: &pkg,
+        read: BTreeMap::new(),
+    };
+    templates::validate_files(t, &mut cached).map_err(|e| invalid_package(&pkg, e))?;
+    let files = fill_names(t, &mut cached, req.name)?;
 
-    // 7. The target folder.
-    let target = req.cwd.join(req.name);
+    // 8. The current folder, resolved through every link, and its entries.
+    let cwd = fs::canonicalize(req.cwd).map_err(|e| read_failure(req.cwd, &e))?;
+    let names = list_names(&cwd)?;
+
+    // 9. No entry that differs from NAME only in case, and the target.
+    if let Some(other) = names
+        .iter()
+        .find(|n| *n != req.name && resolve::same_but_case(n, req.name))
+    {
+        return Err(Failure::new(
+            "new: exists",
+            format!(
+                "{other} in the current folder differs from {} only in case",
+                req.name
+            ),
+        ));
+    }
+    let target = cwd.join(req.name);
     let empty = target_state(&target, req.name)?;
 
-    write_project(req.cwd, req.name, &files, empty)?;
+    write_project(&cwd, req.name, &files, empty)?;
 
     let mut written: Vec<String> = files.iter().map(|(p, _)| (*p).to_owned()).collect();
     written.sort();
@@ -159,12 +196,26 @@ pub fn run(out: &mut Out<'_>, cache: &Path, req: &Request<'_>) -> Result<(), Fai
     Ok(())
 }
 
-/// A package in the cache that [`templates::validate`] refuses. An older
-/// tool may have installed it under a narrower check, and a reinstall
-/// skips a finished install, so the line says how to replace it. No
-/// command removes a package yet: the folder is deleted by hand.
+/// Check 8: the names of the entries of `cwd`. A name that is not text is
+/// left out: it cannot equal an ASCII name in any case.
+fn list_names(cwd: &Path) -> Result<Vec<String>, Failure> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(cwd).map_err(|e| read_failure(cwd, &e))? {
+        let entry = entry.map_err(|e| read_failure(cwd, &e))?;
+        if let Ok(n) = entry.file_name().into_string() {
+            names.push(n);
+        }
+    }
+    Ok(names)
+}
+
+/// A package in the cache that the one check refuses. An older tool may
+/// have installed it under a narrower check, and a reinstall skips a
+/// finished install, so the line says how to replace it. No command
+/// removes a package yet: the folder is deleted by hand. A host that
+/// refuses to read is no fault of the package and keeps its own line.
 fn invalid_package(pkg: &Path, e: templates::Error) -> Failure {
-    if e.code == "templates: format" {
+    if e.code == "templates: format" || e.code == "io: read" {
         return Failure::new(e.code, e.detail);
     }
     Failure::new(
@@ -177,38 +228,59 @@ fn invalid_package(pkg: &Path, e: templates::Error) -> Failure {
     )
 }
 
-/// Step 6: the bytes of each file of `t`, with `@NAME@` replaced in each
-/// substitute file. Kept here, not in [`templates::validate`], because it
-/// needs the bytes: the token rule of a file body. Each file is read up to
-/// the size the check saw, so the limits it checked still hold.
-fn read_template<'t>(
-    pkg: &Path,
+/// The files of a template in the cache, read once each, as the one check
+/// asks for them.
+struct CacheFiles<'a> {
+    pkg: &'a Path,
+    read: BTreeMap<String, Vec<u8>>,
+}
+
+impl templates::TemplateFiles for CacheFiles<'_> {
+    fn read(&mut self, id: &str, f: &TemplateFile) -> Result<&[u8], templates::Error> {
+        let key = format!("{id}/{}", f.path);
+        if !self.read.contains_key(&key) {
+            let path = file_path(self.pkg, id, &f.path);
+            let changed = || templates::Error {
+                code: TEMPLATES_MANIFEST,
+                detail: format!("{key}: changed while the command read it"),
+            };
+            let bytes = read_regular(&path, f.size, TEMPLATES_MANIFEST)
+                .map_err(|e| templates::Error {
+                    code: e.code,
+                    detail: e.detail,
+                })?
+                .ok_or_else(changed)?;
+            if bytes.len() as u64 != f.size {
+                return Err(changed());
+            }
+            self.read.insert(key.clone(), bytes);
+        }
+        Ok(self.read.get(&key).map_or(&[][..], Vec::as_slice))
+    }
+}
+
+/// The bytes of each file of `t`, with `@NAME@` replaced in each
+/// substitute file. The one check read every file and found no other
+/// token, so this changes only the name.
+fn fill_names<'t>(
     t: &'t Template,
+    files: &mut CacheFiles<'_>,
     name: &str,
 ) -> Result<Vec<(&'t str, Vec<u8>)>, Failure> {
-    let mut files = Vec::with_capacity(t.files.len());
+    let mut out = Vec::with_capacity(t.files.len());
     for f in &t.files {
-        let path = file_path(pkg, &t.id, &f.path);
-        let changed = || {
-            Failure::new(
-                TEMPLATES_MANIFEST,
-                format!("{}/{}: changed while the command read it", t.id, f.path),
-            )
-        };
-        let bytes = read_regular(&path, f.size, TEMPLATES_MANIFEST)?.ok_or_else(changed)?;
-        if bytes.len() as u64 != f.size {
-            return Err(changed());
-        }
+        let bytes = templates::TemplateFiles::read(files, &t.id, f)
+            .map_err(|e| Failure::new(e.code, e.detail))?;
         let bytes = if f.substitute {
-            substitute(&bytes, name.as_bytes()).map_err(|tok| {
+            substitute(bytes, name.as_bytes()).map_err(|tok| {
                 Failure::new("templates: token", format!("{}/{}: {tok}", t.id, f.path))
             })?
         } else {
-            bytes
+            bytes.to_vec()
         };
-        files.push((f.path.as_str(), bytes));
+        out.push((f.path.as_str(), bytes));
     }
-    Ok(files)
+    Ok(out)
 }
 
 /// Every file and folder of the package folder, as `/` paths from its
@@ -275,7 +347,7 @@ fn write_failure(path: &Path, e: &std::io::Error) -> Failure {
     Failure::new("io: write", format!("{}: {}", path.display(), e.kind()))
 }
 
-/// Step 2: the highest version in `<cache>/packages/templates/` whose
+/// Check 3: the highest version in `<cache>/packages/templates/` whose
 /// folder holds a finished install. A folder whose name is not a version,
 /// or whose install did not end, is no package.
 fn newest_package(cache: &Path) -> Result<PathBuf, Failure> {
@@ -318,9 +390,9 @@ fn newest_package(cache: &Path) -> Result<PathBuf, Failure> {
         .ok_or_else(|| Failure::new("internal", "a cached version has no folder name"))
 }
 
-/// The version step 2 takes, from the folder names of
-/// `<cache>/packages/templates/`. A name that is not `X.Y.Z` is ignored:
-/// the spec gives the cache no rule for it. The versions are walked from
+/// The version check 3 takes, from the folder names of
+/// `<cache>/packages/templates/`. A name that is not `X.Y.Z` is no
+/// installed item and is passed over, by "robco new". The versions are walked from
 /// the highest, by the order of [`Version`], and `finished` tells whether
 /// a version holds a finished install. The first that does is the answer,
 /// and no lower one is read, so an old record that cannot be read never
@@ -461,7 +533,7 @@ fn substitute(b: &[u8], name: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Step 7: `NAME` does not exist, or is an empty folder. Returns whether
+/// The end of check 9: `NAME` does not exist, or is an empty folder. Returns whether
 /// it is an empty folder. A link, a file or a folder with anything in it
 /// is `new: exists`.
 fn target_state(target: &Path, name: &str) -> Result<bool, Failure> {
@@ -656,6 +728,24 @@ mod tests {
                 None
             );
         }
+    }
+
+    /// Check 1 comes before check 2, on a path no folder needs to hold,
+    /// so it runs on systems that refuse such a folder name.
+    #[cfg(unix)]
+    #[test]
+    fn a_current_folder_that_is_not_text_comes_before_the_name() {
+        use std::os::unix::ffi::OsStrExt;
+        let cwd = Path::new(std::ffi::OsStr::from_bytes(b"/p\xffq"));
+        let (mut o, mut e) = (Vec::new(), Vec::new());
+        let mut out = Out::new(true, &mut o, &mut e);
+        let req = Request {
+            template: "holotape-c",
+            name: "pipes",
+            cwd,
+        };
+        let f = run(&mut out, Path::new("/no-cache"), &req).unwrap_err();
+        assert_eq!(f.code, "project: path");
     }
 
     #[test]
