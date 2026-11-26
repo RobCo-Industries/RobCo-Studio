@@ -41,7 +41,7 @@ use sha2::{Digest, Sha256};
 
 use crate::codes::ErrorCode;
 use crate::resolve::index::{
-    Archive, IndexPackage, is_archive_path, is_portable_name as is_portable, is_root,
+    Archive, IndexPackage, is_archive_path, is_plain_name, is_portable_name as is_portable, is_root,
 };
 use crate::resolve::{self, sdk_json};
 use crate::resolve::{is_host_name, is_package_name, is_tool_version};
@@ -437,7 +437,7 @@ fn package_with(
     let version = entry.version.to_string();
     // The cache folder names come from the entry: each must be one plain
     // folder name. A version prints as digits, letters, `-`, `+` and `.`.
-    if !is_package_name(&entry.name) || !is_portable(&entry.name) || !is_folder_name(&version) {
+    if !is_package_name(&entry.name) || !is_plain_name(&entry.name) || !is_folder_name(&version) {
         return Err(open_in(
             progress,
             Phase::Install,
@@ -528,8 +528,8 @@ fn tool_with(
     // name must be one plain folder name before it names a cache folder.
     if !is_host_name(name)
         || !is_host_name(host)
-        || !is_portable(name)
-        || !is_portable(host)
+        || !is_plain_name(name)
+        || !is_plain_name(host)
         || !is_folder_name(version)
     {
         return Err(open_in(
@@ -925,10 +925,10 @@ struct PackageFile {
     name: String,
 }
 
-/// One plain folder name: a tool version by its form that [`is_portable`]
-/// accepts too.
+/// One plain folder name of the cache, by "The cache folder": a version
+/// that is a plain name of 1 to 64 characters.
 fn is_folder_name(s: &str) -> bool {
-    is_tool_version(s) && is_portable(s)
+    is_tool_version(s)
 }
 
 /// Checks a package archive by "The archive", reads `sdk.json` and checks
@@ -1407,9 +1407,8 @@ fn extract_tool(archive: &Path, out: &Path, root: &str, limits: Limits) -> Resul
 
 /// The folder that `root` names inside `out`, resolved by the system.
 ///
-/// The spec does not state the form of `root` yet. Until it does, a `root`
-/// is empty or a path by the rules of "The archive", the rule the index
-/// reader applies too. It is checked again here, on the value about to be
+/// A `root` is empty or a plain path, by the archive object of "The
+/// index", the rule the index reader applies too. It is checked again here, on the value about to be
 /// used, and the folder it names must then resolve to a folder inside
 /// `out`. Any doubt is a refusal.
 fn root_folder(out: &Path, root: &str) -> Result<PathBuf, Error> {
@@ -1431,8 +1430,8 @@ fn root_folder(out: &Path, root: &str) -> Result<PathBuf, Error> {
 }
 
 /// The path of a tool archive entry under `out`. Refuses an absolute name,
-/// a drive letter, a `..` component and a component that is not a plain
-/// name by [`is_portable`]. `.` and empty components are dropped. `None`
+/// a drive letter, a `..` component and a component that is not a
+/// portable name by [`is_portable`]. `.` and empty components are dropped. `None`
 /// for the extraction folder itself.
 fn tool_path(out: &Path, name: &str) -> Result<Option<PathBuf>, Error> {
     let bad = || {

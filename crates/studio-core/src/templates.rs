@@ -715,49 +715,27 @@ fn template(at: &str, v: &Value) -> Result<RawTemplate, Error> {
     })
 }
 
-/// A path whose first component, in lower case, is a path of [`RESERVED`]:
-/// the file itself or anything under it.
+/// A path whose first component is a path of [`RESERVED`] without case,
+/// by [`resolve::same_but_case`]: the file itself or anything under it.
 fn check_not_reserved(key: &str, path: &str) -> Result<(), Error> {
-    let first = path.split('/').next().unwrap_or(path).to_lowercase();
-    if RESERVED.contains(&first.as_str()) {
+    let first = path.split('/').next().unwrap_or(path);
+    if let Some(r) = RESERVED.iter().find(|r| resolve::same_but_case(first, r)) {
         return Err(Error::list(format!(
-            "{key}: {path:?}: only the tool writes {first} in a project"
+            "{key}: {path:?}: only the tool writes {r} in a project"
         )));
     }
     Ok(())
 }
 
-/// Names Windows keeps for devices, in any case and with any extension.
-const DEVICES: &[&str] = &[
-    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
-    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-];
-
-/// The path rules of a manifest path, then the rules that keep each
-/// component one plain file name on every system: no `:`, no back slash,
-/// no component that starts with `-`, no character Windows refuses, no
-/// device name, no component that ends with a dot or a space. Then no
-/// token.
+/// The path rules of a template `path`, by "templates.json": rules 1 to 4
+/// of a manifest path through [`manifest::check_relative_path`], so every
+/// component is a plain name, then no component that starts with `-` and
+/// no token.
 fn check_path(key: &str, path: &str) -> Result<(), Error> {
     manifest::check_relative_path(key, path).map_err(|e| Error::list(e.detail()))?;
     let bad = |why: &str| Err(Error::list(format!("{key}: {path:?}: {why}")));
-    if let Some(c) = path
-        .chars()
-        .find(|c| c.is_control() || matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'))
-    {
-        return bad(&format!("holds {c:?}, which a file name may not hold"));
-    }
-    for part in path.split('/') {
-        if part.starts_with('-') {
-            return bad("a component starts with -");
-        }
-        if part.ends_with('.') || part.ends_with(' ') {
-            return bad("a component ends with a dot or a space");
-        }
-        let stem = part.split('.').next().unwrap_or(part).trim_end();
-        if DEVICES.contains(&stem.to_ascii_lowercase().as_str()) {
-            return bad(&format!("{part} is a device name on Windows"));
-        }
+    if path.split('/').any(|part| part.starts_with('-')) {
+        return bad("a component starts with -");
     }
     if !tokens(path.as_bytes()).is_empty() {
         return bad("a path holds no token");

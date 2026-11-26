@@ -392,7 +392,7 @@ fn install_refuses_folders_that_differ_only_in_case() {
 }
 
 #[test]
-fn install_refuses_names_that_differ_only_in_unicode_case() {
+fn install_refuses_names_outside_ascii_that_a_unicode_fold_would_pair() {
     for (i, (a, b)) in [("σ", "ς"), ("Å", "å"), ("straße", "STRASSE")]
         .into_iter()
         .enumerate()
@@ -406,7 +406,9 @@ fn install_refuses_names_that_differ_only_in_unicode_case() {
             install_zip(&d, &package_zip(&put, &put)),
             "package: archive",
         );
-        assert!(msg.contains("differs only in case"), "{a} {b}: {msg}");
+        // A name outside ASCII is no plain name, so no fold table is
+        // needed to keep these pairs out.
+        assert!(msg.contains("breaks the path rules"), "{a} {b}: {msg}");
     }
 }
 
@@ -1246,7 +1248,7 @@ fn cache_folder_names_are_the_same_on_every_system() {
         "2.0.0",
         "console",
         "com10",
-        "lpt0",
+        "1.0+git",
     ] {
         assert!(is_folder_name(ok), "{ok}");
     }
@@ -1272,6 +1274,10 @@ fn cache_folder_names_are_the_same_on_every_system() {
         "COM1",
         "lpt9.0",
         "prn",
+        "COM0",
+        "lpt0",
+        "COM\u{b9}",
+        "lpt\u{b3}.txt",
     ] {
         assert!(!is_portable(bad), "{bad}");
     }

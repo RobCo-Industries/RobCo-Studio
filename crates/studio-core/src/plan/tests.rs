@@ -703,10 +703,24 @@ fn plan_package_paths_refuse_options_and_streams() {
         ("\"lib/libpip.a\"", "libs"),
     ];
     let bad = [
-        ("-specs=x", "a part starts with -"),
+        ("-specs", "a part starts with -"),
+        (
+            "lib/a b",
+            "' ' is not one of A to Z, a to z, 0 to 9, ., _, - and +",
+        ),
+        (
+            "lib/com0.a",
+            "com0.a ends with a dot or is a device name, so it is no plain name",
+        ),
         ("lib/-x", "a part starts with -"),
-        ("lib/a:b", "holds a : or a control character"),
-        ("lib/a\\nb", "holds a : or a control character"),
+        (
+            "lib/a:b",
+            "':' is not one of A to Z, a to z, 0 to 9, ., _, - and +",
+        ),
+        (
+            "lib/a\\nb",
+            "'\\n' is not one of A to Z, a to z, 0 to 9, ., _, - and +",
+        ),
     ];
     for (from, field) in fields {
         for (value, reason) in bad {
@@ -762,19 +776,21 @@ fn plan_defines_and_abi_define_are_names() {
 }
 
 #[test]
-fn plan_sources_with_a_leading_at_or_dash_get_dot_slash() {
+fn plan_sources_with_a_leading_dash_get_dot_slash() {
+    // `@` is no character of a plain name, so the manifest refuses it.
+    let at = MANIFEST.replace("[\"src/main.c\", \"src/*.c\"]", "[\"@main.c\"]");
+    assert!(manifest::parse(at.as_bytes()).is_err());
     let m = manifest(&MANIFEST.replace(
         "[\"src/main.c\", \"src/*.c\"]",
-        "[\"@main.c\", \"-x.c\", \"src/main.c\"]",
+        "[\"-x.c\", \"src/main.c\"]",
     ));
-    let files = ["@main.c", "-x.c", "src/main.c", "robco.toml"];
+    let files = ["-x.c", "src/main.c", "robco.toml"];
     let p = match make_with(&m, FLAGS, Host::Unix, &files) {
         Ok(p) => p,
         Err(e) => panic!("{e}"),
     };
-    assert_eq!(p.sources, ["@main.c", "-x.c", "src/main.c"]);
+    assert_eq!(p.sources, ["-x.c", "src/main.c"]);
     for (i, (arg, object)) in [
-        ("./@main.c", "build/obj/@main.c.o"),
         ("./-x.c", "build/obj/-x.c.o"),
         ("src/main.c", "build/obj/src/main.c.o"),
     ]
@@ -790,7 +806,7 @@ fn plan_sources_with_a_leading_at_or_dash_get_dot_slash() {
     assert!(
         !p.commands
             .iter()
-            .any(|c| c.args.iter().any(|x| x == "@main.c"))
+            .any(|c| c.args.iter().any(|x| x == "-x.c"))
     );
     assert!(p.dirs.iter().all(|d| d.starts_with("build")));
 }

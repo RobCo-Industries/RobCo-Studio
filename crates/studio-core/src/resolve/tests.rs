@@ -1538,9 +1538,12 @@ fn resolve_archive_path_refuses_control_characters() {
         assert!(!index::is_archive_path(bad), "{bad:?}");
         assert!(!index::is_url(bad, IndexSource::Local), "{bad:?}");
     }
-    assert!(index::is_archive_path("my pkg/é~1.zip"));
-    assert!(index::is_url("my pkg/é~1.zip", IndexSource::Local));
-    assert!(!index::is_url("my pkg/é~1.zip", IndexSource::Https));
+    // A space, `~` and a byte outside ASCII break the plain name rule.
+    assert!(!index::is_archive_path("my pkg/é~1.zip"));
+    assert!(!index::is_url("my pkg/é~1.zip", IndexSource::Local));
+    assert!(index::is_archive_path("my-pkg/e_1.zip"));
+    assert!(index::is_url("my-pkg/e_1.zip", IndexSource::Local));
+    assert!(!index::is_url("my-pkg/e_1.zip", IndexSource::Https));
     // Through the reader: a NUL in a local url fails with `index: entry`.
     let text = INDEX.replacen(
         "https://example.invalid/robco/pipos-1.3.0.zip",
@@ -1627,20 +1630,29 @@ fn resolve_index_format_value_is_a_positive_integer() {
 }
 
 #[test]
-fn resolve_case_pairs_beyond_ascii() {
-    // Equal lower case forms, or equal upper case forms, by the standard
-    // library's Unicode mappings.
+fn same_but_case_folds_a_to_z_only() {
+    // "Names that differ only in case": `A` to `Z` become `a` to `z`, and
+    // no other character changes.
     for (a, b) in [
+        ("README", "Readme"),
+        ("lib/Crt0.S", "lib/crt0.S"),
+        ("AZ", "az"),
+        ("x", "x"),
+    ] {
+        assert!(same_but_case(a, b), "{a} {b}");
+        assert!(same_but_case(b, a), "{b} {a}");
+    }
+    for (a, b) in [
+        ("a", "b"),
         ("Å.txt", "å.txt"),
         ("Ω", "ω"),
         ("\u{212A}.txt", "k.txt"),
         ("straße", "STRASSE"),
         ("ſ", "s"),
+        ("@", "`"),
+        ("[", "{"),
+        ("e\u{301}", "é"),
     ] {
-        assert!(same_but_case(a, b), "{a} {b}");
-        assert!(same_but_case(b, a), "{b} {a}");
-    }
-    for (a, b) in [("a", "b"), ("å", "a"), ("e\u{301}", "é")] {
         assert!(!same_but_case(a, b), "{a} {b}");
     }
     let base: Value = serde_json::from_str(SDK).unwrap();
@@ -1657,17 +1669,19 @@ fn resolve_case_pairs_beyond_ascii() {
         sdk_json::parse(v.to_string().as_bytes())
     };
     // A pair in the files list.
-    for pair in [["Å.txt", "å.txt"], ["\u{212A}.txt", "k.txt"]] {
+    for pair in [["Read.txt", "read.txt"], ["K.txt", "k.txt"]] {
         let e = with(&pair).unwrap_err();
         assert_eq!(e.code(), "package: manifest", "{pair:?}");
         assert!(e.to_string().contains("differs only in case"), "{e}");
     }
-    assert!(with(&["Å.txt", "a.txt"]).is_ok());
+    // A name outside ASCII is no plain name at all.
+    let e = with(&["Å.txt"]).unwrap_err();
+    assert!(e.to_string().contains("path rules"), "{e}");
     // Two folders that differ only in case.
     let e = with(&["A/foo.c", "a/bar.c"]).unwrap_err();
     assert!(e.to_string().contains("differs only in case"), "{e}");
-    // The manifest's own name, in another case beyond ASCII.
-    let e = with(&["ſdk.json"]).unwrap_err();
+    // The manifest's own name, in another case.
+    let e = with(&["SDK.json"]).unwrap_err();
     assert!(e.to_string().contains("names the manifest"), "{e}");
 }
 
@@ -3080,7 +3094,7 @@ fn resolve_lock_field_table_rows() {
         ),
         (
             "version = \"10.1.2\"".to_owned(),
-            format!("version = \"{}\"", "~".repeat(64)),
+            format!("version = \"{}\"", "+".repeat(64)),
         ),
     ] {
         let text = LOCK.replacen(&from, &to, 1);
@@ -3097,7 +3111,6 @@ fn case_clash_compares_every_part() {
         &["A/foo.c", "a/bar.c"][..],
         &["a/bar.c", "A/foo.c"],
         &["x/A/f", "x/a/g"],
-        &["Ω/f", "ω/g"],
         // A file and a folder that differ only in case.
         &["readme", "README/x"],
         &["README/x", "readme"],
@@ -3114,10 +3127,175 @@ fn case_clash_compares_every_part() {
         &["A/foo.c", "A/bar.c"][..],
         &["a/b/c", "a/b/d", "a/e"],
         &["Å", "a"],
+        &["Ω/f", "ω/g"],
     ] {
         assert_eq!(case_clash(files(l)), None, "{l:?}");
     }
     // A folder entry and a file under it, as an archive lists them.
     assert_eq!(case_clash([("A", false), ("A/f", true)]), None);
     assert!(case_clash([("a", false), ("A/f", true)]).is_some());
+}
+
+#[test]
+fn plain_names_take_the_66_characters_only() {
+    // The spec's own examples, then the edge on each side of the set.
+    for ok in [
+        "lib",
+        "crt0.S",
+        "LicenseRef-FatFs.txt",
+        ".gitignore",
+        "1.0+git",
+        "AZaz09._-+",
+        "com10",
+        "console.c",
+        "null",
+    ] {
+        assert!(index::is_plain_name(ok), "{ok:?}");
+    }
+    for bad in [
+        "my file.c",
+        "café.c",
+        "aux.c",
+        "a.",
+        "a~1",
+        "a@b",
+        "a/b",
+        "a`b",
+        "a[b",
+        "a{b",
+        "a:b",
+        "a=b",
+        "a,b",
+        "",
+    ] {
+        assert!(!index::is_plain_name(bad), "{bad:?}");
+    }
+    // Every byte: exactly the 66 pass alone, apart from `.`, which ends
+    // with a dot.
+    let mut n = 0;
+    for b in 0u8..=0x7f {
+        let s = format!("a{}", char::from(b));
+        let one = index::is_plain_name(&s) || b == b'.';
+        assert_eq!(one, index::is_plain_byte(b), "{b:#x}");
+        n += usize::from(index::is_plain_byte(b));
+    }
+    assert_eq!(n, 66);
+}
+
+#[test]
+fn device_names_are_one_list_for_every_check() {
+    for dev in [
+        "CON",
+        "prn",
+        "Aux",
+        "nul",
+        "COM0",
+        "com9",
+        "LPT0",
+        "lpt9",
+        "COM\u{b9}",
+        "com\u{b2}",
+        "LPT\u{b3}",
+    ] {
+        assert!(index::is_device_stem(dev), "{dev:?}");
+        assert!(!index::is_portable_name(dev), "{dev:?}");
+        assert!(!index::is_portable_name(&format!("{dev}.txt")), "{dev:?}");
+        assert!(!index::is_portable_name(&format!("{dev} .h")), "{dev:?}");
+    }
+    for name in [
+        "COM10",
+        "LPT",
+        "COM",
+        "COMa",
+        "CON1",
+        "COM\u{b4}",
+        "COM\u{2074}",
+        "nulls",
+    ] {
+        assert!(!index::is_device_stem(name), "{name:?}");
+    }
+    // A superscript device is portable nowhere, and outside ASCII it is
+    // no plain name either.
+    assert!(!index::is_plain_name("COM\u{b9}.c"));
+}
+
+#[test]
+fn a_tool_version_is_a_plain_name_of_1_to_64_characters() {
+    let long = "1".repeat(64);
+    for ok in ["15.2.1-1.1", "10.1.2", "1.0+git", long.as_str()] {
+        assert!(is_tool_version(ok), "{ok:?}");
+    }
+    let over = "1".repeat(65);
+    for bad in [
+        "",
+        "1.0/2",
+        "a:b",
+        "1.0~rc1",
+        "10.1.",
+        "con",
+        "1 0",
+        over.as_str(),
+    ] {
+        assert!(!is_tool_version(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn two_tool_versions_that_differ_only_in_case_are_duplicates() {
+    let i: Value = serde_json::from_str(INDEX).unwrap();
+    let mut v = i.clone();
+    v["tools"][0]["version"] = Value::from("1.0a");
+    let mut t = v["tools"][0].clone();
+    t["version"] = Value::from("1.0A");
+    v["tools"].as_array_mut().unwrap().push(t);
+    assert_eq!(code(parse_index(&v.to_string())), "index: duplicate");
+    // Another tool may hold that version.
+    let mut v = i.clone();
+    v["tools"][0]["version"] = Value::from("1.0a");
+    v["tools"][1]["version"] = Value::from("1.0A");
+    assert!(parse_index(&v.to_string()).is_ok());
+}
+
+#[test]
+fn a_firmware_tag_is_a_plain_name_of_1_to_64_characters() {
+    let fw: Value = serde_json::from_str(SDK).unwrap();
+    let with = |tag: &str| {
+        let mut v = fw.clone();
+        v["firmware"]["tag"] = Value::from(tag);
+        sdk_json::parse(v.to_string().as_bytes())
+    };
+    assert!(with("1.20260915").is_ok());
+    assert!(with(&"1".repeat(64)).is_ok());
+    for bad in ["", "1/2", "a b", "1.", "nul", "é", &"1".repeat(65)] {
+        let e = with(bad).unwrap_err();
+        assert_eq!(e.code(), "package: manifest", "{bad:?}");
+        assert!(e.to_string().contains("firmware.tag"), "{e}");
+    }
+}
+
+#[test]
+fn archive_paths_and_roots_hold_plain_names() {
+    for ok in [
+        "lib/libpip.a",
+        "LICENSES/LicenseRef-FatFs.txt",
+        "a/b+c/d_e.f",
+    ] {
+        assert!(index::is_archive_path(ok), "{ok:?}");
+        assert!(index::is_root(ok), "{ok:?}");
+    }
+    assert!(index::is_root(""));
+    for bad in [
+        "a b/c",
+        "a/é",
+        "dir/C:payload",
+        "a//b",
+        "/a",
+        "a/",
+        "a/./b",
+        "aux/x",
+        "a/com0.h",
+    ] {
+        assert!(!index::is_archive_path(bad), "{bad:?}");
+        assert!(!index::is_root(bad), "{bad:?}");
+    }
 }

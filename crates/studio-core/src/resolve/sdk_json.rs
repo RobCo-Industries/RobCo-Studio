@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use super::index::{self, IndexPackage};
 use super::{
     Abi, Error, KNOWN_FORMATS, PIPOS, Requirement, TEMPLATES, ToolPin, Version, is_package_name,
-    is_sha256, same_but_case,
+    is_sha256, is_tool_version, same_but_case,
 };
 
 /// The `sdk.json` `format` this module reads. A larger one fails.
@@ -251,6 +251,14 @@ pub fn parse(bytes: &[u8]) -> Result<SdkJson, Error> {
                 ));
             }
             let tag = string(f, at, "tag")?;
+            // The tag names a cache folder, so it has the form of a tool
+            // version, by "Firmware pins".
+            if !is_tool_version(&tag) {
+                return Err(bad(
+                    "firmware.tag",
+                    &format!("= {tag:?} is not a plain name of 1 to 64 characters"),
+                ));
+            }
             let commit = commit(f, at)?;
             let base_url = string(f, at, "base_url")?;
             let mut files = Vec::new();

@@ -208,19 +208,17 @@ pub fn parse_flags(bytes: &[u8]) -> Result<Flags, FlagsError> {
     })
 }
 
-/// Checks a path inside the package: the manifest path rules of
-/// [`manifest::check_path`], then no part that starts with `-`, so no
-/// file name reads as an option, and no `:`, a Windows stream or drive.
-/// [`plan`] checks again, by components, that the joined path stays in
-/// the package folder.
+/// Checks a path inside the package, by "What a tool accepts in
+/// flags.json": the manifest path rules of [`manifest::check_path`], so
+/// every component is a plain name, then no part that starts with `-`, so
+/// no file name reads as an option. [`plan`] checks again, by components,
+/// that the joined path stays in the package folder.
 fn package_path(key: &str, path: &str) -> Result<(), FlagsError> {
     manifest::check_path(key, path, false).map_err(|e| FlagsError::Manifest(e.detail()))?;
-    let fail = |why: &str| Err(FlagsError::Manifest(format!("{key}: {path:?}: {why}")));
     if path.split('/').any(|p| p.starts_with('-')) {
-        return fail("a part starts with -");
-    }
-    if path.chars().any(|c| c == ':' || c.is_control()) {
-        return fail("holds a : or a control character");
+        return Err(FlagsError::Manifest(format!(
+            "{key}: {path:?}: a part starts with -"
+        )));
     }
     Ok(())
 }

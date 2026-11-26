@@ -28,6 +28,8 @@ use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
+use crate::resolve::index::{is_archive_path, is_device_stem, is_plain_name};
+
 /// The highest manifest `format` this module reads.
 pub const FORMAT: i64 = 1;
 
@@ -630,8 +632,31 @@ pub(crate) fn check_path(key: &str, path: &str, pattern: bool) -> Result<(), Man
         if part.contains('*') && (!pattern || i + 1 != parts.len()) {
             return fail("* is allowed only in the last component of a source pattern");
         }
+        // Rule 4: a plain name, with the wildcard set aside. A `*` stands
+        // for at least one plain character here, so `aux.*` and `*.` fail
+        // like every file they could match.
+        let name = part.replace('*', "a");
+        if let Some(c) = name
+            .chars()
+            .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+')))
+        {
+            return fail(&format!(
+                "{c:?} is not one of A to Z, a to z, 0 to 9, ., _, - and +"
+            ));
+        }
+        if !is_plain_name(&name) {
+            return fail(&format!(
+                "{part} ends with a dot or is a device name, so it is no plain name"
+            ));
+        }
     }
     Ok(())
+}
+
+/// Rule 4 of "Syntax" for one file a source pattern matched: every
+/// component is a plain name. The caller gives `manifest: sources`.
+pub fn is_plain_path(path: &str) -> bool {
+    is_archive_path(path)
 }
 
 fn check_sources(build: &Table) -> Result<Vec<String>, ManifestError> {
