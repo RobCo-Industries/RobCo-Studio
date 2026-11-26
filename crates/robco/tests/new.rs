@@ -1557,6 +1557,9 @@ fn verdict_cases() -> Vec<(&'static str, Pkg, bool)> {
     let two = Pkg::json(&two_files_json()).without("holotape-c/icon.pbm").without("holotape-c/tests/golden/start/ready.png").without("holotape-c/tests/start.toml").toml("icon = \"icon.pbm\"\n", "");
     let max = studio_core::install::MAX_MANIFEST;
     let long = |n: usize| format!("title = \"@NAME@{}\"", "x".repeat(n));
+    let icon_sub = || Pkg::edit("{\"path\": \"icon.pbm\", \"substitute\": false}", "{\"path\": \"icon.pbm\", \"substitute\": true}");
+    let mut raw = b"@NAME@".to_vec();
+    raw.resize(128, 0);
     vec![
         ("spec example", Pkg::spec(), true),
         ("spec example with folders", Pkg::spec().dir("holotape-c/").dir("holotape-c/src/").dir("LICENSES/"), true),
@@ -1574,6 +1577,9 @@ fn verdict_cases() -> Vec<(&'static str, Pkg, bool)> {
         ("an icon the template does not list", Pkg::spec().toml("icon = \"icon.pbm\"", "icon = \"other.pbm\""), false),
         ("an icon outside the root", Pkg::spec().toml("icon = \"icon.pbm\"", "icon = \"../icon.pbm\""), false),
         ("an icon that fails the icon rules", Pkg::spec().without("holotape-c/icon.pbm").with("holotape-c/icon.pbm", b"P1\n2 2\n0 1 1 0\n"), false),
+        ("an icon marked substitute", icon_sub(), false),
+        ("a raw icon of 128 bytes with @NAME@, marked substitute", icon_sub().without("holotape-c/icon.pbm").with("holotape-c/icon.pbm", &raw), false),
+        ("a raw icon of 128 bytes with @NAME@, copied", Pkg::spec().without("holotape-c/icon.pbm").with("holotape-c/icon.pbm", &raw), true),
         ("sources that match nothing", Pkg::spec().toml("src/*.c", "lib/*.c"), false),
         ("sources that match a file not .c", Pkg::spec().toml("src/*.c", "tests/*"), false),
         ("sdk.json at its limit", Pkg::spec().pad(max), true),
@@ -1622,11 +1628,14 @@ fn install_and_new_agree_on_every_package() {
             wrong.push(format!("install, {tag}"));
         }
 
-        let f = Fixture::new("verdict");
-        p.place(&f);
-        let o = f.robco(&["new", "holotape-c", "PIPES", "--json"]);
-        if (o.status.code() == Some(0)) != valid || f.in_work().is_empty() == valid {
-            wrong.push(format!("new, {tag}"));
+        // The shortest name, one between, and the longest.
+        for name in ["N", "PIPES", "NNNNNNNN"] {
+            let f = Fixture::new("verdict");
+            p.place(&f);
+            let o = f.robco(&["new", "holotape-c", name, "--json"]);
+            if (o.status.code() == Some(0)) != valid || f.in_work().is_empty() == valid {
+                wrong.push(format!("new {name}, {tag}"));
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

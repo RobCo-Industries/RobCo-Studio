@@ -67,13 +67,10 @@ use std::path::{Path, PathBuf};
 use studio_core::install::{self, Cached};
 use studio_core::manifest;
 use studio_core::resolve::{self, TEMPLATES, Version, sdk_json};
-use studio_core::templates::{self, Entry, Kind, Template, TemplateFile};
+use studio_core::templates::{self, Entry, Kind, Template, TemplateFile, substitute};
 
 use crate::Failure;
 use crate::lines::{Out, Val};
-
-/// The one token a template may hold.
-const NAME_TOKEN: &[u8] = b"@NAME@";
 
 /// What `robco new` was asked for.
 pub struct Request<'a> {
@@ -510,27 +507,6 @@ fn file_path(pkg: &Path, id: &str, rel: &str) -> PathBuf {
     let mut p = pkg.join(id);
     p.extend(rel.split('/'));
     p
-}
-
-/// Replaces every `@NAME@` by `name` and changes nothing else. Any other
-/// token is the error, as text.
-fn substitute(b: &[u8], name: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::with_capacity(b.len());
-    let mut at = 0;
-    for r in templates::tokens(b) {
-        let tok = &b[r.clone()];
-        if tok != NAME_TOKEN {
-            return Err(format!(
-                "holds the token {}, and only @NAME@ is known",
-                String::from_utf8_lossy(tok)
-            ));
-        }
-        out.extend_from_slice(&b[at..r.start]);
-        out.extend_from_slice(name);
-        at = r.end;
-    }
-    out.extend_from_slice(&b[at..]);
-    Ok(out)
 }
 
 /// The end of check 9: `NAME` does not exist, or is an empty folder. Returns whether

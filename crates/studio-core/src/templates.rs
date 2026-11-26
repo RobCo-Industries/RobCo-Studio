@@ -478,10 +478,13 @@ pub trait TemplateFiles {
 
 /// The part of the one check that reads the files of the template `t`, by
 /// "What the files of a template must hold". It reads each file as it
-/// stands in the package, before any substitution.
+/// stands in the package, and holds each rule on content to the bytes
+/// `robco new` writes, for the shortest name and the longest.
 ///
 /// In this order: every file in the order of `files`, with the tokens of
-/// each `substitute` file; then `robco.toml`. A token other than `@NAME@`
+/// each `substitute` file; then `robco.toml`, as it stands and then with
+/// each name in place of `@NAME@`, with its kind, icon and sources. The
+/// icon must not be a substitute file: `robco new` copies it as it stands. A token other than `@NAME@`
 /// is `templates: token`. Anything else is `templates: manifest`, naming
 /// the file and the rule.
 pub fn validate_files(t: &Template, files: &mut dyn TemplateFiles) -> Result<(), Error> {
@@ -519,17 +522,43 @@ pub fn validate_files(t: &Template, files: &mut dyn TemplateFiles) -> Result<(),
     if !toml_file.substitute {
         return Err(bad("its substitute is false, and must be true".into()));
     }
-    let m = manifest::parse_template(&toml).map_err(|e| bad(e.to_string()))?;
-    // A name written another way, such as with a TOML escape, is no token,
-    // so the tool would leave it as it stands. Reading the file once more
-    // with a name in place of each token refuses it.
-    let longest = "N".repeat(manifest::MAX_NAME);
-    let filled = String::from_utf8_lossy(&toml).replace(manifest::NAME_TOKEN, &longest);
-    match manifest::parse(filled.as_bytes()) {
-        Ok(f) if f.project.name == longest => {}
-        Ok(_) => return Err(bad("project.name does not become the name".into())),
-        Err(e) => return Err(bad(format!("with a name in place of @NAME@: {e}"))),
+    manifest::parse_template(&toml).map_err(|e| bad(e.to_string()))?;
+    // `robco new` writes the file with the name in place of each token, so
+    // every rule below runs on those bytes, for the shortest name and the
+    // longest. A name written another way, such as with a TOML escape, is
+    // no token, so the tool would leave it as it stands: the name check
+    // refuses it.
+    for name in [SHORTEST_NAME, LONGEST_NAME] {
+        let filled = substitute(&toml, name.as_bytes())
+            .map_err(|why| bad(format!("with the name {name}: {why}")))?;
+        let m = match manifest::parse(&filled) {
+            Ok(m) if m.project.name == name => m,
+            Ok(_) => return Err(bad("project.name does not become the name".into())),
+            Err(e) => return Err(bad(format!("with the name {name}: {e}"))),
+        };
+        filled_rules(t, files, &m, &bad)?;
     }
+    // The scenario files under `tests/` and the golden images they name
+    // have rules of their own. This tool has no reader of scenario files
+    // yet, so it does not check them here. A template with no scenario
+    // file passes, as the spec says.
+    Ok(())
+}
+
+/// The shortest name the name rules allow, in place of `@NAME@`.
+const SHORTEST_NAME: &str = "N";
+/// The longest name the name rules allow, in place of `@NAME@`.
+const LONGEST_NAME: &str = "NNNNNNNN";
+const _: () = assert!(LONGEST_NAME.len() == manifest::MAX_NAME);
+
+/// The rules of `robco.toml` on the manifest `m`, read from the bytes
+/// `robco new` writes.
+fn filled_rules(
+    t: &Template,
+    files: &mut dyn TemplateFiles,
+    m: &manifest::Manifest,
+    bad: &dyn Fn(String) -> Error,
+) -> Result<(), Error> {
     let kind = match m.project.kind {
         manifest::Kind::Holotape => "holotape",
     };
@@ -545,16 +574,42 @@ pub fn validate_files(t: &Template, files: &mut dyn TemplateFiles) -> Result<(),
                 "project.icon {icon} is no path of the template"
             )));
         };
+        // The icon is copied as it stands, so the bytes checked here are
+        // the bytes written.
+        if f.substitute {
+            return Err(bad(format!(
+                "project.icon {icon} has substitute true, and must be false"
+            )));
+        }
         let bytes = files.read(&t.id, f)?;
         manifest::read_icon(icon, Some(bytes)).map_err(|e| bad(e.to_string()))?;
     }
     let paths: Vec<&str> = t.files.iter().map(|f| f.path.as_str()).collect();
     manifest::expand_sources(&m.build.sources, &paths).map_err(|e| bad(e.to_string()))?;
-    // The scenario files under `tests/` and the golden images they name
-    // have rules of their own. This tool has no reader of scenario files
-    // yet, so it does not check them here. A template with no scenario
-    // file passes, as the spec says.
     Ok(())
+}
+
+/// Replaces every `@NAME@` of `b` by `name` and changes nothing else: the
+/// bytes `robco new` writes for a substitute file. Any other token is the
+/// error, as text.
+pub fn substitute(b: &[u8], name: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(b.len());
+    let mut at = 0;
+    for r in tokens(b) {
+        let tok = &b[r.clone()];
+        if tok != manifest::NAME_TOKEN.as_bytes() {
+            return Err(format!(
+                "holds the token {}, and only {} is known",
+                String::from_utf8_lossy(tok),
+                manifest::NAME_TOKEN
+            ));
+        }
+        out.extend_from_slice(&b[at..r.start]);
+        out.extend_from_slice(name);
+        at = r.end;
+    }
+    out.extend_from_slice(&b[at..]);
+    Ok(out)
 }
 
 /// "Layout of templates": whether a `templates` package may hold `path`, a
