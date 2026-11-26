@@ -574,25 +574,23 @@ fn read_sdk(cache: &Path, p: &LockedPackage) -> Result<SdkJson, Failure> {
     sdk_json::parse(&bytes).map_err(|e| Failure::of(&e))
 }
 
-/// Reads a file of an installed package. One that is missing or not a
-/// regular file is `package: manifest`, naming the file; a regular file
-/// the host refuses to read is `io: read`. The path's type is looked at
-/// first, so the answer does not hang on which error a system gives for
-/// reading a folder: Unix says `IsADirectory`, Windows `PermissionDenied`.
+/// Reads a file of an installed package, `sdk.json` or `flags.json`. One
+/// that is missing, is a link or is not a regular file is `package:
+/// manifest`, naming the file, and so is one over 4 MiB, by "Limits". A
+/// regular file the host refuses to read is `io: read`. No link is
+/// followed.
 fn read_package_file(path: &Path, name: &str) -> Result<Vec<u8>, Failure> {
-    let missing = || {
-        Failure::new(
+    install::read_package_file(path, install::MAX_MANIFEST).map_err(|e| match e {
+        install::PackageFileError::NotFile => Failure::new(
             "package: manifest",
-            format!("{name} is missing from the installed package"),
-        )
-    };
-    match fs::metadata(path) {
-        Ok(md) if md.is_file() => {}
-        Ok(_) => return Err(missing()),
-        Err(e) if e.kind() == ErrorKind::NotFound => return Err(missing()),
-        Err(e) => return Err(read_failure(path, &e)),
-    }
-    fs::read(path).map_err(|e| read_failure(path, &e))
+            format!("{name} is missing from the installed package, or is not a regular file"),
+        ),
+        install::PackageFileError::TooLarge => Failure::new(
+            "package: manifest",
+            format!("{name} holds more than {} bytes", install::MAX_MANIFEST),
+        ),
+        install::PackageFileError::Io(e) => read_failure(path, &e),
+    })
 }
 
 /// Step 9: installs the locked `gcc` for the running host, or finds it.
@@ -1013,11 +1011,40 @@ mod tests {
             assert_eq!(e.code, "package: manifest", "{name}");
             assert_eq!(
                 e.detail,
-                format!("{name} is missing from the installed package")
+                format!("{name} is missing from the installed package, or is not a regular file")
             );
             let e = read_package_file(&p.join("gone").join(name), name).unwrap_err();
             assert_eq!(e.code, "package: manifest", "{name}");
         }
+        let _ = fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn a_package_file_over_4_mib_is_a_manifest_error() {
+        let p = std::env::temp_dir().join(format!("robco-unit-pkgbig-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        let at = p.join("flags.json");
+        let max = usize::try_from(install::MAX_MANIFEST).unwrap();
+        fs::write(&at, vec![b' '; max]).unwrap();
+        assert!(read_package_file(&at, "flags.json").is_ok());
+        fs::write(&at, vec![b' '; max + 1]).unwrap();
+        let e = read_package_file(&at, "flags.json").unwrap_err();
+        assert_eq!(e.code, "package: manifest");
+        assert!(e.detail.contains("holds more than"), "{}", e.detail);
+        let _ = fs::remove_dir_all(&p);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_package_file_that_is_a_link_is_not_followed() {
+        let p = std::env::temp_dir().join(format!("robco-unit-pkglink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        fs::write(p.join("real.json"), b"{}").unwrap();
+        std::os::unix::fs::symlink(p.join("real.json"), p.join("flags.json")).unwrap();
+        let e = read_package_file(&p.join("flags.json"), "flags.json").unwrap_err();
+        assert_eq!(e.code, "package: manifest");
         let _ = fs::remove_dir_all(&p);
     }
 
