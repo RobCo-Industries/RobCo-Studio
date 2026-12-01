@@ -543,3 +543,16 @@ fn version_seals_as_the_image_does() {
         assert_eq!(e.version.image_version(), 0x0000_0100);
     }
 }
+
+#[test]
+fn many_distinct_keys_stay_fast() {
+    let keys: Vec<String> = (0..50_000).map(|i| format!("\"k{i}\": 0")).collect();
+    let text = with(
+        "{\n",
+        &format!("{{\n  \"notes\": {{{}}},\n", keys.join(", ")),
+    );
+    let start = std::time::Instant::now();
+    assert_eq!(shape(&text), vec![Problem::UnknownKey("notes".to_owned())]);
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+}

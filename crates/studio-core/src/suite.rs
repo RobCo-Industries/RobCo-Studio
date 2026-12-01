@@ -2,6 +2,7 @@
 
 //! Reads the manifest of a suite release from bytes.
 
+use std::collections::HashSet;
 use std::fmt;
 
 /// The six repositories of a suite, in the order of the format.
@@ -215,17 +216,20 @@ impl<'de> serde::Deserialize<'de> for Node {
 
 /// Adds each key that an object gives twice to `out`, once, in file order.
 /// It looks into every object, inside arrays too.
-fn keys_twice(node: &Node, out: &mut Vec<String>) {
+/// `named` holds the keys of `out`, so each check costs the same however
+/// many keys there are.
+fn keys_twice<'a>(node: &'a Node, out: &mut Vec<String>, named: &mut HashSet<&'a str>) {
     match node {
         Node::Obj(pairs) => {
-            for (i, (key, value)) in pairs.iter().enumerate() {
-                if pairs[..i].iter().any(|(k, _)| k == key) && !out.contains(key) {
+            let mut seen = HashSet::with_capacity(pairs.len());
+            for (key, value) in pairs {
+                if !seen.insert(key.as_str()) && named.insert(key.as_str()) {
                     out.push(key.clone());
                 }
-                keys_twice(value, out);
+                keys_twice(value, out, named);
             }
         }
-        Node::List(items) => items.iter().for_each(|item| keys_twice(item, out)),
+        Node::List(items) => items.iter().for_each(|item| keys_twice(item, out, named)),
         Node::Str(_) | Node::Other => {}
     }
 }
@@ -234,7 +238,7 @@ fn keys_twice(node: &Node, out: &mut Vec<String>) {
 pub fn parse(bytes: &[u8]) -> Result<Manifest, Refusal> {
     let tree: Node = serde_json::from_slice(bytes).map_err(|e| Refusal::NotJson(e.to_string()))?;
     let mut twice = Vec::new();
-    keys_twice(&tree, &mut twice);
+    keys_twice(&tree, &mut twice, &mut HashSet::new());
     if !twice.is_empty() {
         return Err(Refusal::KeyTwice(twice));
     }
