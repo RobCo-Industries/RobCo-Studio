@@ -345,5 +345,145 @@ fn runner_line(line: &[u8]) -> Option<RunnerLine<'_>> {
     }
 }
 
+/// How a run ended, by "What ends a run".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// A line held the text of `--expect`.
+    Matched,
+    /// The runner's `done` line came.
+    Ended,
+    /// The guest failed: a fault, or the runner did not report.
+    Guest,
+}
+
+/// The result word of the line that ended a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// A `done` line with the key of the run.
+    Tape(TapeResult),
+    /// A `done result=config` line before any `run` line.
+    Config,
+}
+
+/// The end of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct End {
+    /// How the run ended.
+    pub outcome: Outcome,
+    /// The exit code of the command.
+    pub exit: u8,
+    /// The error code of the spec's table, or `None` for exit code 0.
+    pub code: Option<&'static str>,
+    /// The result of the runner's `done` line, when that line ended the run.
+    pub tape_result: Option<Ended>,
+    /// `rc` of that line, else 0.
+    pub tape_rc: i64,
+}
+
+/// Follows one run of a tape and says when it is over.
+///
+/// It keeps the key of the run, by "When a run is over", and applies the
+/// rules of "What ends a run" from rule 2 on. Writing each line out is the
+/// caller's job, and so are the time limit and a dead simulator: this type
+/// has no clock.
+#[derive(Debug, Clone)]
+pub struct Run {
+    expect: Option<Vec<u8>>,
+    key: Option<Vec<u8>>,
+    over: bool,
+}
+
+impl Run {
+    /// `expect` is the text of `--expect`, when given.
+    pub fn new(expect: Option<&[u8]>) -> Self {
+        Self {
+            expect: expect.map(<[u8]>::to_vec),
+            key: None,
+            over: false,
+        }
+    }
+
+    /// Takes one whole line. Returns the end of the run when this line ends
+    /// it, and `None` for every line after that.
+    pub fn line(&mut self, line: &[u8]) -> Option<End> {
+        if self.over {
+            return None;
+        }
+        let end = self.judge(line);
+        self.over = end.is_some();
+        end
+    }
+
+    fn judge(&mut self, line: &[u8]) -> Option<End> {
+        let mut done: Option<(Ended, i64)> = None;
+        let mut marker: Option<Marker<'_>> = None;
+        match kind(line) {
+            Kind::Runner(RunnerLine::Run { key, .. }) => {
+                if self.key.is_none() {
+                    self.key = Some(key.to_vec());
+                }
+            }
+            Kind::Runner(RunnerLine::Done { result, rc, key }) => {
+                if self.key.as_deref() == Some(key) {
+                    done = Some((Ended::Tape(result), rc));
+                }
+            }
+            Kind::Runner(RunnerLine::Config { rc, .. }) => {
+                if self.key.is_none() {
+                    done = Some((Ended::Config, rc));
+                }
+            }
+            Kind::Marker(m) => marker = Some(m),
+            Kind::Text => {}
+        }
+        let (tape_result, tape_rc) = match done {
+            Some((r, rc)) => (Some(r), rc),
+            None => (None, 0),
+        };
+        let end = |outcome, exit, code| {
+            Some(End {
+                outcome,
+                exit,
+                code,
+                tape_result,
+                tape_rc,
+            })
+        };
+        if let Some(expect) = &self.expect
+            && contains(line, expect)
+        {
+            return end(Outcome::Matched, 0, None);
+        }
+        if let Some(m) = &marker
+            && matches!(m.ev(), Some(b"exception" | b"panic"))
+        {
+            return end(Outcome::Guest, 8, Some("guest: fault"));
+        }
+        match done {
+            Some((Ended::Config, _)) => return end(Outcome::Guest, 8, Some("guest: runner")),
+            Some((Ended::Tape(_), _)) if self.expect.is_some() => {
+                return end(Outcome::Ended, 1, Some("run: unmatched"));
+            }
+            Some((Ended::Tape(TapeResult::Exit), _)) => return end(Outcome::Ended, 0, None),
+            Some((Ended::Tape(_), _)) => return end(Outcome::Ended, 1, Some("run: tape")),
+            None => {}
+        }
+        // The runner's `done` line ends the run, so it never came before.
+        if let Some(m) = &marker
+            && m.stage() == Some(b"pipos".as_slice())
+            && m.ev() == Some(b"ready".as_slice())
+        {
+            return end(Outcome::Guest, 8, Some("guest: runner"));
+        }
+        None
+    }
+}
+
+/// Whether the bytes of `needle` occur in `hay`. An empty needle occurs
+/// in every line.
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    needle.is_empty() || hay.windows(needle.len()).any(|w| w == needle)
+}
+
 #[cfg(test)]
 mod tests;

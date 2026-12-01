@@ -1,0 +1,4 @@
+@RC stage=runner ev=run tape=PIPES.HTP key=1b7e44a90c35d2f8
+@RC stage=runner ev=done result=missing rc=-2 key=1b7e44a90c35d2f8
+@RC stage=pipos ev=rom_exit status=1
+@RC stage=pipos ev=ready rom=1

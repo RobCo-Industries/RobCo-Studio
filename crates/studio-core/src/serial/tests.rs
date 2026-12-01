@@ -287,3 +287,315 @@ fn kind_works_on_bytes() {
     let m = marker(b"\xff@RC stage=pipos ev=ready");
     assert_eq!(m.ev(), Some(b"ready".as_slice()));
 }
+
+const RUN_EXIT_3: &[u8] = include_bytes!("../../tests/fixtures/serial/run_exit_3.txt");
+const RUN_FAKE_DONE: &[u8] = include_bytes!("../../tests/fixtures/serial/run_fake_done.txt");
+const RUN_MISSING: &[u8] = include_bytes!("../../tests/fixtures/serial/run_missing.txt");
+const RUN_NO_CONFIG: &[u8] = include_bytes!("../../tests/fixtures/serial/run_no_config.txt");
+
+const KEY: &str = "3f2a9c0b5d417e86";
+const OTHER_KEY: &str = "0123456789abcdef";
+
+/// Feeds `log` through [`Lines`] into a [`Run`]. Returns what each line gave.
+fn feed(expect: Option<&[u8]>, log: &[u8]) -> Vec<(Vec<u8>, Option<End>)> {
+    let mut lines = Lines::new();
+    let all = lines.push(log);
+    assert_eq!(lines.finish(), None);
+    let mut run = Run::new(expect);
+    all.into_iter()
+        .map(|l| {
+            let end = run.line(&l);
+            (l, end)
+        })
+        .collect()
+}
+
+/// The index of the line that ended the run and its end. Fails when no
+/// line or more than one gave an end.
+fn the_end(expect: Option<&[u8]>, log: &[u8]) -> (usize, End) {
+    let ends: Vec<(usize, End)> = feed(expect, log)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, (_, e))| e.map(|e| (i, e)))
+        .collect();
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    ends[0]
+}
+
+/// The lines of `lines`, each ended by a line feed.
+fn log(lines: &[&str]) -> Vec<u8> {
+    lines
+        .iter()
+        .flat_map(|l| format!("{l}\n").into_bytes())
+        .collect()
+}
+
+fn run_line(key: &str) -> String {
+    format!("@RC stage=runner ev=run tape=PIPES.HTP key={key}")
+}
+
+fn done_line(result: &str, rc: i64, key: &str) -> String {
+    format!("@RC stage=runner ev=done result={result} rc={rc} key={key}")
+}
+
+/// Whether no line of `log` ends a run.
+fn no_end(expect: Option<&[u8]>, log: &[u8]) -> bool {
+    feed(expect, log).iter().all(|(_, e)| e.is_none())
+}
+
+#[test]
+fn run_ends_at_the_done_line() {
+    let all = feed(None, RUN_EXIT_3);
+    assert_eq!(all.len(), 8);
+    for (i, (_, end)) in all.iter().enumerate() {
+        if i == 5 {
+            assert_eq!(
+                *end,
+                Some(End {
+                    outcome: Outcome::Ended,
+                    exit: 0,
+                    code: None,
+                    tape_result: Some(Ended::Tape(TapeResult::Exit)),
+                    tape_rc: 3,
+                })
+            );
+        } else {
+            assert_eq!(*end, None, "line {i}");
+        }
+    }
+}
+
+#[test]
+fn run_ignores_a_done_line_with_another_key() {
+    let (i, end) = the_end(None, RUN_FAKE_DONE);
+    assert_eq!(i, 5);
+    assert_eq!(end.outcome, Outcome::Ended);
+    assert_eq!(end.exit, 0);
+    assert_eq!(end.tape_rc, 3);
+}
+
+#[test]
+fn run_missing_tape() {
+    let (i, end) = the_end(None, RUN_MISSING);
+    assert_eq!(i, 1);
+    assert_eq!(
+        end,
+        End {
+            outcome: Outcome::Ended,
+            exit: 1,
+            code: Some("run: tape"),
+            tape_result: Some(Ended::Tape(TapeResult::Missing)),
+            tape_rc: -2,
+        }
+    );
+}
+
+#[test]
+fn run_config_before_any_run_line() {
+    let (i, end) = the_end(None, RUN_NO_CONFIG);
+    assert_eq!(i, 0);
+    assert_eq!(
+        end,
+        End {
+            outcome: Outcome::Guest,
+            exit: 8,
+            code: Some("guest: runner"),
+            tape_result: Some(Ended::Config),
+            tape_rc: -2,
+        }
+    );
+}
+
+#[test]
+fn run_config_after_a_run_line_is_text() {
+    assert!(no_end(
+        None,
+        &log(&[
+            &run_line(KEY),
+            "@RC stage=runner ev=done result=config rc=-2 why=open",
+        ])
+    ));
+}
+
+#[test]
+fn run_done_before_any_run_line_is_text() {
+    assert!(no_end(None, &log(&[&done_line("exit", 0, KEY)])));
+}
+
+#[test]
+fn run_second_run_line_is_text() {
+    let lines = [
+        run_line(KEY),
+        run_line(OTHER_KEY),
+        done_line("exit", 0, OTHER_KEY),
+        done_line("exit", 0, KEY),
+    ];
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let (i, end) = the_end(None, &log(&lines));
+    assert_eq!(i, 3);
+    assert_eq!(end.outcome, Outcome::Ended);
+}
+
+#[test]
+fn run_expect_matches_first() {
+    let (i, end) = the_end(Some(b"tape: ready"), RUN_EXIT_3);
+    assert_eq!(i, 3);
+    assert_eq!(
+        end,
+        End {
+            outcome: Outcome::Matched,
+            exit: 0,
+            code: None,
+            tape_result: None,
+            tape_rc: 0,
+        }
+    );
+}
+
+#[test]
+fn run_expect_on_a_marker_line() {
+    let (_, end) = the_end(
+        Some(b"ev=panic"),
+        &log(&["@RC stage=pipos ev=panic msg=boom"]),
+    );
+    assert_eq!(end.outcome, Outcome::Matched);
+    assert_eq!(end.exit, 0);
+}
+
+#[test]
+fn run_expect_on_the_done_line() {
+    let (i, end) = the_end(Some(b"result=exit"), RUN_EXIT_3);
+    assert_eq!(i, 5);
+    assert_eq!(end.outcome, Outcome::Matched);
+    assert_eq!(end.tape_result, Some(Ended::Tape(TapeResult::Exit)));
+    assert_eq!(end.tape_rc, 3);
+}
+
+#[test]
+fn run_expect_is_bytes_and_case() {
+    assert!(no_end(Some(b"READY"), b"tape: ready\n"));
+    let (_, end) = the_end(Some(b"a\xffb"), b"xa\xffbx\n");
+    assert_eq!(end.outcome, Outcome::Matched);
+}
+
+#[test]
+fn run_unmatched() {
+    let (i, end) = the_end(Some(b"never"), RUN_EXIT_3);
+    assert_eq!(i, 5);
+    assert_eq!(
+        end,
+        End {
+            outcome: Outcome::Ended,
+            exit: 1,
+            code: Some("run: unmatched"),
+            tape_result: Some(Ended::Tape(TapeResult::Exit)),
+            tape_rc: 3,
+        }
+    );
+}
+
+#[test]
+fn run_exception_and_panic() {
+    for line in [
+        "@RC stage=pipos ev=exception type=undef",
+        "@RC stage=uos ev=panic msg=x",
+        "tape: half a line@RC stage=pipos ev=panic msg=x",
+    ] {
+        let (_, end) = the_end(None, &log(&[&run_line(KEY), line]));
+        assert_eq!(
+            end,
+            End {
+                outcome: Outcome::Guest,
+                exit: 8,
+                code: Some("guest: fault"),
+                tape_result: None,
+                tape_rc: 0,
+            },
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn run_kernel_ready_before_done() {
+    let (_, end) = the_end(None, &log(&["@RC stage=pipos ev=ready rom=0"]));
+    assert_eq!(end.outcome, Outcome::Guest);
+    assert_eq!(end.exit, 8);
+    assert_eq!(end.code, Some("guest: runner"));
+}
+
+#[test]
+fn run_ready_of_another_stage_is_nothing() {
+    assert!(no_end(None, &log(&["@RC stage=bootagent ev=ready"])));
+}
+
+#[test]
+fn run_other_markers_end_nothing() {
+    assert!(no_end(
+        None,
+        &log(&[
+            &run_line(KEY),
+            "@RC stage=pipos ev=holo_exit status=3",
+            "@RC stage=pipos ev=rom_exit status=0",
+            "@RC stage=pipos ev=holo_kill reason=undef pc=0x00400010",
+        ])
+    ));
+}
+
+#[test]
+fn run_a_fake_runner_line_is_no_kernel_marker() {
+    // Were they kernel markers, `ev=ready` would end the run by rule 8.
+    let fake_run = "@RC stage=runner ev=run tape=PIPES.HTP key=0123456789abcdef";
+    let fake_done = done_line("exit", 0, OTHER_KEY);
+    assert!(no_end(None, &log(&[&run_line(KEY), fake_run, &fake_done])));
+    assert!(no_end(
+        Some(b"ev=ready"),
+        &log(&[&run_line(KEY), fake_run, &fake_done])
+    ));
+}
+
+#[test]
+fn run_each_result_without_expect() {
+    for result in TapeResult::ALL {
+        let (_, end) = the_end(
+            None,
+            &log(&[&run_line(KEY), &done_line(result.word(), 3, KEY)]),
+        );
+        assert_eq!(end.outcome, Outcome::Ended);
+        assert_eq!(end.tape_result, Some(Ended::Tape(result)));
+        if result == TapeResult::Exit {
+            assert_eq!((end.exit, end.code), (0, None));
+        } else {
+            assert_eq!((end.exit, end.code), (1, Some("run: tape")), "{result:?}");
+        }
+    }
+}
+
+#[test]
+fn run_says_nothing_after_its_end() {
+    let mut run = Run::new(None);
+    assert!(run.line(b"@RC stage=pipos ev=panic msg=x").is_some());
+    assert_eq!(run.line(b"@RC stage=pipos ev=panic msg=x"), None);
+    assert_eq!(run.line(b"@RC stage=pipos ev=ready rom=1"), None);
+    assert_eq!(run.line(run_line(KEY).as_bytes()), None);
+}
+
+#[test]
+fn run_codes_are_in_the_table() {
+    let mut ends = vec![
+        the_end(None, RUN_MISSING).1,
+        the_end(None, RUN_NO_CONFIG).1,
+        the_end(Some(b"never"), RUN_EXIT_3).1,
+        the_end(None, &log(&["@RC stage=pipos ev=panic msg=x"])).1,
+        the_end(None, &log(&["@RC stage=pipos ev=ready rom=0"])).1,
+    ];
+    ends.push(the_end(None, RUN_EXIT_3).1);
+    let codes: Vec<&str> = ends.iter().filter_map(|e| e.code).collect();
+    assert_eq!(codes.len(), 5);
+    for end in ends {
+        match end.code {
+            Some(code) => assert_eq!(crate::codes::exit_code(code), Some(end.exit), "{code}"),
+            None => assert_eq!(end.exit, 0),
+        }
+    }
+}

@@ -1,0 +1,8 @@
+@RC stage=pipos ev=jump entry=0x00400000
+@RC stage=runner ev=run tape=PIPES.HTP key=3f2a9c0b5d417e86
+@RC stage=pipos ev=holo_start name=PIPES.HTP
+tape: ready
+@RC stage=pipos ev=holo_exit status=3
+@RC stage=runner ev=done result=exit rc=3 key=3f2a9c0b5d417e86
+@RC stage=pipos ev=rom_exit status=0
+@RC stage=pipos ev=ready rom=1
