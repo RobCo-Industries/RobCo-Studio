@@ -23,6 +23,7 @@ pub mod manifest;
 pub mod plan;
 pub mod resolve;
 pub mod serial;
+pub mod suite;
 pub mod templates;
 
 /// The version of Studio, from `workspace.package.version` in the root
