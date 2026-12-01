@@ -135,6 +135,17 @@ fn dial(port: u16, deadline: Instant, what: &str) -> Result<TcpStream, SimError>
     }
 }
 
+/// Fails with `sim: start` once `deadline` passed, before the `what`
+/// connection is made.
+fn in_time(deadline: Instant, what: &str) -> Result<(), SimError> {
+    match Instant::now() >= deadline {
+        true => Err(SimError::Start(format!(
+            "no connection to the {what} in time"
+        ))),
+        false => Ok(()),
+    }
+}
+
 /// Whether the peer of `stream` closed its side, seen without taking a
 /// byte. Bytes that wait to be read say that it did not.
 fn peer_left(stream: &TcpStream) -> bool {
@@ -361,15 +372,18 @@ impl Machine {
     /// or late answer to `qmp_capabilities`, which is `sim: qmp`.
     ///
     /// Every connection is made, and the greeting read, within
-    /// `timing.connect`, counted once for all of them. `ports.qtest` is
+    /// `timing.connect`, counted once for all of them. Once that limit
+    /// passed, no further connection is tried. `ports.qtest` is
     /// not used: the spec attaches no qtest for a run. `ports.mini_uart`
     /// of `None` gives a machine with two connections.
     pub fn connect(ports: &crate::boot::Ports, timing: Timing) -> Result<Machine, SimError> {
         let deadline = Instant::now() + timing.connect;
         let qmp = Qmp::connect(ports.qmp, deadline, timing.answer)?;
+        in_time(deadline, "PL011 serial port")?;
         let pl011 = dial(ports.pl011, deadline, "PL011 serial port")?;
         let mini_uart = match ports.mini_uart {
             Some(port) => {
+                in_time(deadline, "mini UART")?;
                 let s = dial(port, deadline, "mini UART")?;
                 s.set_nonblocking(true)
                     .map_err(|e| SimError::Start(format!("the mini UART: {e}")))?;

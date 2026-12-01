@@ -508,6 +508,27 @@ fn machine_missing_serial_port_is_a_start_failure() {
 }
 
 #[test]
+fn machine_capabilities_after_the_limit_is_a_start_failure() {
+    // `qmp_capabilities` is answered after the connect limit passed.
+    let script = vec![
+        Step::Greet,
+        Step::Take,
+        Step::Pause(ms(300)),
+        Step::Send("{\"return\": {}, \"id\": {id}}\r\n".into()),
+        Step::Drain,
+    ];
+    let stand = Stand::qmp(script);
+    let t = Timing {
+        connect: ms(100),
+        ..timing()
+    };
+    let e = Machine::connect(&stand.ports, t).err().unwrap();
+    assert!(matches!(e, SimError::Start(_)), "{e}");
+    // No serial port was dialled.
+    assert_eq!(stand.shared.seen.lock().unwrap().accepted, 1);
+}
+
+#[test]
 fn machine_cont_is_sent_once_and_answered() {
     let stand = Stand::qmp(qmp_running());
     let mut m = Machine::connect(&stand.ports, timing()).unwrap();
