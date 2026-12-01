@@ -24,6 +24,7 @@ pub mod manifest;
 pub mod plan;
 pub mod resolve;
 pub mod serial;
+pub mod sim;
 pub mod suite;
 pub mod templates;
 

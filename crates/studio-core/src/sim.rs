@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A session with a QEMU that waits to be started.
+//!
+//! Implements RobCo-Core `docs/spec/STUDIO_CLI.md`, "Starting QEMU", steps
+//! 5 to 7 and its table of failures, and `docs/spec/TESTING.md`, "QEMU
+//! keep-alive". This module talks to QMP, the QEMU monitor protocol. Each
+//! message is one JSON object on one line. It starts no process.
+
+// Machine, in the next commit, uses the connection and the stand-in.
+#![allow(dead_code)]
+
+use std::fmt;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+/// Why the simulator failed. Each names one code of the spec's table.
+#[derive(Debug)]
+pub enum SimError {
+    /// `sim: start`: QEMU was not reached, or went away, before `cont` was answered.
+    Start(String),
+    /// `sim: died`: QEMU exited, or a connection closed, after `cont` was answered.
+    Died(String),
+    /// `sim: qmp`: QMP answered a command with an error, or did not answer in time.
+    Qmp(String),
+}
+
+impl fmt::Display for SimError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let detail = match self {
+            Self::Start(d) | Self::Died(d) | Self::Qmp(d) => d,
+        };
+        write!(f, "{}: {detail}", crate::codes::ErrorCode::error_code(self))
+    }
+}
+
+impl std::error::Error for SimError {}
+
+impl crate::codes::ErrorCode for SimError {
+    fn error_code(&self) -> &'static str {
+        match self {
+            Self::Start(_) => "sim: start",
+            Self::Died(_) => "sim: died",
+            Self::Qmp(_) => "sim: qmp",
+        }
+    }
+}
+
+/// The time limits of a session. The defaults are the spec's.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    /// To make every connection and read the greeting: 10 s.
+    pub connect: Duration,
+    /// For QMP to answer one command: 10 s.
+    pub answer: Duration,
+    /// Between two `query-status` commands while the machine runs: 20 ms.
+    pub keepalive: Duration,
+    /// The longest one read of a serial port waits: 5 ms.
+    pub poll: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_secs(10),
+            answer: Duration::from_secs(10),
+            keepalive: Duration::from_millis(20),
+            poll: Duration::from_millis(5),
+        }
+    }
+}
+
+/// What went wrong on one connection, before the caller knows the phase.
+#[derive(Debug)]
+enum Fail {
+    /// The peer closed the connection, or it broke.
+    Closed(String),
+    /// The limit passed with no whole message.
+    Late(String),
+    /// A message that is no JSON object, or an answer of the wrong shape.
+    Bad(String),
+    /// QMP answered with `error`.
+    Error(String),
+}
+
+impl Fail {
+    /// The error of the spec's table. A closed connection is `sim: start`
+    /// before `cont` was answered and `sim: died` after.
+    fn into_sim(self, running: bool) -> SimError {
+        match self {
+            Fail::Closed(d) if running => SimError::Died(d),
+            Fail::Closed(d) => SimError::Start(d),
+            Fail::Late(d) | Fail::Bad(d) | Fail::Error(d) => SimError::Qmp(d),
+        }
+    }
+}
+
+/// Whether a read error only says that no byte came in time. Unix
+/// reports `WouldBlock` and Windows `TimedOut`.
+fn is_wait(kind: ErrorKind) -> bool {
+    matches!(kind, ErrorKind::WouldBlock | ErrorKind::TimedOut)
+}
+
+/// The time left until `deadline`, at least 1 ms, since a read timeout
+/// of zero is refused.
+fn left(deadline: Instant) -> Duration {
+    deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(1))
+}
+
+/// Connects to `127.0.0.1:port` before `deadline`. A refused connection
+/// is tried again, since QEMU may not listen yet.
+fn dial(port: u16, deadline: Instant, what: &str) -> Result<TcpStream, SimError> {
+    let addr: SocketAddr = match format!("{}:{port}", crate::boot::HOST).parse() {
+        Ok(a) => a,
+        Err(e) => return Err(SimError::Start(format!("{what}: {e}"))),
+    };
+    loop {
+        match TcpStream::connect_timeout(&addr, left(deadline)) {
+            Ok(s) => {
+                let _ = s.set_nodelay(true);
+                return Ok(s);
+            }
+            Err(e) if Instant::now() >= deadline => {
+                return Err(SimError::Start(format!(
+                    "no connection to the {what} on port {port}: {e}"
+                )));
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(5).min(left(deadline))),
+        }
+    }
+}
+
+/// The QMP connection, after the greeting and `qmp_capabilities`.
+#[derive(Debug)]
+struct Qmp {
+    stream: TcpStream,
+    /// Bytes read after the last whole line.
+    buf: Vec<u8>,
+    next_id: u64,
+    answer: Duration,
+}
+
+impl Qmp {
+    /// Connects, reads the greeting before `deadline`, and sends
+    /// `qmp_capabilities`. Every failure is `sim: start`, apart from an
+    /// answer that is late, wrong or an error, which is `sim: qmp`.
+    fn connect(port: u16, deadline: Instant, answer: Duration) -> Result<Qmp, SimError> {
+        let stream = dial(port, deadline, "QMP monitor")?;
+        let mut qmp = Qmp {
+            stream,
+            buf: Vec::new(),
+            next_id: 1,
+            answer,
+        };
+        let greeting = match qmp.message(deadline) {
+            Ok(g) => g,
+            Err(Fail::Late(d)) => return Err(SimError::Start(format!("no QMP greeting: {d}"))),
+            Err(f) => return Err(f.into_sim(false)),
+        };
+        if greeting.get("QMP").is_none() {
+            return Err(SimError::Qmp(format!("not a QMP greeting: {greeting}")));
+        }
+        qmp.command("qmp_capabilities")
+            .map_err(|f| f.into_sim(false))?;
+        Ok(qmp)
+    }
+
+    /// Reads the next whole line before `deadline`, as a JSON object.
+    fn message(&mut self, deadline: Instant) -> Result<Value, Fail> {
+        loop {
+            let line = self.line(deadline)?;
+            let text = line.trim_ascii();
+            if text.is_empty() {
+                continue;
+            }
+            return match serde_json::from_slice::<Value>(text) {
+                Ok(v) if v.is_object() => Ok(v),
+                _ => Err(Fail::Bad(format!(
+                    "QMP sent a line that is no JSON object: {}",
+                    String::from_utf8_lossy(text)
+                ))),
+            };
+        }
+    }
+
+    /// Reads up to the next line feed before `deadline`.
+    fn line(&mut self, deadline: Instant) -> Result<Vec<u8>, Fail> {
+        let mut chunk = [0u8; 4096];
+        loop {
+            if let Some(at) = self.buf.iter().position(|&b| b == b'\n') {
+                let mut line: Vec<u8> = self.buf.drain(..=at).collect();
+                line.pop();
+                return Ok(line);
+            }
+            if Instant::now() >= deadline {
+                return Err(Fail::Late("QMP did not answer in time".into()));
+            }
+            if let Err(e) = self.stream.set_read_timeout(Some(left(deadline))) {
+                return Err(Fail::Closed(format!("QMP connection: {e}")));
+            }
+            match self.stream.read(&mut chunk) {
+                Ok(0) => return Err(Fail::Closed("QMP connection closed".into())),
+                Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+                Err(e) if is_wait(e.kind()) || e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(Fail::Closed(format!("QMP connection: {e}"))),
+            }
+        }
+    }
+
+    /// Sends `name` with a new `id` and returns the `return` value of its
+    /// answer. It skips every event and every answer with another `id`,
+    /// and stops once the `answer` limit passed.
+    fn command(&mut self, name: &str) -> Result<Value, Fail> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let deadline = Instant::now() + self.answer;
+        let request = format!("{{\"execute\": \"{name}\", \"id\": {id}}}\r\n");
+        if let Err(e) = self.stream.write_all(request.as_bytes()) {
+            return Err(Fail::Closed(format!("QMP connection: {e}")));
+        }
+        loop {
+            let message = self.message(deadline).map_err(|f| match f {
+                Fail::Late(_) => Fail::Late(format!("QMP did not answer `{name}` in time")),
+                f => f,
+            })?;
+            if message.get("event").is_some() || message.get("id") != Some(&Value::from(id)) {
+                continue;
+            }
+            if let Some(v) = message.get("return") {
+                return Ok(v.clone());
+            }
+            let desc = match message.get("error") {
+                Some(e) => e
+                    .get("desc")
+                    .and_then(Value::as_str)
+                    .unwrap_or("no description"),
+                None => return Err(Fail::Bad(format!("QMP answered `{name}` with {message}"))),
+            };
+            return Err(Fail::Error(format!("QMP refused `{name}`: {desc}")));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
