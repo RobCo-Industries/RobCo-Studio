@@ -308,6 +308,10 @@ pub const FS_WRITE: c_uint = 0x02;
 pub const FS_CREATE: c_uint = 0x04;
 /// Truncate the file.
 pub const FS_TRUNC: c_uint = 0x08;
+/// `FS_MOUNT_RDONLY`: every write returns `FS_ERR_RO` without device I/O.
+pub const FS_MOUNT_RDONLY: c_uint = 0x1;
+/// `BLK_FLAG_READONLY`: a flag of a block device, the device is read only.
+pub const BLK_FLAG_READONLY: u32 = 0x1;
 /// Format as FAT12 or FAT16, by size.
 pub const FS_MKFS_FAT: c_uint = 1;
 /// Format as FAT32.
@@ -383,6 +387,8 @@ unsafe extern "C" {
     pub fn fs_mkfs(dev: *mut BlkDev, opts: *const FsMkfsOpts) -> c_int;
     /// Mounts a device as `volume`.
     pub fn fs_mount(volume: *const c_char, dev: *mut BlkDev) -> c_int;
+    /// `fs_mount()` with `FS_MOUNT_*` flags.
+    pub fn fs_mount_flags(volume: *const c_char, dev: *mut BlkDev, flags: c_uint) -> c_int;
     /// Unmounts `volume`.
     pub fn fs_unmount(volume: *const c_char) -> c_int;
     /// Makes a folder.
@@ -400,6 +406,13 @@ unsafe extern "C" {
         max: usize,
         out: *mut usize,
     ) -> c_int;
+    /// Opens a folder.
+    pub fn fs_opendir(d: *mut FsDir, path: *const c_char) -> c_int;
+    /// Reads the next entry of a folder: 1 with an entry, 0 at the end, or
+    /// an error. It skips `.` and `..`.
+    pub fn fs_readdir(d: *mut FsDir, out: *mut FsStat) -> c_int;
+    /// Closes a folder.
+    pub fn fs_closedir(d: *mut FsDir) -> c_int;
     /// Reports a file or folder.
     pub fn fs_stat(path: *const c_char, out: *mut FsStat) -> c_int;
     /// Reports a volume.

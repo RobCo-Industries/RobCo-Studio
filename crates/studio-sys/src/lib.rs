@@ -17,6 +17,7 @@
 
 pub mod ffi;
 
+use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::fmt;
 use std::sync::Mutex;
@@ -483,14 +484,34 @@ fn fs_check(what: &str, rc: c_int) -> Result<(), Error> {
     }
 }
 
+/// How [`with_volume`] mounts a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mount {
+    /// Writes reach the image.
+    Writable,
+    /// No write reaches the image.
+    ReadOnly,
+}
+
 /// Opens the card's one partition on a RAM block device over `img` and
 /// mounts it as `vol`. Calls `f`, then unmounts. Holds the file-system lock.
+///
+/// A read only mount sets both flags of the C. The device flag
+/// `BLK_FLAG_READONLY` makes the glue report the medium as protected, and
+/// `part_open` copies it to the partition. The mount flag `FS_MOUNT_RDONLY`
+/// makes the glue refuse every sector write. The C accepts either one
+/// alone: neither refuses the mount without the other.
 fn with_volume<T>(
     img: &mut [u8],
     vol: &CStr,
     mkfs: Option<&ffi::FsMkfsOpts>,
+    mount: Mount,
     f: impl FnOnce() -> Result<T, Error>,
 ) -> Result<T, Error> {
+    let (blk_flags, mount_flags) = match mount {
+        Mount::Writable => (0, 0),
+        Mount::ReadOnly => (ffi::BLK_FLAG_READONLY, ffi::FS_MOUNT_RDONLY),
+    };
     let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut disk = ffi::BlkDev::default();
     let mut part = ffi::PartInfo::default();
@@ -501,7 +522,7 @@ fn with_volume<T>(
     unsafe {
         fs_check(
             "blk_ram_init",
-            ffi::blk_ram_init(&mut disk, img.as_mut_ptr().cast(), img.len(), 0),
+            ffi::blk_ram_init(&mut disk, img.as_mut_ptr().cast(), img.len(), blk_flags),
         )?;
         let n = ffi::part_scan(&mut disk, &mut part, 1);
         if n != 1 {
@@ -511,7 +532,10 @@ fn with_volume<T>(
         if let Some(opts) = mkfs {
             fs_check("fs_mkfs", ffi::fs_mkfs(&mut pdev, opts))?;
         }
-        fs_check("fs_mount", ffi::fs_mount(vol.as_ptr(), &mut pdev))?;
+        fs_check(
+            "fs_mount",
+            ffi::fs_mount_flags(vol.as_ptr(), &mut pdev, mount_flags),
+        )?;
         let res = f();
         let u = ffi::fs_unmount(vol.as_ptr());
         let v = res?;
@@ -612,7 +636,7 @@ pub fn build_card(mib: usize, entries: &[Entry<'_>]) -> Result<Vec<u8>, Error> {
         },
         cluster_bytes: layout.cluster_bytes,
     };
-    with_volume(&mut img, c"card", Some(&opts), || {
+    with_volume(&mut img, c"card", Some(&opts), Mount::Writable, || {
         let made = statvfs(c"card")?.fat_type;
         if made != layout.fat_type {
             return Err(Error::new(
@@ -687,14 +711,14 @@ pub fn card_types(img: &mut [u8]) -> Result<(u8, u8), Error> {
     let part_type = *img
         .get(0x1C2)
         .ok_or_else(|| Error::new("card_types", -1, "image too short"))?;
-    let fat = with_volume(img, c"probe", None, || statvfs(c"probe"))?.fat_type;
+    let fat = with_volume(img, c"probe", None, Mount::Writable, || statvfs(c"probe"))?.fat_type;
     Ok((part_type, fat))
 }
 
 /// Mounts a card image built by [`build_card`] and reads one file back.
 pub fn read_back(img: &mut [u8], path: &str) -> Result<Vec<u8>, Error> {
     let p = c_string(path, &format!("back:/{path}"))?;
-    with_volume(img, c"back", None, || {
+    with_volume(img, c"back", None, Mount::Writable, || {
         let mut st = ffi::FsStat::default();
         // SAFETY: `p` ends with NUL; `st` outlives the call.
         fs_check(path, unsafe { ffi::fs_stat(p.as_ptr(), &mut st) })?;
@@ -715,6 +739,193 @@ pub fn read_back(img: &mut [u8], path: &str) -> Result<Vec<u8>, Error> {
         }
         Ok(buf)
     })
+}
+
+/// `FS_ERR_ISDIR`: a folder where a file was expected.
+const FS_ERR_ISDIR: c_int = -9;
+
+/// Reads one file of a card image. The card is mounted read only: no byte
+/// of `img` changes. `path` is the path from the root, with `/` between
+/// parts. A path that names a folder is an error with code `FS_ERR_ISDIR`.
+/// A stored size larger than the image is an error with code -1, before
+/// any buffer is allocated.
+pub fn card_file(img: &mut [u8], path: &str) -> Result<Vec<u8>, Error> {
+    let cap = img.len();
+    with_volume(img, c"rd", None, Mount::ReadOnly, || {
+        read_file("rd", path, cap)
+    })
+}
+
+/// Reads one file of the mounted volume `vol`. A folder is an error, and so
+/// is a stored size larger than `cap` bytes.
+fn read_file(vol: &str, path: &str, cap: usize) -> Result<Vec<u8>, Error> {
+    let p = c_string(path, &format!("{vol}:/{path}"))?;
+    let mut st = ffi::FsStat::default();
+    // SAFETY: `p` ends with NUL; `st` outlives the call.
+    fs_check(path, unsafe { ffi::fs_stat(p.as_ptr(), &mut st) })?;
+    if st.is_dir != 0 {
+        fs_check(path, FS_ERR_ISDIR)?;
+    }
+    // Compared as u64, so no sum or cast can wrap on a 32-bit system.
+    if u64::from(st.size) > cap as u64 {
+        return Err(Error::new(
+            path,
+            -1,
+            format!("the stored size {} is larger than the card", st.size),
+        ));
+    }
+    let size = usize::try_from(st.size)
+        .map_err(|_| Error::new(path, -1, "file too large for this system"))?;
+    let mut buf = zeroed(path, size)?;
+    let mut n = 0usize;
+    // One call is enough: `fs_read_file` loops on `fs_read` itself until
+    // `max` bytes, a 0 count or an error. It returns FS_ERR_TOOBIG when
+    // the file outgrew `buf`, and FS_OK with a short `n` when a read
+    // stopped early, which is checked below.
+    // SAFETY: `buf` holds `buf.len()` bytes; `p` and `n` outlive the call.
+    let rc = unsafe { ffi::fs_read_file(p.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), &mut n) };
+    fs_check(path, rc)?;
+    if n != size {
+        return Err(Error::new(path, -1, "short read: the file ended early"));
+    }
+    Ok(buf)
+}
+
+/// One file or folder of a card image, as the file system stores it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardEntry {
+    /// The path from the root, with `/` between parts, in the stored spelling.
+    pub path: String,
+    /// True for a folder.
+    pub is_dir: bool,
+    /// The bytes of a file. 0 for a folder.
+    pub size: u32,
+    /// The FAT attribute bits.
+    pub attr: u8,
+}
+
+/// The deepest folder [`card_entries`] walks into. The root is level 0.
+pub const CARD_MAX_DEPTH: usize = 32;
+/// The most entries [`card_entries`] returns.
+pub const CARD_MAX_ENTRIES: usize = 200_000;
+
+/// Lists every file and folder of a card image. The card is mounted read
+/// only, once for the whole walk.
+///
+/// The order is fixed: the root's entries in directory order, then, for
+/// each folder in the order it was found, its entries in directory order.
+/// So a folder comes before what it holds. A card past
+/// [`CARD_MAX_DEPTH`] or [`CARD_MAX_ENTRIES`] is an error that names the
+/// limit, never a short list. A name that is not UTF-8 is an error that
+/// names its folder.
+pub fn card_entries(img: &mut [u8]) -> Result<Vec<CardEntry>, Error> {
+    card_entries_within(img, CARD_MAX_DEPTH, CARD_MAX_ENTRIES)
+}
+
+/// [`card_entries`] with other limits. A folder `max_depth + 1` levels
+/// deep, or entry number `max_entries + 1`, is an error.
+pub fn card_entries_within(
+    img: &mut [u8],
+    max_depth: usize,
+    max_entries: usize,
+) -> Result<Vec<CardEntry>, Error> {
+    with_volume(img, c"ls", None, Mount::ReadOnly, || {
+        let mut out = Vec::new();
+        // Folders still to visit, with their level. A list, not recursion,
+        // so a deep card does not make a deep stack.
+        let mut todo: VecDeque<(String, usize)> = VecDeque::from([(String::new(), 0)]);
+        while let Some((folder, level)) = todo.pop_front() {
+            read_folder(&folder, |st| {
+                let name = CStr::from_bytes_until_nul(&st.name)
+                    .ok()
+                    .and_then(|c| c.to_str().ok())
+                    .ok_or_else(|| {
+                        Error::new(
+                            format!("/{folder}"),
+                            -1,
+                            "a name in this folder is not UTF-8",
+                        )
+                    })?;
+                let path = if folder.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{folder}/{name}")
+                };
+                if out.len() >= max_entries {
+                    return Err(Error::new(
+                        path,
+                        -1,
+                        format!("the card holds more than {max_entries} entries"),
+                    ));
+                }
+                let is_dir = st.is_dir != 0;
+                if is_dir {
+                    if level >= max_depth {
+                        return Err(Error::new(
+                            path,
+                            -1,
+                            format!("the card has folders deeper than depth {max_depth}"),
+                        ));
+                    }
+                    todo.push_back((path.clone(), level + 1));
+                }
+                out.push(CardEntry {
+                    path,
+                    is_dir,
+                    size: if is_dir { 0 } else { st.size },
+                    attr: st.attr,
+                });
+                Ok(())
+            })?;
+        }
+        Ok(out)
+    })
+}
+
+/// A folder entry as `fs_readdir` fills it, its name as bytes.
+struct DirEntry {
+    name: Vec<u8>,
+    is_dir: u8,
+    size: u32,
+    attr: u8,
+}
+
+/// Reads the entries of one folder of the volume `ls`, in directory order,
+/// and hands each one to `each` as soon as it is read. An error from `each`
+/// stops the read, so no entry after it is read. The handle is closed on
+/// every path out.
+fn read_folder(
+    folder: &str,
+    mut each: impl FnMut(DirEntry) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let what = format!("/{folder}");
+    let p = c_string(&what, &format!("ls:/{folder}"))?;
+    let mut d = ffi::FsDir::default();
+    // SAFETY: `p` ends with NUL and outlives the call; `d` outlives the
+    // handle, which is closed below before `d` goes out of scope.
+    fs_check(&what, unsafe { ffi::fs_opendir(&mut d, p.as_ptr()) })?;
+    let res = loop {
+        let mut st = ffi::FsStat::default();
+        // SAFETY: `d` is an open handle and `st` outlives the call.
+        let rc = unsafe { ffi::fs_readdir(&mut d, &mut st) };
+        if rc <= 0 {
+            break fs_check(&what, rc);
+        }
+        let entry = DirEntry {
+            // The C's `char` may be signed: take the raw bytes.
+            name: st.name.iter().map(|&c| c as u8).collect(),
+            is_dir: st.is_dir,
+            size: st.size,
+            attr: st.attr,
+        };
+        if let Err(e) = each(entry) {
+            break Err(e);
+        }
+    };
+    // SAFETY: `d` was opened above and is closed once, here.
+    let c = unsafe { ffi::fs_closedir(&mut d) };
+    res?;
+    fs_check(&what, c)
 }
 
 #[cfg(test)]

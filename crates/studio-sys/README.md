@@ -24,6 +24,7 @@ The include paths are `include`, `src/fs` and `third_party/fatfs`. `csrc/layout.
 - `crc32`, `ini_parse`, `ini_get_int`, `rimg_validate`, `rimg_crc`.
 - `rimg_seal` and `rimg_pack`, as in the "Sealing and packing" section of [IMAGE_FORMAT.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/IMAGE_FORMAT.md#sealing-and-packing). The C runs every step. The wrappers pass the bytes and options through and return a new `Vec<u8>`. A failure returns the C's `RIMG_E_*` code and no bytes. A name, title or magic with a NUL byte fails with code -1 before the C runs.
 - `build_card` and `read_back`: a card image built in memory on the library's RAM block device. Rust writes the MBR, one partition at LBA 2048. FatFs formats and fills it. A fixed clock, the weak `fs_time_hook` of `fs_glue.c`, gives the same bytes on every system.
+- `card_entries` and `card_file`: list and read a card image through a read only mount, so the image keeps its bytes. The list holds the root's entries in directory order, then the entries of each folder in the order it was found. A card deeper than 32 levels of folders or with more than 200,000 entries is an error, never a short list. They ran only on cards that `build_card` made. No card made by another tool went through them yet.
 - The raw declarations are in `src/ffi.rs`.
 
 ## Card sizes
