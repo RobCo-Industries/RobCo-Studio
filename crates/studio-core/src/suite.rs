@@ -138,10 +138,12 @@ impl fmt::Display for Problem {
 }
 
 /// One JSON value, as far as the rules need it. An object keeps every pair
-/// in file order, a key given twice included.
+/// in file order, a key given twice included. An array keeps its elements,
+/// so the check for a key given twice sees the objects inside it.
 enum Node {
     Str(String),
     Obj(Vec<(String, Node)>),
+    List(Vec<Node>),
     Other,
 }
 
@@ -185,8 +187,11 @@ impl<'de> serde::de::Visitor<'de> for NodeVisitor {
     fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Node, A::Error> {
         // Each element is read as a node, not skipped: serde_json skips a
         // value without its depth limit of 128.
-        while seq.next_element::<Node>()?.is_some() {}
-        Ok(Node::Other)
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element::<Node>()? {
+            items.push(item);
+        }
+        Ok(Node::List(items))
     }
 
     fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Node, A::Error> {
@@ -205,14 +210,19 @@ impl<'de> serde::Deserialize<'de> for Node {
 }
 
 /// Adds each key that an object gives twice to `out`, once, in file order.
+/// It looks into every object, inside arrays too.
 fn keys_twice(node: &Node, out: &mut Vec<String>) {
-    if let Node::Obj(pairs) = node {
-        for (i, (key, value)) in pairs.iter().enumerate() {
-            if pairs[..i].iter().any(|(k, _)| k == key) && !out.contains(key) {
-                out.push(key.clone());
+    match node {
+        Node::Obj(pairs) => {
+            for (i, (key, value)) in pairs.iter().enumerate() {
+                if pairs[..i].iter().any(|(k, _)| k == key) && !out.contains(key) {
+                    out.push(key.clone());
+                }
+                keys_twice(value, out);
             }
-            keys_twice(value, out);
         }
+        Node::List(items) => items.iter().for_each(|item| keys_twice(item, out)),
+        Node::Str(_) | Node::Other => {}
     }
 }
 

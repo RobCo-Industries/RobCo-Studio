@@ -137,6 +137,15 @@ fn twice_comes_before_the_shape() {
     twice(&with(s, &format!("{s}{s}\"notes\": \"\",\n")), &["suite"]);
 }
 
+#[test]
+fn twice_inside_an_array() {
+    let s = "\"suite\": \"suite-2026.12\",\n";
+    twice(
+        &with(s, &format!("{s}\"notes\": [{{\"x\": 1, \"x\": 2}}],\n")),
+        &["x"],
+    );
+}
+
 fn ok(text: &str) -> Manifest {
     match parse(text.as_bytes()) {
         Ok(m) => m,
