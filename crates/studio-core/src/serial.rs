@@ -5,8 +5,9 @@
 //! Implements RobCo-Core `docs/spec/STUDIO_CLI.md`, "Serial lines", and
 //! `docs/spec/SDK_PACKAGE.md`, "Runner markers" and "When a run is over".
 //! [`Lines`] turns bytes into lines, and [`kind`] sorts a line into a
-//! runner line, a kernel marker or text. This module opens no port: a
-//! caller feeds it the bytes it read.
+//! runner line, a kernel marker or text, and [`Run`] says when a run is
+//! over, by "What ends a run" of `STUDIO_CLI.md`. This module opens no
+//! port and has no clock: a caller feeds it the bytes it read.
 
 /// The longest line, in bytes. A longer one is cut here.
 pub const LINE_MAX: usize = 4096;

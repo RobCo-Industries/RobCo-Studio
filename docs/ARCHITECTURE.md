@@ -30,6 +30,7 @@ flowchart LR
     INS --> CODES
     BOOT["boot<br/>boot.json"] --> CODES
     PLAN["plan<br/>flags.json"]
+    SER["serial<br/>lines, markers, end of a run"] --> CODES
     CODES["codes<br/>error and exit codes"]
 ```
 
@@ -93,6 +94,26 @@ How it keeps the cache whole:
 #### codes
 
 `codes` holds the table of error codes and the exit code of each, from the "Exit codes" and "Error codes" sections of [STUDIO_CLI.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/STUDIO_CLI.md). Every error of `manifest`, `resolve`, `install` and `boot` gives its code through the `ErrorCode` trait, and `exit_code` maps a code to the number the command ends with. It reads no file and prints nothing.
+
+#### serial
+
+`serial` takes the bytes of a machine's serial port and gives lines, the kind of each line, and the end of a run. It follows "Serial lines" and "What ends a run" of [STUDIO_CLI.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/STUDIO_CLI.md), and "When a run is over" of [SDK_PACKAGE.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/SDK_PACKAGE.md).
+
+- `Lines` splits bytes at line feeds, drops one carriage return before each, and cuts a line at 4096 bytes. `text` shows a line as UTF-8.
+- `kind` sorts a line into a runner line, a kernel marker or text.
+- `Run` keeps the key of the run and says when a line ends the run, with the outcome, the exit code and a code of `codes`.
+
+It opens no port and has no clock. The time limit and a dead simulator are the caller's ends. It knows the result `mode`, which the library's `main` added after the pin. It ran on made-up bytes and on the spec's four example logs, never on a real boot.
+
+The specs leave five points open. The module reads them so:
+
+| Point | Reading |
+|---|---|
+| A line of exactly 4096 bytes, then a line feed | One line. Nothing is cut and no empty line follows. |
+| Two carriage returns before a line feed | Only the last one goes. `a\r\r\n` is the line `a\r`. |
+| "Each byte that is not valid" | One U+FFFD per byte, not one per broken sequence |
+| A line whose marker has `stage=runner` and that is no exact runner line | Text. Words before the first `@RC ` change nothing. |
+| `result=config` with a key | No runner line, so text |
 
 ### studio-net
 

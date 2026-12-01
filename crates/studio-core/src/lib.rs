@@ -9,7 +9,8 @@
 //! [`guard`], which starts a child process that dies with Studio, and
 //! [`manifest`], which reads `robco.toml`, [`plan`], which lists the
 //! commands of a build, [`resolve`], which picks packages and tools, and
-//! [`install`], which downloads, checks and installs them into the cache.
+//! [`install`], which downloads, checks and installs them into the cache,
+//! and [`serial`], which splits, sorts and judges the serial lines of a run.
 //! It must never depend on a window or toolkit crate, nor on the two
 //! programs. It holds no `unsafe` code.
 #![forbid(unsafe_code)]
