@@ -227,17 +227,24 @@ impl Qmp {
         }
     }
 
+    /// Sends `name` with a new `id` and returns that `id`. It does not
+    /// wait for the answer.
+    fn request(&mut self, name: &str) -> Result<u64, Fail> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let request = format!("{{\"execute\": \"{name}\", \"id\": {id}}}\r\n");
+        match self.stream.write_all(request.as_bytes()) {
+            Ok(()) => Ok(id),
+            Err(e) => Err(Fail::Closed(format!("QMP connection: {e}"))),
+        }
+    }
+
     /// Sends `name` with a new `id` and returns the `return` value of its
     /// answer. It skips every event and every answer with another `id`,
     /// and stops once the `answer` limit passed.
     fn command(&mut self, name: &str) -> Result<Value, Fail> {
-        let id = self.next_id;
-        self.next_id += 1;
         let deadline = Instant::now() + self.answer;
-        let request = format!("{{\"execute\": \"{name}\", \"id\": {id}}}\r\n");
-        if let Err(e) = self.stream.write_all(request.as_bytes()) {
-            return Err(Fail::Closed(format!("QMP connection: {e}")));
-        }
+        let id = self.request(name)?;
         loop {
             let message = self.message(deadline).map_err(|f| match f {
                 Fail::Late(_) => Fail::Late(format!("QMP did not answer `{name}` in time")),
@@ -246,19 +253,77 @@ impl Qmp {
             if message.get("event").is_some() || message.get("id") != Some(&Value::from(id)) {
                 continue;
             }
-            if let Some(v) = message.get("return") {
-                return Ok(v.clone());
-            }
-            let desc = match message.get("error") {
-                Some(e) => e
-                    .get("desc")
-                    .and_then(Value::as_str)
-                    .unwrap_or("no description"),
-                None => return Err(Fail::Bad(format!("QMP answered `{name}` with {message}"))),
-            };
-            return Err(Fail::Error(format!("QMP refused `{name}`: {desc}")));
+            return judge(name, &message);
         }
     }
+
+    /// Reads the answers that came in, without waiting, and takes each
+    /// one off `waiting`. Every other message is skipped. An `error`
+    /// answer fails, and so does an answer limit in `waiting` that passed.
+    fn collect(&mut self, name: &str, waiting: &mut VecDeque<(u64, Instant)>) -> Result<(), Fail> {
+        let closed = |e: std::io::Error| Fail::Closed(format!("QMP connection: {e}"));
+        self.stream.set_nonblocking(true).map_err(closed)?;
+        let mut chunk = [0u8; 4096];
+        let read = loop {
+            match self.stream.read(&mut chunk) {
+                Ok(0) => break Err(Fail::Closed("QMP connection closed".into())),
+                Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+                Err(e) if is_wait(e.kind()) => break Ok(()),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => break Err(closed(e)),
+            }
+        };
+        self.stream.set_nonblocking(false).map_err(closed)?;
+        while let Some(at) = self.buf.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.buf.drain(..=at).collect();
+            let text = line.trim_ascii();
+            if text.is_empty() {
+                continue;
+            }
+            let message = match serde_json::from_slice::<Value>(text) {
+                Ok(v) if v.is_object() => v,
+                _ => {
+                    return Err(Fail::Bad(format!(
+                        "QMP sent a line that is no JSON object: {}",
+                        String::from_utf8_lossy(text)
+                    )));
+                }
+            };
+            if message.get("event").is_some() {
+                continue;
+            }
+            let Some(at) = waiting
+                .iter()
+                .position(|(id, _)| message.get("id") == Some(&Value::from(*id)))
+            else {
+                continue;
+            };
+            waiting.remove(at);
+            judge(name, &message)?;
+        }
+        read?;
+        match waiting.front() {
+            Some((_, limit)) if Instant::now() >= *limit => {
+                Err(Fail::Late(format!("QMP did not answer `{name}` in time")))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The `return` value of `message`, the answer to `name`.
+fn judge(name: &str, message: &Value) -> Result<Value, Fail> {
+    if let Some(v) = message.get("return") {
+        return Ok(v.clone());
+    }
+    let desc = match message.get("error") {
+        Some(e) => e
+            .get("desc")
+            .and_then(Value::as_str)
+            .unwrap_or("no description"),
+        None => return Err(Fail::Bad(format!("QMP answered `{name}` with {message}"))),
+    };
+    Err(Fail::Error(format!("QMP refused `{name}`: {desc}")))
 }
 
 /// How [`Machine::run`] stopped without a failure of the simulator.
@@ -283,6 +348,9 @@ pub struct Machine {
     pending: VecDeque<Vec<u8>>,
     /// When the last `query-status` went out, or `cont`.
     last_ping: Instant,
+    /// Each `query-status` with no answer yet: its `id`, and when the
+    /// answer limit passes.
+    waiting: VecDeque<(u64, Instant)>,
     /// Whether `cont` was answered.
     running: bool,
 }
@@ -317,6 +385,7 @@ impl Machine {
             lines: Lines::new(),
             pending: VecDeque::new(),
             last_ping: Instant::now(),
+            waiting: VecDeque::new(),
             running: false,
         })
     }
@@ -357,7 +426,10 @@ impl Machine {
     /// spec's limit calls this right after [`Machine::cont`], which it
     /// must call first. A silent machine is not a dead one: only a closed
     /// connection is `sim: died`. A late or `error` answer to
-    /// `query-status` is `sim: qmp`.
+    /// `query-status` is `sim: qmp`. The loop never waits for that
+    /// answer: it reads the serial ports and sends the next `query-status`
+    /// meanwhile, and the run's own limit, when it passes first, ends the
+    /// run with `Timeout`.
     ///
     /// On `Timeout` or a failure, the bytes of the unfinished line go to
     /// `line` once, as the last line, and never to `run`. After `Ended`
@@ -397,12 +469,19 @@ impl Machine {
             if now >= deadline {
                 return Ok(Stop::Timeout);
             }
+            self.qmp
+                .collect("query-status", &mut self.waiting)
+                .map_err(|f| f.into_sim(self.running))?;
             let ping = self.last_ping + self.timing.keepalive;
             if now >= ping {
+                // The next ping goes out even while an earlier one waits
+                // for its answer.
                 self.last_ping = now;
-                self.qmp
-                    .command("query-status")
+                let id = self
+                    .qmp
+                    .request("query-status")
                     .map_err(|f| f.into_sim(self.running))?;
+                self.waiting.push_back((id, now + self.timing.answer));
                 continue;
             }
             self.drain_mini_uart()?;
@@ -411,6 +490,10 @@ impl Machine {
                 .poll
                 .min(deadline - now)
                 .min(ping - now)
+                .min(match self.waiting.front() {
+                    Some((_, limit)) => limit.saturating_duration_since(now),
+                    None => Duration::MAX,
+                })
                 .max(Duration::from_millis(1));
             let closed = |e: std::io::Error| Fail::Closed(format!("the PL011 serial port: {e}"));
             self.pl011

@@ -858,6 +858,41 @@ fn run_keepalive_unanswered_is_a_qmp_failure() {
 }
 
 #[test]
+fn run_goes_on_while_a_keepalive_waits_for_its_answer() {
+    let mut script = ready();
+    script.extend([
+        Step::Answer,
+        Step::Serve(Serve {
+            silent: true,
+            ..Serve::default()
+        }),
+    ]);
+    // The PL011 speaks only once a second `query-status` came, so the
+    // keep-alive went on while the first one had no answer.
+    let stand = Stand::new(
+        Some(script),
+        Some(pl011(vec![
+            Step::WaitCmd("query-status", 2),
+            Step::Bytes(b"one\r\n".to_vec()),
+        ])),
+        Some(vec![Step::Drain]),
+    );
+    let t = Timing {
+        answer: LIMIT,
+        ..timing()
+    };
+    let mut m = started(&stand, t);
+    let mut run = crate::serial::Run::new(Some(b"one"));
+    let (stop, got) = run_lines(&mut m, &mut run, LIMIT);
+    assert_eq!(ended(&stop).outcome, crate::serial::Outcome::Matched);
+    assert_eq!(got, [b"one".to_vec()]);
+    // The run's own limit ends it before the answer limit.
+    let mut next = crate::serial::Run::new(None);
+    let (stop, _) = run_lines(&mut m, &mut next, ms(50));
+    assert!(matches!(stop, Ok(Stop::Timeout)), "{stop:?}");
+}
+
+#[test]
 fn run_events_between_keepalives_are_skipped() {
     let mut script = ready();
     script.extend([

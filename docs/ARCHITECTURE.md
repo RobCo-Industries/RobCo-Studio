@@ -127,7 +127,7 @@ The specs leave five points open. The module reads them so:
 | A connection closes | After `cont` is answered | `sim: died` |
 | QMP answers with an error, or does not answer within 10 s | At any time | `sim: qmp` |
 
-A read that waits on a silent machine is not a closed connection. While the machine runs, `run` sends `query-status` every 20 ms. Without monitor traffic, QEMU 10.1 at times leaves a `raspi0` or `raspi1ap` machine halted, as [QEMU keep-alive](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/TESTING.md#qemu-keep-alive) says. One thread reads the serial ports and sends the keep-alive. The mini UART is read and its bytes are thrown away, so QEMU never waits on it.
+A read that waits on a silent machine is not a closed connection. While the machine runs, `run` sends `query-status` every 20 ms. Without monitor traffic, QEMU 10.1 at times leaves a `raspi0` or `raspi1ap` machine halted, as [QEMU keep-alive](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/TESTING.md#qemu-keep-alive) says. One thread reads the serial ports and sends the keep-alive. It never waits for an answer to `query-status`: the next one goes out on time, and a run whose own limit passes first ends as a timeout. The mini UART is read and its bytes are thrown away, so QEMU never waits on it.
 
 It starts no process. `guard` starts QEMU and `boot` builds its command line, and nothing joins the three yet. Its tests talk to a stand-in written from the protocol's description: it has met no QEMU.
 
