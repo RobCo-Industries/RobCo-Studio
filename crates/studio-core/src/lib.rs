@@ -11,6 +11,8 @@
 //! commands of a build, [`resolve`], which picks packages and tools, and
 //! [`install`], which downloads, checks and installs them into the cache,
 //! and [`serial`], which splits, sorts and judges the serial lines of a run.
+//! [`install`], which downloads, checks and installs them into the cache.
+//! [`suite`] reads the manifest of a suite release.
 //! It must never depend on a window or toolkit crate, nor on the two
 //! programs. It holds no `unsafe` code.
 #![forbid(unsafe_code)]
