@@ -835,7 +835,7 @@ pub fn card_entries_within(
         // so a deep card does not make a deep stack.
         let mut todo: VecDeque<(String, usize)> = VecDeque::from([(String::new(), 0)]);
         while let Some((folder, level)) = todo.pop_front() {
-            for st in read_folder(&folder)? {
+            read_folder(&folder, |st| {
                 let name = CStr::from_bytes_until_nul(&st.name)
                     .ok()
                     .and_then(|c| c.to_str().ok())
@@ -875,7 +875,8 @@ pub fn card_entries_within(
                     size: if is_dir { 0 } else { st.size },
                     attr: st.attr,
                 });
-            }
+                Ok(())
+            })?;
         }
         Ok(out)
     })
@@ -889,16 +890,20 @@ struct DirEntry {
     attr: u8,
 }
 
-/// Reads every entry of one folder of the volume `ls`, in directory order.
-/// The handle is closed on every path out.
-fn read_folder(folder: &str) -> Result<Vec<DirEntry>, Error> {
+/// Reads the entries of one folder of the volume `ls`, in directory order,
+/// and hands each one to `each` as soon as it is read. An error from `each`
+/// stops the read, so no entry after it is read. The handle is closed on
+/// every path out.
+fn read_folder(
+    folder: &str,
+    mut each: impl FnMut(DirEntry) -> Result<(), Error>,
+) -> Result<(), Error> {
     let what = format!("/{folder}");
     let p = c_string(&what, &format!("ls:/{folder}"))?;
     let mut d = ffi::FsDir::default();
     // SAFETY: `p` ends with NUL and outlives the call; `d` outlives the
     // handle, which is closed below before `d` goes out of scope.
     fs_check(&what, unsafe { ffi::fs_opendir(&mut d, p.as_ptr()) })?;
-    let mut entries = Vec::new();
     let res = loop {
         let mut st = ffi::FsStat::default();
         // SAFETY: `d` is an open handle and `st` outlives the call.
@@ -906,19 +911,21 @@ fn read_folder(folder: &str) -> Result<Vec<DirEntry>, Error> {
         if rc <= 0 {
             break fs_check(&what, rc);
         }
-        entries.push(DirEntry {
+        let entry = DirEntry {
             // The C's `char` may be signed: take the raw bytes.
             name: st.name.iter().map(|&c| c as u8).collect(),
             is_dir: st.is_dir,
             size: st.size,
             attr: st.attr,
-        });
+        };
+        if let Err(e) = each(entry) {
+            break Err(e);
+        }
     };
     // SAFETY: `d` was opened above and is closed once, here.
     let c = unsafe { ffi::fs_closedir(&mut d) };
     res?;
-    fs_check(&what, c)?;
-    Ok(entries)
+    fs_check(&what, c)
 }
 
 #[cfg(test)]

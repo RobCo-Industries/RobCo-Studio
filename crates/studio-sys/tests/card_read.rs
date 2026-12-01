@@ -268,6 +268,35 @@ fn entries_stop_at_the_count_limit() {
     assert_eq!(card_entries_within(&mut img, 32, 6).unwrap().len(), 6);
 }
 
+fn le16(img: &[u8], at: usize) -> usize {
+    usize::from(u16::from_le_bytes([img[at], img[at + 1]]))
+}
+
+/// A folder of 600 entries whose second cluster is cut from its chain. A
+/// walk that reads the whole folder first meets the broken chain, while a
+/// walk that stops at the limit never reads that far.
+#[test]
+fn entries_stop_at_the_count_limit_before_reading_the_rest() {
+    let names: Vec<String> = (0..600).map(|i| format!("BULK/F{i:03}.TXT")).collect();
+    let mut t: Vec<(&str, Option<Vec<u8>>)> = vec![("BULK", None)];
+    t.extend(names.iter().map(|p| (p.as_str(), Some(Vec::new()))));
+    let mut img = build(16, &t).unwrap();
+    let part = u32::from_le_bytes(img[0x1C6..0x1CA].try_into().unwrap()) as usize * 512;
+    let bps = le16(&img, part + 11);
+    let cluster_bytes = bps * usize::from(img[part + 13]);
+    assert!(600 * 32 > cluster_bytes, "the folder spans clusters");
+    let fat = part + le16(&img, part + 14) * bps;
+    let at = img
+        .windows(11)
+        .position(|w| w == b"BULK       ")
+        .expect("the short entry is on the card");
+    let first = le16(&img, at + 26);
+    // A next cluster of 1 is never valid: the chain is broken.
+    img[fat + 2 * first..fat + 2 * first + 2].copy_from_slice(&1u16.to_le_bytes());
+    let err = card_entries_within(&mut img, 32, 3).unwrap_err();
+    assert!(err.text.contains("entries"), "{err}");
+}
+
 #[test]
 fn every_listed_file_can_be_read() {
     let mut img = build(64, &tree()).unwrap();
