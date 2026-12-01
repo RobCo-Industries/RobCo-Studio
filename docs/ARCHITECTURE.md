@@ -31,6 +31,9 @@ flowchart LR
     BOOT["boot<br/>boot.json"] --> CODES
     PLAN["plan<br/>flags.json"]
     SER["serial<br/>lines, markers, end of a run"] --> CODES
+    SIM["sim<br/>QMP and the serial ports"] --> SER
+    SIM --> BOOT
+    SIM --> CODES
     CODES["codes<br/>error and exit codes"]
 ```
 
@@ -114,6 +117,20 @@ The specs leave five points open. The module reads them so:
 | "Each byte that is not valid" | One U+FFFD per byte, not one per broken sequence |
 | A line whose marker has `stage=runner` and that is no exact runner line | Text. Words before the first `@RC ` change nothing. |
 | `result=config` with a key | No runner line, so text |
+#### sim
+
+`sim` talks to a QEMU that waits to be started, by steps 5 to 7 of "Starting QEMU" of [STUDIO_CLI.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/STUDIO_CLI.md#starting-qemu). `Machine::connect` takes the `Ports` of `boot` and the time limits, and connects to QMP, the PL011 and the mini UART on `127.0.0.1`. It reads the QMP greeting and sends `qmp_capabilities`. `cont` starts the machine. `send` writes bytes to the PL011. `run` reads the PL011 into lines for `serial`, until a line ends the run or the time limit passes, and says how it stopped. `quit` sends `quit` and closes every connection.
+
+| Failure | When | Code |
+|---|---|---|
+| A connection is not made, or the greeting does not come, within 10 s, or a connection closes | Before `cont` is answered | `sim: start` |
+| A connection closes | After `cont` is answered | `sim: died` |
+| QMP answers with an error, or does not answer within 10 s | At any time | `sim: qmp` |
+
+A read that waits on a silent machine is not a closed connection. While the machine runs, `run` sends `query-status` every 20 ms. Without monitor traffic, QEMU 10.1 at times leaves a `raspi0` or `raspi1ap` machine halted, as [QEMU keep-alive](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/TESTING.md#qemu-keep-alive) says. One thread reads the serial ports and sends the keep-alive. The mini UART is read and its bytes are thrown away, so QEMU never waits on it.
+
+It starts no process. `guard` starts QEMU and `boot` builds its command line, and nothing joins the three yet. Its tests talk to a stand-in written from the protocol's description: it has met no QEMU.
+
 #### suite
 
 `suite` reads the manifest of a suite release. `parse()` takes the bytes of the file and gives a `Manifest`: the suite's name and one entry per repository, with its version and commit. It follows [releases/README.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/releases/README.md) of RobCo-Core. The library's Python tool is the other reader of the same file.

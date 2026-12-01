@@ -10,7 +10,8 @@
 //! [`manifest`], which reads `robco.toml`, [`plan`], which lists the
 //! commands of a build, [`resolve`], which picks packages and tools, and
 //! [`install`], which downloads, checks and installs them into the cache,
-//! and [`serial`], which splits, sorts and judges the serial lines of a run.
+//! and [`serial`], which splits, sorts and judges the serial lines of a run,
+//! and [`sim`], which talks to a waiting QEMU over QMP and its serial ports.
 //! [`suite`] reads the manifest of a suite release.
 //! It must never depend on a window or toolkit crate, nor on the two
 //! programs. It holds no `unsafe` code.
