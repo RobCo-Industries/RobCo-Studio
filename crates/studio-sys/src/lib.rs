@@ -483,14 +483,34 @@ fn fs_check(what: &str, rc: c_int) -> Result<(), Error> {
     }
 }
 
+/// How [`with_volume`] mounts a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mount {
+    /// Writes reach the image.
+    Writable,
+    /// No write reaches the image.
+    ReadOnly,
+}
+
 /// Opens the card's one partition on a RAM block device over `img` and
 /// mounts it as `vol`. Calls `f`, then unmounts. Holds the file-system lock.
+///
+/// A read only mount sets both flags of the C. The device flag
+/// `BLK_FLAG_READONLY` makes the glue report the medium as protected, and
+/// `part_open` copies it to the partition. The mount flag `FS_MOUNT_RDONLY`
+/// makes the glue refuse every sector write. The C accepts either one
+/// alone: neither refuses the mount without the other.
 fn with_volume<T>(
     img: &mut [u8],
     vol: &CStr,
     mkfs: Option<&ffi::FsMkfsOpts>,
+    mount: Mount,
     f: impl FnOnce() -> Result<T, Error>,
 ) -> Result<T, Error> {
+    let (blk_flags, mount_flags) = match mount {
+        Mount::Writable => (0, 0),
+        Mount::ReadOnly => (ffi::BLK_FLAG_READONLY, ffi::FS_MOUNT_RDONLY),
+    };
     let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut disk = ffi::BlkDev::default();
     let mut part = ffi::PartInfo::default();
@@ -501,7 +521,7 @@ fn with_volume<T>(
     unsafe {
         fs_check(
             "blk_ram_init",
-            ffi::blk_ram_init(&mut disk, img.as_mut_ptr().cast(), img.len(), 0),
+            ffi::blk_ram_init(&mut disk, img.as_mut_ptr().cast(), img.len(), blk_flags),
         )?;
         let n = ffi::part_scan(&mut disk, &mut part, 1);
         if n != 1 {
@@ -511,7 +531,10 @@ fn with_volume<T>(
         if let Some(opts) = mkfs {
             fs_check("fs_mkfs", ffi::fs_mkfs(&mut pdev, opts))?;
         }
-        fs_check("fs_mount", ffi::fs_mount(vol.as_ptr(), &mut pdev))?;
+        fs_check(
+            "fs_mount",
+            ffi::fs_mount_flags(vol.as_ptr(), &mut pdev, mount_flags),
+        )?;
         let res = f();
         let u = ffi::fs_unmount(vol.as_ptr());
         let v = res?;
@@ -612,7 +635,7 @@ pub fn build_card(mib: usize, entries: &[Entry<'_>]) -> Result<Vec<u8>, Error> {
         },
         cluster_bytes: layout.cluster_bytes,
     };
-    with_volume(&mut img, c"card", Some(&opts), || {
+    with_volume(&mut img, c"card", Some(&opts), Mount::Writable, || {
         let made = statvfs(c"card")?.fat_type;
         if made != layout.fat_type {
             return Err(Error::new(
@@ -687,14 +710,14 @@ pub fn card_types(img: &mut [u8]) -> Result<(u8, u8), Error> {
     let part_type = *img
         .get(0x1C2)
         .ok_or_else(|| Error::new("card_types", -1, "image too short"))?;
-    let fat = with_volume(img, c"probe", None, || statvfs(c"probe"))?.fat_type;
+    let fat = with_volume(img, c"probe", None, Mount::Writable, || statvfs(c"probe"))?.fat_type;
     Ok((part_type, fat))
 }
 
 /// Mounts a card image built by [`build_card`] and reads one file back.
 pub fn read_back(img: &mut [u8], path: &str) -> Result<Vec<u8>, Error> {
     let p = c_string(path, &format!("back:/{path}"))?;
-    with_volume(img, c"back", None, || {
+    with_volume(img, c"back", None, Mount::Writable, || {
         let mut st = ffi::FsStat::default();
         // SAFETY: `p` ends with NUL; `st` outlives the call.
         fs_check(path, unsafe { ffi::fs_stat(p.as_ptr(), &mut st) })?;
@@ -715,6 +738,42 @@ pub fn read_back(img: &mut [u8], path: &str) -> Result<Vec<u8>, Error> {
         }
         Ok(buf)
     })
+}
+
+/// `FS_ERR_ISDIR`: a folder where a file was expected.
+const FS_ERR_ISDIR: c_int = -9;
+
+/// Reads one file of a card image. The card is mounted read only: no byte
+/// of `img` changes. `path` is the path from the root, with `/` between
+/// parts. A path that names a folder is an error with code `FS_ERR_ISDIR`.
+pub fn card_file(img: &mut [u8], path: &str) -> Result<Vec<u8>, Error> {
+    with_volume(img, c"rd", None, Mount::ReadOnly, || read_file("rd", path))
+}
+
+/// Reads one file of the mounted volume `vol`. A folder is an error.
+fn read_file(vol: &str, path: &str) -> Result<Vec<u8>, Error> {
+    let p = c_string(path, &format!("{vol}:/{path}"))?;
+    let mut st = ffi::FsStat::default();
+    // SAFETY: `p` ends with NUL; `st` outlives the call.
+    fs_check(path, unsafe { ffi::fs_stat(p.as_ptr(), &mut st) })?;
+    if st.is_dir != 0 {
+        fs_check(path, FS_ERR_ISDIR)?;
+    }
+    let size = usize::try_from(st.size)
+        .map_err(|_| Error::new(path, -1, "file too large for this system"))?;
+    let mut buf = zeroed(path, size)?;
+    let mut n = 0usize;
+    // One call is enough: `fs_read_file` loops on `fs_read` itself until
+    // `max` bytes, a 0 count or an error. It returns FS_ERR_TOOBIG when
+    // the file outgrew `buf`, and FS_OK with a short `n` when a read
+    // stopped early, which is checked below.
+    // SAFETY: `buf` holds `buf.len()` bytes; `p` and `n` outlive the call.
+    let rc = unsafe { ffi::fs_read_file(p.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), &mut n) };
+    fs_check(path, rc)?;
+    if n != size {
+        return Err(Error::new(path, -1, "short read: the file ended early"));
+    }
+    Ok(buf)
 }
 
 #[cfg(test)]
