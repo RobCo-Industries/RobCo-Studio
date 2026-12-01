@@ -150,6 +150,21 @@ fn card_file_refuses_a_folder() {
     assert_eq!(e.code, -9, "FS_ERR_ISDIR: {e}");
 }
 
+/// The card size plus one sector: larger than the card, small enough that
+/// code which allocates the claimed size first still fails safely.
+#[test]
+fn card_file_refuses_a_size_the_card_cannot_hold() {
+    let mut img = build(16, &[("BIG.TXT", Some(b"big".to_vec()))]).unwrap();
+    let at = img
+        .windows(11)
+        .position(|w| w == b"BIG     TXT")
+        .expect("the short entry is on the card");
+    let claim = u32::try_from(img.len() + 512).unwrap();
+    img[at + 28..at + 32].copy_from_slice(&claim.to_le_bytes());
+    let e = card_file(&mut img, "BIG.TXT").unwrap_err();
+    assert!(e.text.contains("larger than the card"), "{e}");
+}
+
 #[test]
 fn a_card_with_no_partition_is_an_error() {
     let mut zeros = vec![0u8; 16 * 1024 * 1024];

@@ -747,18 +747,32 @@ const FS_ERR_ISDIR: c_int = -9;
 /// Reads one file of a card image. The card is mounted read only: no byte
 /// of `img` changes. `path` is the path from the root, with `/` between
 /// parts. A path that names a folder is an error with code `FS_ERR_ISDIR`.
+/// A stored size larger than the image is an error with code -1, before
+/// any buffer is allocated.
 pub fn card_file(img: &mut [u8], path: &str) -> Result<Vec<u8>, Error> {
-    with_volume(img, c"rd", None, Mount::ReadOnly, || read_file("rd", path))
+    let cap = img.len();
+    with_volume(img, c"rd", None, Mount::ReadOnly, || {
+        read_file("rd", path, cap)
+    })
 }
 
-/// Reads one file of the mounted volume `vol`. A folder is an error.
-fn read_file(vol: &str, path: &str) -> Result<Vec<u8>, Error> {
+/// Reads one file of the mounted volume `vol`. A folder is an error, and so
+/// is a stored size larger than `cap` bytes.
+fn read_file(vol: &str, path: &str, cap: usize) -> Result<Vec<u8>, Error> {
     let p = c_string(path, &format!("{vol}:/{path}"))?;
     let mut st = ffi::FsStat::default();
     // SAFETY: `p` ends with NUL; `st` outlives the call.
     fs_check(path, unsafe { ffi::fs_stat(p.as_ptr(), &mut st) })?;
     if st.is_dir != 0 {
         fs_check(path, FS_ERR_ISDIR)?;
+    }
+    // Compared as u64, so no sum or cast can wrap on a 32-bit system.
+    if u64::from(st.size) > cap as u64 {
+        return Err(Error::new(
+            path,
+            -1,
+            format!("the stored size {} is larger than the card", st.size),
+        ));
     }
     let size = usize::try_from(st.size)
         .map_err(|_| Error::new(path, -1, "file too large for this system"))?;
