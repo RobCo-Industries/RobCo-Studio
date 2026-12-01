@@ -114,6 +114,26 @@ The specs leave five points open. The module reads them so:
 | "Each byte that is not valid" | One U+FFFD per byte, not one per broken sequence |
 | A line whose marker has `stage=runner` and that is no exact runner line | Text. Words before the first `@RC ` change nothing. |
 | `result=config` with a key | No runner line, so text |
+#### suite
+
+`suite` reads the manifest of a suite release. `parse()` takes the bytes of the file and gives a `Manifest`: the suite's name and one entry per repository, with its version and commit. It follows [releases/README.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/releases/README.md) of RobCo-Core. The library's Python tool is the other reader of the same file.
+
+| # | Rule |
+|---|---|
+| 1 | The bytes are one JSON value in UTF-8, with no byte order mark and nothing after it. |
+| 2 | No object gives a key twice, at any level, after JSON's escapes are read. |
+| 3 | The top value is an object. |
+| 4 | The top object has no key but `suite` and `repositories`. |
+| 5 | `suite` is `suite-YYYY.MM` or `suite-YYYY.MM.N`, in ASCII digits. |
+| 6 | `repositories` is an object. |
+| 7 | `repositories` names no repository but the six. |
+| 8 | Each of the six is there. |
+| 9 | Each entry is an object. |
+| 10 | An entry has no key but `version` and `commit`. |
+| 11 | `version` is `MAJOR.MINOR.PATCH` in ASCII digits, at most `65535.255.255`. |
+| 12 | `commit` is 40 lower case hex digits. |
+
+A refusal is one of three kinds. `NotJson` breaks rule 1. `KeyTwice` breaks rule 2 and names each such key once. `Shape` lists every broken rule from 3 to 12 in the order of the Python tool: rules 3 to 7 in the order of the table, then each of the six repositories in turn, with rules 8 to 12 for that repository. The module carries the cases as its own tests until the pinned library holds the shared vector files. It has no error code in the command's table yet, because no command uses it. It has read only made-up manifests: no release has one yet.
 
 ### studio-net
 
