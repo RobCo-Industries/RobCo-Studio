@@ -2,8 +2,11 @@
 
 //! The lines of a machine's serial port.
 //!
-//! Implements RobCo-Core `docs/spec/STUDIO_CLI.md`, "Serial lines". This
-//! module opens no port: a caller feeds it the bytes it read.
+//! Implements RobCo-Core `docs/spec/STUDIO_CLI.md`, "Serial lines", and
+//! `docs/spec/SDK_PACKAGE.md`, "Runner markers" and "When a run is over".
+//! [`Lines`] turns bytes into lines, and [`kind`] sorts a line into a
+//! runner line, a kernel marker or text. This module opens no port: a
+//! caller feeds it the bytes it read.
 
 /// The longest line, in bytes. A longer one is cut here.
 pub const LINE_MAX: usize = 4096;
@@ -76,6 +79,269 @@ pub fn text(line: &[u8]) -> String {
                 rest = bad.get(1..).unwrap_or_default();
             }
         }
+    }
+}
+
+/// What a whole line is, by "When a run is over".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind<'a> {
+    /// A line in the exact shape of one of the runner ROM's three lines.
+    Runner(RunnerLine<'a>),
+    /// A line that holds `@RC `. The marker runs from there to the end.
+    Marker(Marker<'a>),
+    /// Every other line.
+    Text,
+}
+
+/// One of the runner ROM's three lines, by "Runner markers".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunnerLine<'a> {
+    /// `@RC stage=runner ev=run tape=<file> key=<key>`
+    Run {
+        /// The file name of the tape.
+        tape: &'a [u8],
+        /// The key of the run, 16 lower case hex digits.
+        key: &'a [u8],
+    },
+    /// `@RC stage=runner ev=done result=<result> rc=<rc> key=<key>`
+    Done {
+        /// How the tape ended.
+        result: TapeResult,
+        /// What `holo_launch` returned.
+        rc: i64,
+        /// The key of the run, 16 lower case hex digits.
+        key: &'a [u8],
+    },
+    /// `@RC stage=runner ev=done result=config rc=<rc> why=<why>`
+    Config {
+        /// The error the runner met.
+        rc: i64,
+        /// Which step failed.
+        why: Why,
+    },
+}
+
+/// `result` of a `done` line that carries a key.
+///
+/// `mode`, for a tape that the mode selector ended, comes from the
+/// library's `main`. The spec at the pin of this repository does not list
+/// it yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TapeResult {
+    /// The tape ran and ended. `rc` is its exit status.
+    Exit,
+    /// The kernel killed the tape after a fault.
+    Fault,
+    /// No such tape on the card.
+    Missing,
+    /// The file failed a validation step, or it is a data tape.
+    Bad,
+    /// A read of the card failed.
+    Io,
+    /// The slot card was pulled while its tape ran.
+    Eject,
+    /// The mode selector ended the tape.
+    Mode,
+    /// Any other error.
+    Error,
+}
+
+impl TapeResult {
+    /// Every result, in the order of the spec's table.
+    pub const ALL: [TapeResult; 8] = [
+        TapeResult::Exit,
+        TapeResult::Fault,
+        TapeResult::Missing,
+        TapeResult::Bad,
+        TapeResult::Io,
+        TapeResult::Eject,
+        TapeResult::Mode,
+        TapeResult::Error,
+    ];
+
+    /// The spec's word for this result, such as `exit`.
+    pub fn word(self) -> &'static str {
+        match self {
+            TapeResult::Exit => "exit",
+            TapeResult::Fault => "fault",
+            TapeResult::Missing => "missing",
+            TapeResult::Bad => "bad",
+            TapeResult::Io => "io",
+            TapeResult::Eject => "eject",
+            TapeResult::Mode => "mode",
+            TapeResult::Error => "error",
+        }
+    }
+
+    fn from_word(word: &[u8]) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.word().as_bytes() == word)
+    }
+}
+
+/// `why` of a `done result=config` line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// `RUNNER.CFG` could not be opened.
+    Open,
+    /// `RUNNER.CFG` could not be read.
+    Read,
+    /// `RUNNER.CFG` has the wrong size.
+    Size,
+    /// `RUNNER.CFG` could not be parsed.
+    Parse,
+    /// The tape name is not valid.
+    Name,
+    /// `rand` failed.
+    Rand,
+}
+
+impl Why {
+    /// Every reason, in the order of the spec.
+    pub const ALL: [Why; 6] = [
+        Why::Open,
+        Why::Read,
+        Why::Size,
+        Why::Parse,
+        Why::Name,
+        Why::Rand,
+    ];
+
+    /// The spec's word for this reason, such as `open`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Why::Open => "open",
+            Why::Read => "read",
+            Why::Size => "size",
+            Why::Parse => "parse",
+            Why::Name => "name",
+            Why::Rand => "rand",
+        }
+    }
+
+    fn from_word(word: &[u8]) -> Option<Self> {
+        Self::ALL.into_iter().find(|w| w.word().as_bytes() == word)
+    }
+}
+
+/// The `key=value` pairs of a marker, the first pair of each name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Marker<'a> {
+    pairs: Vec<(&'a [u8], &'a [u8])>,
+}
+
+impl<'a> Marker<'a> {
+    /// Splits the marker that starts at `@RC ` at single spaces. A part
+    /// with an `=` is a pair, cut at its first `=`.
+    fn parse(marker: &'a [u8]) -> Self {
+        let mut pairs: Vec<(&'a [u8], &'a [u8])> = Vec::new();
+        for part in marker.split(|&b| b == b' ') {
+            if let Some(at) = part.iter().position(|&b| b == b'=') {
+                let (name, value) = (&part[..at], &part[at + 1..]);
+                if !pairs.iter().any(|(n, _)| *n == name) {
+                    pairs.push((name, value));
+                }
+            }
+        }
+        Self { pairs }
+    }
+
+    /// The value of the first pair named `name`.
+    pub fn get(&self, name: &str) -> Option<&'a [u8]> {
+        self.pairs
+            .iter()
+            .find(|(n, _)| *n == name.as_bytes())
+            .map(|(_, v)| *v)
+    }
+
+    /// The value of `stage`.
+    pub fn stage(&self) -> Option<&'a [u8]> {
+        self.get("stage")
+    }
+
+    /// The value of `ev`.
+    pub fn ev(&self) -> Option<&'a [u8]> {
+        self.get("ev")
+    }
+}
+
+/// The four bytes that start a marker.
+const AT_RC: &[u8] = b"@RC ";
+
+/// Sorts a whole line, by "When a run is over". The table is read from
+/// the top: a runner line first, then a kernel marker, then text.
+///
+/// Two readings of the spec. A line whose marker has the stage `runner`
+/// and that is no exact runner line is text, whatever comes before its
+/// first `@RC `. A `done result=config` line with a key is no runner
+/// line, so it is text.
+pub fn kind(line: &[u8]) -> Kind<'_> {
+    if let Some(runner) = runner_line(line) {
+        return Kind::Runner(runner);
+    }
+    let Some(at) = line.windows(AT_RC.len()).position(|w| w == AT_RC) else {
+        return Kind::Text;
+    };
+    let marker = Marker::parse(&line[at..]);
+    if marker.stage() == Some(b"runner".as_slice()) {
+        return Kind::Text;
+    }
+    Kind::Marker(marker)
+}
+
+/// The value of `part` after `name=`, when `part` starts with it.
+fn value<'a>(part: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    part.strip_prefix(name)?.strip_prefix(b"=")
+}
+
+/// A tape name: 1 to 12 bytes from `0x21` to `0x7E`.
+fn is_tape(v: &[u8]) -> bool {
+    (1..=12).contains(&v.len()) && v.iter().all(|&b| (0x21..=0x7E).contains(&b))
+}
+
+/// A key: 16 lower case hex digits.
+fn is_key(v: &[u8]) -> bool {
+    v.len() == 16
+        && v.iter()
+            .all(|&b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// An `rc`: an optional `-` and 1 to 10 decimal digits.
+fn rc(v: &[u8]) -> Option<i64> {
+    let (neg, digits) = match v.strip_prefix(b"-") {
+        Some(d) => (true, d),
+        None => (false, v),
+    };
+    if !(1..=10).contains(&digits.len()) || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let n = digits
+        .iter()
+        .fold(0i64, |n, &d| n * 10 + i64::from(d - b'0'));
+    Some(if neg { -n } else { n })
+}
+
+/// The runner line that `line` is, from its first byte to its last.
+fn runner_line(line: &[u8]) -> Option<RunnerLine<'_>> {
+    let parts: Vec<&[u8]> = line.split(|&b| b == b' ').collect();
+    match parts.as_slice() {
+        [b"@RC", b"stage=runner", b"ev=run", tape, key] => {
+            let tape = value(tape, b"tape").filter(|v| is_tape(v))?;
+            let key = value(key, b"key").filter(|v| is_key(v))?;
+            Some(RunnerLine::Run { tape, key })
+        }
+        [b"@RC", b"stage=runner", b"ev=done", result, code, last] => {
+            let result = value(result, b"result")?;
+            let rc = rc(value(code, b"rc")?)?;
+            if result == b"config" {
+                let why = Why::from_word(value(last, b"why")?)?;
+                Some(RunnerLine::Config { rc, why })
+            } else {
+                let result = TapeResult::from_word(result)?;
+                let key = value(last, b"key").filter(|v| is_key(v))?;
+                Some(RunnerLine::Done { result, rc, key })
+            }
+        }
+        _ => None,
     }
 }
 

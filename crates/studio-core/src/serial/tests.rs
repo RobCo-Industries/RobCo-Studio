@@ -119,3 +119,171 @@ fn text_marks_each_bad_byte() {
     assert_eq!(text(&[0x41, 0xC3]), "A\u{FFFD}");
     assert_eq!(text(&[0x41, 0xFF, 0x42]), "A\u{FFFD}B");
 }
+
+/// The marker of `line`, or a failed test.
+fn marker(line: &[u8]) -> Marker<'_> {
+    match kind(line) {
+        Kind::Marker(m) => m,
+        other => panic!("not a marker: {other:?}"),
+    }
+}
+
+#[test]
+fn kind_run_line() {
+    assert_eq!(
+        kind(b"@RC stage=runner ev=run tape=PIPES.HTP key=3f2a9c0b5d417e86"),
+        Kind::Runner(RunnerLine::Run {
+            tape: b"PIPES.HTP",
+            key: b"3f2a9c0b5d417e86",
+        })
+    );
+}
+
+#[test]
+fn kind_done_line_for_each_result() {
+    for result in TapeResult::ALL {
+        let line = format!(
+            "@RC stage=runner ev=done result={} rc=3 key=3f2a9c0b5d417e86",
+            result.word()
+        );
+        assert_eq!(
+            kind(line.as_bytes()),
+            Kind::Runner(RunnerLine::Done {
+                result,
+                rc: 3,
+                key: b"3f2a9c0b5d417e86",
+            }),
+            "{line}"
+        );
+    }
+    for (text, n) in [
+        ("3", 3),
+        ("-2", -2),
+        ("-43", -43),
+        ("0", 0),
+        ("-2147483648", -2_147_483_648),
+        ("9999999999", 9_999_999_999),
+    ] {
+        let line = format!("@RC stage=runner ev=done result=mode rc={text} key=3f2a9c0b5d417e86");
+        assert_eq!(
+            kind(line.as_bytes()),
+            Kind::Runner(RunnerLine::Done {
+                result: TapeResult::Mode,
+                rc: n,
+                key: b"3f2a9c0b5d417e86",
+            }),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn kind_config_line_for_each_why() {
+    for why in Why::ALL {
+        let line = format!(
+            "@RC stage=runner ev=done result=config rc=-2 why={}",
+            why.word()
+        );
+        assert_eq!(
+            kind(line.as_bytes()),
+            Kind::Runner(RunnerLine::Config { rc: -2, why }),
+            "{line}"
+        );
+    }
+}
+
+/// Lines close to a runner line that are none.
+const NOT_RUNNER: &[&[u8]] = &[
+    b" @RC stage=runner ev=run tape=PIPES.HTP key=3f2a9c0b5d417e86",
+    b"@RC stage=runner ev=run tape=PIPES.HTP key=3f2a9c0b5d417e86 ",
+    b"@RC stage=runner ev=run  tape=PIPES.HTP key=3f2a9c0b5d417e86",
+    b"@RC stage=runner ev=run key=3f2a9c0b5d417e86 tape=PIPES.HTP",
+    b"@RC stage=runner ev=run tape=PIPES.HTP key=3f2a9c0b5d417e86 x=1",
+    b"@RC stage=runner ev=run tape=PIPES.HTP key=3f2a9c0b5d417e8",
+    b"@RC stage=runner ev=run tape=PIPES.HTP key=3f2a9c0b5d417e860",
+    b"@RC stage=runner ev=run tape=PIPES.HTP key=3F2a9c0b5d417e86",
+    b"@RC stage=runner ev=run tape=PIPESPIPE.HTP key=3f2a9c0b5d417e86",
+    b"@RC stage=runner ev=run tape= key=3f2a9c0b5d417e86",
+    b"@RC stage=runner ev=run tape=PIPES\x7fHTP key=3f2a9c0b5d417e86",
+    b"@RC stage=runner ev=done result=exit rc= key=3f2a9c0b5d417e86",
+    b"@RC stage=runner ev=done result=exit rc=+3 key=3f2a9c0b5d417e86",
+    b"@RC stage=runner ev=done result=exit rc=--3 key=3f2a9c0b5d417e86",
+    b"@RC stage=runner ev=done result=exit rc=12345678901 key=3f2a9c0b5d417e86",
+    b"@RC stage=runner ev=done result=done rc=3 key=3f2a9c0b5d417e86",
+    b"@RC stage=runner ev=done result=config rc=-2 why=disk",
+    b"@RC stage=runner ev=done result=config rc=-2 key=3f2a9c0b5d417e86",
+];
+
+#[test]
+fn kind_runner_shape_is_exact() {
+    for line in NOT_RUNNER {
+        assert!(!matches!(kind(line), Kind::Runner(_)), "{}", text(line));
+    }
+}
+
+#[test]
+fn kind_a_bad_runner_line_is_text() {
+    for line in NOT_RUNNER {
+        assert_eq!(kind(line), Kind::Text, "{}", text(line));
+    }
+    assert_eq!(kind(b"@RC stage=runner ev=panic"), Kind::Text);
+}
+
+#[test]
+fn kind_runner_words_before_a_kernel_marker() {
+    let m = marker(b"stage=runner @RC stage=pipos ev=panic msg=x");
+    assert_eq!(m.stage(), Some(b"pipos".as_slice()));
+    assert_eq!(m.ev(), Some(b"panic".as_slice()));
+}
+
+#[test]
+fn kind_marker_anywhere_in_the_line() {
+    let m = marker(b"tape: half a line@RC stage=pipos ev=holo_exit status=3");
+    assert_eq!(m.stage(), Some(b"pipos".as_slice()));
+    assert_eq!(m.ev(), Some(b"holo_exit".as_slice()));
+    assert_eq!(m.get("status"), Some(b"3".as_slice()));
+}
+
+#[test]
+fn kind_marker_takes_the_first_pair_of_a_name() {
+    assert_eq!(
+        marker(b"@RC stage=pipos ev=ready ev=panic").ev(),
+        Some(b"ready".as_slice())
+    );
+}
+
+#[test]
+fn kind_marker_value_may_hold_an_equals_sign() {
+    assert_eq!(
+        marker(b"@RC stage=x ev=y k=a=b").get("k"),
+        Some(b"a=b".as_slice())
+    );
+}
+
+#[test]
+fn kind_marker_from_the_first_at_rc() {
+    let m = marker(b"@RC stage=pipos ev=ready a=1 @RC stage=uos ev=panic b=2");
+    assert_eq!(m.stage(), Some(b"pipos".as_slice()));
+    assert_eq!(m.ev(), Some(b"ready".as_slice()));
+    assert_eq!(m.get("a"), Some(b"1".as_slice()));
+    assert_eq!(m.get("b"), Some(b"2".as_slice()));
+}
+
+#[test]
+fn kind_text() {
+    for line in [
+        b"".as_slice(),
+        b"tape: ready",
+        b"@RC",
+        b"x @RC",
+        b"@rc stage=pipos ev=ready",
+    ] {
+        assert_eq!(kind(line), Kind::Text, "{}", text(line));
+    }
+}
+
+#[test]
+fn kind_works_on_bytes() {
+    let m = marker(b"\xff@RC stage=pipos ev=ready");
+    assert_eq!(m.ev(), Some(b"ready".as_slice()));
+}
