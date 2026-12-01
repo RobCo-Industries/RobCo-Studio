@@ -475,3 +475,43 @@ fn shape_names_the_repository() {
     let p = shape(&uos_commit(&"4".repeat(39)));
     assert!(p[0].to_string().contains("UOS"), "{}", p[0]);
 }
+
+#[test]
+fn ok_version_at_limit() {
+    let text = with(
+        "\"RobCo-Core\": {\"version\": \"0.1.0\"",
+        "\"RobCo-Core\": {\"version\": \"65535.255.255\"",
+    );
+    let m = ok(&text);
+    assert_eq!(m.entries[0].version.image_version(), 0xFFFF_FFFF);
+}
+
+#[test]
+fn limit_major() {
+    assert_eq!(
+        shape(&uos_version("\"65536.0.0\"")),
+        vec![Problem::Version("UOS")]
+    );
+}
+
+#[test]
+fn limit_minor() {
+    count(&uos_version("\"0.256.0\""), 1);
+}
+
+#[test]
+fn limit_patch() {
+    count(&uos_version("\"0.0.256\""), 1);
+}
+
+#[test]
+fn limit_long() {
+    count(&uos_version(&format!("\"0.1.{}\"", "9".repeat(30))), 1);
+}
+
+#[test]
+fn version_seals_as_the_image_does() {
+    for e in ok(BASE).entries {
+        assert_eq!(e.version.image_version(), 0x0000_0100);
+    }
+}

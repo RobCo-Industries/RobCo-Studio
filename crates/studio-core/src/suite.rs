@@ -258,26 +258,31 @@ fn suite_ok(s: &str) -> bool {
     }
 }
 
-/// One part of a version: ASCII digits, no leading zero unless `0` alone.
-fn version_part(p: &[u8]) -> Option<u32> {
-    if p.is_empty() || !p.iter().all(|&b| is_digit(b)) || (p.len() > 1 && p[0] == b'0') {
+/// One part of a version: ASCII digits, no leading zero unless `0` alone,
+/// and at most `limit`. A part of more than five digits is above every
+/// limit and is refused before any conversion, so nothing overflows.
+fn version_part(p: &[u8], limit: u32) -> Option<u32> {
+    if p.is_empty()
+        || p.len() > 5
+        || !p.iter().all(|&b| is_digit(b))
+        || (p.len() > 1 && p[0] == b'0')
+    {
         return None;
     }
-    Some(p.iter().fold(0u32, |n, &b| {
-        n.wrapping_mul(10).wrapping_add(u32::from(b - b'0'))
-    }))
+    let n = p.iter().fold(0u32, |n, &b| n * 10 + u32::from(b - b'0'));
+    (n <= limit).then_some(n)
 }
 
-/// `MAJOR.MINOR.PATCH`.
+/// `MAJOR.MINOR.PATCH`, within what an image header seals: 65535.255.255.
 fn version(s: &str) -> Option<crate::manifest::Version> {
     let parts: Vec<&[u8]> = s.as_bytes().split(|&b| b == b'.').collect();
     let [major, minor, patch] = parts.as_slice() else {
         return None;
     };
     Some(crate::manifest::Version {
-        major: version_part(major)? as u16,
-        minor: version_part(minor)? as u8,
-        patch: version_part(patch)? as u8,
+        major: u16::try_from(version_part(major, 65535)?).ok()?,
+        minor: u8::try_from(version_part(minor, 255)?).ok()?,
+        patch: u8::try_from(version_part(patch, 255)?).ok()?,
     })
 }
 
