@@ -21,6 +21,8 @@ pub enum Refusal {
     NotJson(String),
     /// An object gives these keys twice. Each is named once, in file order.
     KeyTwice(Vec<String>),
+    /// Every rule of the shape that the file breaks, in the order of the rules.
+    Shape(Vec<Problem>),
 }
 
 impl fmt::Display for Refusal {
@@ -30,6 +32,107 @@ impl fmt::Display for Refusal {
             Refusal::KeyTwice(keys) => {
                 write!(f, "suite manifest: a key given twice: {}", keys.join(", "))
             }
+            Refusal::Shape(problems) => {
+                write!(f, "suite manifest: {} broken rules", problems.len())?;
+                for p in problems {
+                    write!(f, "\n{p}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// A suite manifest that passed every rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manifest {
+    /// The suite's name, such as `suite-2026.12`.
+    pub suite: String,
+    /// One entry per repository, in the order of [`REPOSITORIES`].
+    pub entries: [Entry; 6],
+}
+
+/// What a manifest says of one repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// The version every image of the repository seals.
+    pub version: crate::manifest::Version,
+    /// The commit, 40 lower case hex digits.
+    pub commit: String,
+}
+
+impl Manifest {
+    /// The entry of a repository, by its name in [`REPOSITORIES`].
+    pub fn entry(&self, repository: &str) -> Option<&Entry> {
+        REPOSITORIES
+            .iter()
+            .position(|r| *r == repository)
+            .map(|i| &self.entries[i])
+    }
+}
+
+/// One broken rule of the shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    /// The top value is not an object.
+    NotObject,
+    /// The top object has a key other than `suite` and `repositories`.
+    UnknownKey(String),
+    /// `suite` is missing, no string, or not `suite-YYYY.MM` or `suite-YYYY.MM.N`.
+    Suite,
+    /// `repositories` is missing or no object.
+    Repositories,
+    /// `repositories` names a repository outside the six.
+    UnknownRepository(String),
+    /// One of the six is missing.
+    MissingRepository(&'static str),
+    /// The entry of a repository is no object.
+    EntryNotObject(&'static str),
+    /// The entry of a repository has a key other than `version` and `commit`.
+    EntryUnknownKey(&'static str, String),
+    /// The version of a repository is missing, no string, or not `MAJOR.MINOR.PATCH`.
+    Version(&'static str),
+    /// The commit of a repository is missing, no string, or not 40 lower case hex digits.
+    Commit(&'static str),
+}
+
+/// A name from the file, cut to 64 bytes at a character boundary.
+struct Cut<'a>(&'a str);
+
+impl fmt::Display for Cut<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut end = self.0.len().min(64);
+        while !self.0.is_char_boundary(end) {
+            end -= 1;
+        }
+        write!(f, "{:?}", &self.0[..end])?;
+        if end < self.0.len() {
+            f.write_str(" (cut)")?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Problem::NotObject => f.write_str("the manifest is not an object"),
+            Problem::UnknownKey(k) => write!(f, "unknown key {}", Cut(k)),
+            Problem::Suite => {
+                f.write_str("suite is missing or not suite-YYYY.MM or suite-YYYY.MM.N")
+            }
+            Problem::Repositories => f.write_str("repositories is missing or not an object"),
+            Problem::UnknownRepository(r) => write!(f, "unknown repository {}", Cut(r)),
+            Problem::MissingRepository(r) => write!(f, "{r} is missing"),
+            Problem::EntryNotObject(r) => write!(f, "{r} is not an object"),
+            Problem::EntryUnknownKey(r, k) => write!(f, "{r}: unknown key {}", Cut(k)),
+            Problem::Version(r) => write!(
+                f,
+                "{r}: version is missing or not MAJOR.MINOR.PATCH within 65535.255.255"
+            ),
+            Problem::Commit(r) => {
+                write!(f, "{r}: commit is missing or not 40 lower case hex digits")
+            }
         }
     }
 }
@@ -37,7 +140,6 @@ impl fmt::Display for Refusal {
 /// One JSON value, as far as the rules need it. An object keeps every pair
 /// in file order, a key given twice included.
 enum Node {
-    #[expect(dead_code, reason = "the shape rules read it")]
     Str(String),
     Obj(Vec<(String, Node)>),
     Other,
@@ -115,14 +217,142 @@ fn keys_twice(node: &Node, out: &mut Vec<String>) {
 }
 
 /// Reads a suite manifest.
-pub fn parse(bytes: &[u8]) -> Result<(), Refusal> {
+pub fn parse(bytes: &[u8]) -> Result<Manifest, Refusal> {
     let tree: Node = serde_json::from_slice(bytes).map_err(|e| Refusal::NotJson(e.to_string()))?;
     let mut twice = Vec::new();
     keys_twice(&tree, &mut twice);
     if !twice.is_empty() {
         return Err(Refusal::KeyTwice(twice));
     }
-    Ok(())
+    read_shape(&tree).map_err(Refusal::Shape)
+}
+
+/// The value of a key in an object. No key repeats by now.
+fn get<'a>(pairs: &'a [(String, Node)], key: &str) -> Option<&'a Node> {
+    pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+/// An ASCII digit, tested on the byte, so no other script's digit passes.
+fn is_digit(b: u8) -> bool {
+    b.is_ascii_digit()
+}
+
+/// `suite-YYYY.MM` or `suite-YYYY.MM.N`, with ASCII digits only.
+fn suite_ok(s: &str) -> bool {
+    let Some(rest) = s.as_bytes().strip_prefix(b"suite-") else {
+        return false;
+    };
+    if rest.len() < 7 || !rest[..4].iter().all(|&b| is_digit(b)) || rest[4] != b'.' {
+        return false;
+    }
+    let month = &rest[5..7];
+    if !month.iter().all(|&b| is_digit(b))
+        || !(b"01".as_slice()..=b"12".as_slice()).contains(&month)
+    {
+        return false;
+    }
+    match &rest[7..] {
+        [] => true,
+        [b'.', n @ ..] => !n.is_empty() && n[0] != b'0' && n.iter().all(|&b| is_digit(b)),
+        _ => false,
+    }
+}
+
+/// One part of a version: ASCII digits, no leading zero unless `0` alone.
+fn version_part(p: &[u8]) -> Option<u32> {
+    if p.is_empty() || !p.iter().all(|&b| is_digit(b)) || (p.len() > 1 && p[0] == b'0') {
+        return None;
+    }
+    Some(p.iter().fold(0u32, |n, &b| {
+        n.wrapping_mul(10).wrapping_add(u32::from(b - b'0'))
+    }))
+}
+
+/// `MAJOR.MINOR.PATCH`.
+fn version(s: &str) -> Option<crate::manifest::Version> {
+    let parts: Vec<&[u8]> = s.as_bytes().split(|&b| b == b'.').collect();
+    let [major, minor, patch] = parts.as_slice() else {
+        return None;
+    };
+    Some(crate::manifest::Version {
+        major: version_part(major)? as u16,
+        minor: version_part(minor)? as u8,
+        patch: version_part(patch)? as u8,
+    })
+}
+
+/// 40 characters from `0` to `9` and `a` to `f`.
+fn commit_ok(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| is_digit(b) || (b'a'..=b'f').contains(&b))
+}
+
+fn read_shape(tree: &Node) -> Result<Manifest, Vec<Problem>> {
+    let Node::Obj(top) = tree else {
+        return Err(vec![Problem::NotObject]);
+    };
+    let mut problems: Vec<Problem> = top
+        .iter()
+        .filter(|(k, _)| k != "suite" && k != "repositories")
+        .map(|(k, _)| Problem::UnknownKey(k.clone()))
+        .collect();
+    let suite = match get(top, "suite") {
+        Some(Node::Str(s)) if suite_ok(s) => Some(s.clone()),
+        _ => {
+            problems.push(Problem::Suite);
+            None
+        }
+    };
+    let Some(Node::Obj(repos)) = get(top, "repositories") else {
+        problems.push(Problem::Repositories);
+        return Err(problems);
+    };
+    problems.extend(
+        repos
+            .iter()
+            .filter(|(k, _)| !REPOSITORIES.contains(&k.as_str()))
+            .map(|(k, _)| Problem::UnknownRepository(k.clone())),
+    );
+    let mut entries = Vec::new();
+    for name in REPOSITORIES {
+        let entry = match get(repos, name) {
+            None => {
+                problems.push(Problem::MissingRepository(name));
+                continue;
+            }
+            Some(Node::Obj(entry)) => entry,
+            Some(_) => {
+                problems.push(Problem::EntryNotObject(name));
+                continue;
+            }
+        };
+        problems.extend(
+            entry
+                .iter()
+                .filter(|(k, _)| k != "version" && k != "commit")
+                .map(|(k, _)| Problem::EntryUnknownKey(name, k.clone())),
+        );
+        let v = match get(entry, "version") {
+            Some(Node::Str(s)) => version(s),
+            _ => None,
+        };
+        if v.is_none() {
+            problems.push(Problem::Version(name));
+        }
+        let c = match get(entry, "commit") {
+            Some(Node::Str(s)) if commit_ok(s) => Some(s.clone()),
+            _ => {
+                problems.push(Problem::Commit(name));
+                None
+            }
+        };
+        if let (Some(version), Some(commit)) = (v, c) {
+            entries.push(Entry { version, commit });
+        }
+    }
+    match (suite, <[Entry; 6]>::try_from(entries)) {
+        (Some(suite), Ok(entries)) if problems.is_empty() => Ok(Manifest { suite, entries }),
+        _ => Err(problems),
+    }
 }
 
 #[cfg(test)]

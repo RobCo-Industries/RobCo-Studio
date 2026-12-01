@@ -136,3 +136,342 @@ fn twice_comes_before_the_shape() {
     let s = "\"suite\": \"suite-2026.12\",\n";
     twice(&with(s, &format!("{s}{s}\"notes\": \"\",\n")), &["suite"]);
 }
+
+fn ok(text: &str) -> Manifest {
+    match parse(text.as_bytes()) {
+        Ok(m) => m,
+        Err(r) => panic!("refused: {r}"),
+    }
+}
+
+fn shape(text: &str) -> Vec<Problem> {
+    match refusal(text.as_bytes()) {
+        Refusal::Shape(p) => p,
+        r => panic!("not Shape: {r}"),
+    }
+}
+
+fn count(text: &str, n: usize) {
+    let p = shape(text);
+    assert_eq!(p.len(), n, "{p:?}");
+}
+
+/// `BASE` with the entry of `UOS` replaced.
+fn uos(entry: &str) -> String {
+    with(UOS, &format!("\"UOS\": {entry}"))
+}
+
+/// `BASE` with the version of `UOS` replaced by a JSON value.
+fn uos_version(value: &str) -> String {
+    uos(&format!(
+        "{{\"version\": {value}, \"commit\": \"4444444444444444444444444444444444444444\"}}"
+    ))
+}
+
+fn suite(value: &str) -> String {
+    with("\"suite-2026.12\"", value)
+}
+
+#[test]
+fn ok_first() {
+    let m = ok(BASE);
+    assert_eq!(m.suite, "suite-2026.12");
+    for (i, e) in m.entries.iter().enumerate() {
+        let v = e.version;
+        assert_eq!((v.major, v.minor, v.patch), (0, 1, 0));
+        let digit = char::from(b'1' + i as u8);
+        assert_eq!(e.commit, digit.to_string().repeat(40));
+    }
+    assert_eq!(m.entry("UOS"), Some(&m.entries[3]));
+    assert_eq!(m.entry("uos"), None);
+}
+
+#[test]
+fn ok_second_in_month() {
+    assert_eq!(ok(&suite("\"suite-2026.12.1\"")).suite, "suite-2026.12.1");
+}
+
+#[test]
+fn ok_tenth_in_month() {
+    ok(&suite("\"suite-2026.12.10\""));
+}
+
+#[test]
+fn ok_key_order() {
+    let entry = |n: char| {
+        format!(
+            "{{\"version\": \"0.1.0\", \"commit\": \"{}\"}}",
+            n.to_string().repeat(40)
+        )
+    };
+    let mut repos = Vec::new();
+    for (i, name) in REPOSITORIES.iter().enumerate().rev() {
+        repos.push(format!("\"{name}\": {}", entry(char::from(b'1' + i as u8))));
+    }
+    let text = format!(
+        "{{\"repositories\": {{{}}}, \"suite\": \"suite-2026.12\"}}",
+        repos.join(", ")
+    );
+    assert_eq!(ok(&text), ok(BASE));
+}
+
+#[test]
+fn ok_compact() {
+    let text: String = BASE.split_whitespace().collect();
+    assert!(!text.ends_with('\n'));
+    assert_eq!(ok(&text), ok(BASE));
+}
+
+#[test]
+fn ok_escaped_key() {
+    assert_eq!(ok(&with("\"suite\"", "\"\\u0073uite\"")), ok(BASE));
+}
+
+#[test]
+fn shape_not_object() {
+    assert_eq!(shape("[]"), vec![Problem::NotObject]);
+}
+
+#[test]
+fn shape_unknown_key() {
+    count(&with("{\n", "{\n  \"notes\": \"\",\n"), 1);
+}
+
+#[test]
+fn shape_suite_missing() {
+    count(&with("\"suite\": \"suite-2026.12\",\n", ""), 1);
+}
+
+#[test]
+fn shape_suite_number() {
+    count(&suite("2026"), 1);
+}
+
+#[test]
+fn shape_suite_month_00() {
+    count(&suite("\"suite-2026.00\""), 1);
+}
+
+#[test]
+fn shape_suite_month_13() {
+    count(&suite("\"suite-2026.13\""), 1);
+}
+
+#[test]
+fn shape_suite_short_year() {
+    count(&suite("\"suite-026.12\""), 1);
+}
+
+#[test]
+fn shape_suite_n_zero() {
+    count(&suite("\"suite-2026.12.0\""), 1);
+}
+
+#[test]
+fn shape_suite_n_leading_zero() {
+    count(&suite("\"suite-2026.12.01\""), 1);
+}
+
+#[test]
+fn shape_suite_upper() {
+    count(&suite("\"Suite-2026.12\""), 1);
+}
+
+#[test]
+fn shape_suite_trailing_space() {
+    count(&suite("\"suite-2026.12 \""), 1);
+}
+
+/// `BASE` with no `repositories`.
+fn no_repositories() -> String {
+    let start = BASE.find(",\n  \"repositories\"").unwrap();
+    format!("{}\n}}\n", &BASE[..start])
+}
+
+#[test]
+fn shape_repositories_missing() {
+    assert_eq!(shape(&no_repositories()), vec![Problem::Repositories]);
+}
+
+#[test]
+fn shape_repositories_list() {
+    count("{\"suite\": \"suite-2026.12\", \"repositories\": []}", 1);
+}
+
+#[test]
+fn shape_repositories_missing_bad_suite() {
+    let text = no_repositories().replace("suite-2026.12", "suite-2026.13");
+    assert_eq!(shape(&text), vec![Problem::Suite, Problem::Repositories]);
+}
+
+#[test]
+fn shape_unknown_repository() {
+    let seventh = format!(
+        "{UOS},\n    \"RobCo-Studio\": {{\"version\": \"0.1.0\", \"commit\": \"{}\"}}",
+        "7".repeat(40)
+    );
+    count(&with(UOS, &seventh), 1);
+}
+
+#[test]
+fn shape_repository_missing() {
+    assert_eq!(
+        shape(&with(&format!("    {UOS},\n"), "")),
+        vec![Problem::MissingRepository("UOS")]
+    );
+}
+
+#[test]
+fn shape_repository_lower_case() {
+    count(&with("\"UOS\"", "\"uos\""), 2);
+}
+
+#[test]
+fn shape_entry_not_object() {
+    assert_eq!(
+        shape(&uos("\"0.1.0\"")),
+        vec![Problem::EntryNotObject("UOS")]
+    );
+}
+
+#[test]
+fn shape_entry_unknown_key() {
+    count(
+        &uos(
+            "{\"version\": \"0.1.0\", \"commit\": \"4444444444444444444444444444444444444444\", \"tag\": \"\"}",
+        ),
+        1,
+    );
+}
+
+#[test]
+fn shape_version_missing() {
+    assert_eq!(
+        shape(&uos(
+            "{\"commit\": \"4444444444444444444444444444444444444444\"}"
+        )),
+        vec![Problem::Version("UOS")]
+    );
+}
+
+#[test]
+fn shape_version_two_parts() {
+    count(&uos_version("\"0.1\""), 1);
+}
+
+#[test]
+fn shape_version_four_parts() {
+    count(&uos_version("\"0.1.0.0\""), 1);
+}
+
+#[test]
+fn shape_version_leading_zero() {
+    count(&uos_version("\"0.01.0\""), 1);
+}
+
+#[test]
+fn shape_version_v() {
+    count(&uos_version("\"v0.1.0\""), 1);
+}
+
+#[test]
+fn shape_version_number() {
+    count(&uos_version("1"), 1);
+}
+
+/// `BASE` with the commit of `UOS` replaced.
+fn uos_commit(commit: &str) -> String {
+    with("4444444444444444444444444444444444444444", commit)
+}
+
+#[test]
+fn shape_commit_missing() {
+    assert_eq!(
+        shape(&uos("{\"version\": \"0.1.0\"}")),
+        vec![Problem::Commit("UOS")]
+    );
+}
+
+#[test]
+fn shape_commit_short() {
+    count(&uos_commit(&"4".repeat(39)), 1);
+}
+
+#[test]
+fn shape_commit_long() {
+    count(&uos_commit(&"4".repeat(41)), 1);
+}
+
+#[test]
+fn shape_commit_upper() {
+    count(&uos_commit(&"A".repeat(40)), 1);
+}
+
+#[test]
+fn shape_commit_not_hex() {
+    count(&uos_commit(&format!("{}g", "4".repeat(39))), 1);
+}
+
+#[test]
+fn shape_two_in_one_entry() {
+    let text = uos(&format!(
+        "{{\"version\": \"0.1\", \"commit\": \"{}\"}}",
+        "4".repeat(39)
+    ));
+    assert_eq!(
+        shape(&text),
+        vec![Problem::Version("UOS"), Problem::Commit("UOS")]
+    );
+}
+
+#[test]
+fn shape_every_entry_bad() {
+    let mut text = BASE.to_owned();
+    for d in '1'..='6' {
+        text = text.replace(&d.to_string().repeat(40), &d.to_string().repeat(39));
+    }
+    let want: Vec<Problem> = REPOSITORIES.iter().map(|r| Problem::Commit(r)).collect();
+    assert_eq!(shape(&text), want);
+}
+
+#[test]
+fn digits_suite_year() {
+    count(&suite("\"suite-\u{0662}\u{0660}\u{0662}\u{0666}.12\""), 1);
+}
+
+#[test]
+fn digits_suite_n() {
+    count(&suite("\"suite-2026.12.1\u{FF11}\""), 1);
+}
+
+#[test]
+fn digits_version() {
+    count(&uos_version("\"0.1\u{0661}.0\""), 1);
+}
+
+#[test]
+fn shape_problems_come_in_rule_order() {
+    let text = with("{\n", "{\n  \"notes\": \"\",\n")
+        .replace("suite-2026.12", "suite-2026.13")
+        .replace(&format!("    {UOS},\n"), "")
+        .replace(
+            "\"Deitrix\": {\"version\": \"0.1.0\", \"commit\": \"6666666666666666666666666666666666666666\"}",
+            "\"Deitrix\": {\"version\": \"0.1.0\", \"commit\": \"666\"},\n    \"RobCo-Studio\": {}",
+        );
+    assert_eq!(
+        shape(&text),
+        vec![
+            Problem::UnknownKey("notes".to_owned()),
+            Problem::Suite,
+            Problem::UnknownRepository("RobCo-Studio".to_owned()),
+            Problem::MissingRepository("UOS"),
+            Problem::Commit("Deitrix"),
+        ]
+    );
+}
+
+#[test]
+fn shape_names_the_repository() {
+    let p = shape(&uos_commit(&"4".repeat(39)));
+    assert!(p[0].to_string().contains("UOS"), "{}", p[0]);
+}
