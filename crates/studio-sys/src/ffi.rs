@@ -406,6 +406,13 @@ unsafe extern "C" {
         max: usize,
         out: *mut usize,
     ) -> c_int;
+    /// Opens a folder.
+    pub fn fs_opendir(d: *mut FsDir, path: *const c_char) -> c_int;
+    /// Reads the next entry of a folder: 1 with an entry, 0 at the end, or
+    /// an error. It skips `.` and `..`.
+    pub fn fs_readdir(d: *mut FsDir, out: *mut FsStat) -> c_int;
+    /// Closes a folder.
+    pub fn fs_closedir(d: *mut FsDir) -> c_int;
     /// Reports a file or folder.
     pub fn fs_stat(path: *const c_char, out: *mut FsStat) -> c_int;
     /// Reports a volume.

@@ -3,7 +3,9 @@
 //! Cards read through a read only mount: `card_file` and `card_entries`
 //! give back what `build_card` wrote, and the image keeps every byte.
 
-use studio_sys::{Entry, Error, build_card, card_file, read_back};
+use studio_sys::{
+    CardEntry, Entry, Error, build_card, card_entries, card_entries_within, card_file, read_back,
+};
 
 /// FAT16 and FAT32, the two sizes every test runs on.
 const SIZES: [usize; 2] = [16, 64];
@@ -154,4 +156,132 @@ fn a_card_with_no_partition_is_an_error() {
     assert!(card_file(&mut zeros, "A.TXT").is_err());
     let mut short = vec![0u8; 100];
     assert!(card_file(&mut short, "A.TXT").is_err());
+}
+
+fn e(path: &str, is_dir: bool, size: u32) -> CardEntry {
+    CardEntry {
+        path: path.to_string(),
+        is_dir,
+        size,
+        attr: if is_dir { 0x10 } else { 0x20 },
+    }
+}
+
+/// The entries of [`tree`], in the documented order.
+fn tree_entries() -> Vec<CardEntry> {
+    vec![
+        e("BOOT", true, 0),
+        e("Readme.TXT", false, 8),
+        e("EMPTY.TXT", false, 0),
+        e("Long name of a file.txt", false, 10),
+        e("BOOT/KERNEL.IMG", false, 5000),
+        e("BOOT/SUB", true, 0),
+        e("BOOT/CFG", true, 0),
+        e("BOOT/SUB/DEEP.BIN", false, 70_000),
+        e("BOOT/CFG/K3.CFG", false, 11),
+    ]
+}
+
+#[test]
+fn entries_of_an_empty_card() {
+    for mib in SIZES {
+        let mut img = build(mib, &[]).unwrap();
+        assert_eq!(card_entries(&mut img).unwrap(), Vec::new(), "{mib} MiB");
+    }
+}
+
+#[test]
+fn entries_list_files_and_folders() {
+    let mut img = build(16, &tree()).unwrap();
+    assert_eq!(card_entries(&mut img).unwrap(), tree_entries());
+}
+
+#[test]
+fn entries_are_the_same_on_fat16_and_fat32() {
+    let t = tree();
+    let fat16 = card_entries(&mut build(16, &t).unwrap()).unwrap();
+    let fat32 = card_entries(&mut build(64, &t).unwrap()).unwrap();
+    assert_eq!(fat16, fat32);
+    assert_eq!(fat32, tree_entries());
+}
+
+#[test]
+fn entries_change_no_byte() {
+    let t = tree();
+    for mib in SIZES {
+        let mut img = build(mib, &t).unwrap();
+        let before = sha256(&img);
+        card_entries(&mut img).unwrap();
+        assert_eq!(sha256(&img), before, "{mib} MiB");
+    }
+}
+
+#[test]
+fn entries_keep_the_stored_spelling() {
+    let mut img = build(16, &tree()).unwrap();
+    let list = card_entries(&mut img).unwrap();
+    assert!(list.iter().any(|e| e.path == "Readme.TXT"), "{list:?}");
+    assert!(!list.iter().any(|e| e.path == "README.TXT"), "{list:?}");
+}
+
+#[test]
+fn entries_twice_give_the_same_list() {
+    let mut img = build(16, &tree()).unwrap();
+    let a = card_entries(&mut img).unwrap();
+    let b = card_entries(&mut img).unwrap();
+    assert!(!a.is_empty());
+    assert_eq!(a, b);
+}
+
+#[test]
+fn entries_stop_at_the_depth_limit() {
+    let mut img = build(16, &[("A", None), ("A/B", None), ("A/B/C", None)]).unwrap();
+    let err = card_entries_within(&mut img, 2, 1000).unwrap_err();
+    assert!(err.text.contains("depth"), "{err}");
+    assert_eq!(card_entries_within(&mut img, 3, 1000).unwrap().len(), 3);
+}
+
+#[test]
+fn entries_stop_at_the_count_limit() {
+    let t: Vec<(&str, Option<Vec<u8>>)> = ["A.TXT", "B.TXT", "C.TXT", "D.TXT", "E.TXT", "F.TXT"]
+        .into_iter()
+        .map(|p| (p, Some(b"x".to_vec())))
+        .collect();
+    let mut img = build(16, &t).unwrap();
+    let err = card_entries_within(&mut img, 32, 5).unwrap_err();
+    assert!(err.text.contains("entries"), "{err}");
+    assert_eq!(card_entries_within(&mut img, 32, 6).unwrap().len(), 6);
+}
+
+#[test]
+fn every_listed_file_can_be_read() {
+    let mut img = build(64, &tree()).unwrap();
+    let list = card_entries(&mut img).unwrap();
+    assert!(!list.is_empty());
+    for entry in list.iter().filter(|e| !e.is_dir) {
+        let data = card_file(&mut img, &entry.path).unwrap();
+        assert_eq!(data.len(), entry.size as usize, "{}", entry.path);
+    }
+}
+
+/// `build_card` cannot set an attribute, so the test sets the attribute
+/// byte of the short directory entry by hand: hidden on one file, system
+/// on another. Both are listed with their bits.
+#[test]
+fn entries_list_hidden_and_system_files() {
+    let t = vec![
+        ("HIDDEN.TXT", Some(b"h".to_vec())),
+        ("SYSTEM.TXT", Some(b"s".to_vec())),
+    ];
+    let mut img = build(16, &t).unwrap();
+    for (name, bit) in [(b"HIDDEN  TXT", 0x02u8), (b"SYSTEM  TXT", 0x04u8)] {
+        let at = img
+            .windows(11)
+            .position(|w| w == name)
+            .expect("the short entry is on the card");
+        img[at + 11] |= bit;
+    }
+    let list = card_entries(&mut img).unwrap();
+    let paths: Vec<(&str, u8)> = list.iter().map(|e| (e.path.as_str(), e.attr)).collect();
+    assert_eq!(paths, vec![("HIDDEN.TXT", 0x22), ("SYSTEM.TXT", 0x24)]);
 }

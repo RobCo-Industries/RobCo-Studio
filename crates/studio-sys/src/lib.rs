@@ -17,6 +17,7 @@
 
 pub mod ffi;
 
+use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::fmt;
 use std::sync::Mutex;
@@ -774,6 +775,136 @@ fn read_file(vol: &str, path: &str) -> Result<Vec<u8>, Error> {
         return Err(Error::new(path, -1, "short read: the file ended early"));
     }
     Ok(buf)
+}
+
+/// One file or folder of a card image, as the file system stores it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardEntry {
+    /// The path from the root, with `/` between parts, in the stored spelling.
+    pub path: String,
+    /// True for a folder.
+    pub is_dir: bool,
+    /// The bytes of a file. 0 for a folder.
+    pub size: u32,
+    /// The FAT attribute bits.
+    pub attr: u8,
+}
+
+/// The deepest folder [`card_entries`] walks into. The root is level 0.
+pub const CARD_MAX_DEPTH: usize = 32;
+/// The most entries [`card_entries`] returns.
+pub const CARD_MAX_ENTRIES: usize = 200_000;
+
+/// Lists every file and folder of a card image. The card is mounted read
+/// only, once for the whole walk.
+///
+/// The order is fixed: the root's entries in directory order, then, for
+/// each folder in the order it was found, its entries in directory order.
+/// So a folder comes before what it holds. A card past
+/// [`CARD_MAX_DEPTH`] or [`CARD_MAX_ENTRIES`] is an error that names the
+/// limit, never a short list. A name that is not UTF-8 is an error that
+/// names its folder.
+pub fn card_entries(img: &mut [u8]) -> Result<Vec<CardEntry>, Error> {
+    card_entries_within(img, CARD_MAX_DEPTH, CARD_MAX_ENTRIES)
+}
+
+/// [`card_entries`] with other limits. A folder `max_depth + 1` levels
+/// deep, or entry number `max_entries + 1`, is an error.
+pub fn card_entries_within(
+    img: &mut [u8],
+    max_depth: usize,
+    max_entries: usize,
+) -> Result<Vec<CardEntry>, Error> {
+    with_volume(img, c"ls", None, Mount::ReadOnly, || {
+        let mut out = Vec::new();
+        // Folders still to visit, with their level. A list, not recursion,
+        // so a deep card does not make a deep stack.
+        let mut todo: VecDeque<(String, usize)> = VecDeque::from([(String::new(), 0)]);
+        while let Some((folder, level)) = todo.pop_front() {
+            for st in read_folder(&folder)? {
+                let name = CStr::from_bytes_until_nul(&st.name)
+                    .ok()
+                    .and_then(|c| c.to_str().ok())
+                    .ok_or_else(|| {
+                        Error::new(
+                            format!("/{folder}"),
+                            -1,
+                            "a name in this folder is not UTF-8",
+                        )
+                    })?;
+                let path = if folder.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{folder}/{name}")
+                };
+                if out.len() >= max_entries {
+                    return Err(Error::new(
+                        path,
+                        -1,
+                        format!("the card holds more than {max_entries} entries"),
+                    ));
+                }
+                let is_dir = st.is_dir != 0;
+                if is_dir {
+                    if level >= max_depth {
+                        return Err(Error::new(
+                            path,
+                            -1,
+                            format!("the card has folders deeper than depth {max_depth}"),
+                        ));
+                    }
+                    todo.push_back((path.clone(), level + 1));
+                }
+                out.push(CardEntry {
+                    path,
+                    is_dir,
+                    size: if is_dir { 0 } else { st.size },
+                    attr: st.attr,
+                });
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// A folder entry as `fs_readdir` fills it, its name as bytes.
+struct DirEntry {
+    name: Vec<u8>,
+    is_dir: u8,
+    size: u32,
+    attr: u8,
+}
+
+/// Reads every entry of one folder of the volume `ls`, in directory order.
+/// The handle is closed on every path out.
+fn read_folder(folder: &str) -> Result<Vec<DirEntry>, Error> {
+    let what = format!("/{folder}");
+    let p = c_string(&what, &format!("ls:/{folder}"))?;
+    let mut d = ffi::FsDir::default();
+    // SAFETY: `p` ends with NUL and outlives the call; `d` outlives the
+    // handle, which is closed below before `d` goes out of scope.
+    fs_check(&what, unsafe { ffi::fs_opendir(&mut d, p.as_ptr()) })?;
+    let mut entries = Vec::new();
+    let res = loop {
+        let mut st = ffi::FsStat::default();
+        // SAFETY: `d` is an open handle and `st` outlives the call.
+        let rc = unsafe { ffi::fs_readdir(&mut d, &mut st) };
+        if rc <= 0 {
+            break fs_check(&what, rc);
+        }
+        entries.push(DirEntry {
+            // The C's `char` may be signed: take the raw bytes.
+            name: st.name.iter().map(|&c| c as u8).collect(),
+            is_dir: st.is_dir,
+            size: st.size,
+            attr: st.attr,
+        });
+    };
+    // SAFETY: `d` was opened above and is closed once, here.
+    let c = unsafe { ffi::fs_closedir(&mut d) };
+    res?;
+    fs_check(&what, c)?;
+    Ok(entries)
 }
 
 #[cfg(test)]
