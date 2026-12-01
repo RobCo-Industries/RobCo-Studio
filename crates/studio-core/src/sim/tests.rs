@@ -28,10 +28,14 @@ enum Step {
     /// Writes bytes. `{id}` becomes the `id` of the last command taken,
     /// and `{other}` another one.
     Send(String),
+    /// Writes raw bytes.
+    Bytes(Vec<u8>),
     /// Waits this long. Only the stand-in pauses, never a test.
     Pause(Duration),
     /// Waits until the stand-in got `n` commands named so.
     WaitCmd(&'static str, usize),
+    /// Waits until a mark was set.
+    WaitMark(&'static str),
     /// Sets a mark.
     Mark(&'static str),
     /// Closes the connection.
@@ -230,9 +234,13 @@ fn play(name: &'static str, listener: TcpListener, script: Vec<Step>, shared: &S
                     .replace("{other}", &(id + 100).to_string());
                 write(&mut out, text.as_bytes());
             }
+            Step::Bytes(b) => write(&mut out, &b),
             Step::Pause(d) => std::thread::sleep(d),
             Step::WaitCmd(cmd, n) => {
                 shared.wait(|s| Shared::count(s, cmd) >= n);
+            }
+            Step::WaitMark(m) => {
+                shared.wait(|s| s.marks.contains(&m));
             }
             Step::Mark(m) => shared.update(|s| s.marks.push(m)),
             Step::Close => {
@@ -574,4 +582,323 @@ fn machine_quit_sends_quit() {
     let mut closed = seen.closed.clone();
     closed.sort_unstable();
     assert_eq!(closed, ["mini", "pl011", "qmp"]);
+}
+
+// Commit 3: the run.
+
+/// A run of the runner ROM that ends with `done result=exit rc=3`.
+const LOG: &[u8] = include_bytes!("../../tests/fixtures/serial/run_exit_3.txt");
+
+/// The lines of [`LOG`], each without its line end.
+fn log_lines() -> Vec<Vec<u8>> {
+    let mut lines = crate::serial::Lines::new();
+    lines.push(LOG)
+}
+
+/// A PL011 that waits for `cont`, then plays `steps`, then reads until
+/// closed.
+fn pl011(steps: Vec<Step>) -> Vec<Step> {
+    let mut s = vec![Step::WaitCmd("cont", 1)];
+    s.extend(steps);
+    s.push(Step::Drain);
+    s
+}
+
+/// Connects and sends `cont`.
+fn started(stand: &Stand, timing: Timing) -> Machine {
+    let mut m = Machine::connect(&stand.ports, timing).unwrap();
+    m.cont().unwrap();
+    m
+}
+
+/// Runs and keeps every line handed to `line`.
+fn run_lines(
+    m: &mut Machine,
+    run: &mut crate::serial::Run,
+    limit: Duration,
+) -> (Result<Stop, SimError>, Vec<Vec<u8>>) {
+    let mut got = Vec::new();
+    let stop = m.run(run, limit, &mut |l| got.push(l.to_vec()));
+    (stop, got)
+}
+
+fn ended(stop: &Result<Stop, SimError>) -> crate::serial::End {
+    match stop {
+        Ok(Stop::Ended(end)) => *end,
+        other => panic!("not ended: {other:?}"),
+    }
+}
+
+#[test]
+fn run_reads_a_whole_log() {
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![Step::Bytes(LOG.to_vec())])),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(None);
+    let (stop, got) = run_lines(&mut m, &mut run, LIMIT);
+    let end = ended(&stop);
+    assert_eq!(end.exit, 0);
+    assert_eq!(end.tape_rc, 3);
+    let want = log_lines();
+    let done = want
+        .iter()
+        .position(|l| l.starts_with(b"@RC stage=runner ev=done"))
+        .unwrap();
+    assert_eq!(got, want[..=done]);
+}
+
+#[test]
+fn run_stops_at_the_line_and_keeps_the_rest() {
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![Step::Bytes(LOG.to_vec())])),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(None);
+    let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
+    ended(&stop);
+    let mut next = crate::serial::Run::new(Some(b"ev=ready"));
+    let (stop, got) = run_lines(&mut m, &mut next, LIMIT);
+    let end = ended(&stop);
+    assert_eq!(end.outcome, crate::serial::Outcome::Matched);
+    let want = log_lines();
+    assert_eq!(got, want[want.len() - 2..]);
+}
+
+#[test]
+fn run_a_quiet_machine_is_not_dead() {
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![Step::Pause(ms(400)), Step::Bytes(LOG.to_vec())])),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(None);
+    let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
+    assert_eq!(ended(&stop).exit, 0);
+}
+
+#[test]
+fn run_bytes_in_small_pieces() {
+    let mut steps = Vec::new();
+    for piece in LOG.chunks(7) {
+        steps.push(Step::Bytes(piece.to_vec()));
+        steps.push(Step::Pause(ms(2)));
+    }
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(steps)),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(None);
+    let (stop, got) = run_lines(&mut m, &mut run, LIMIT);
+    assert_eq!(ended(&stop).tape_rc, 3);
+    let want = log_lines();
+    assert_eq!(got, want[..want.len() - 2]);
+}
+
+#[test]
+fn run_times_out() {
+    let stand = Stand::qmp(qmp_running());
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(None);
+    let (stop, got) = run_lines(&mut m, &mut run, ms(300));
+    assert!(matches!(stop, Ok(Stop::Timeout)), "{stop:?}");
+    assert!(got.is_empty());
+}
+
+#[test]
+fn run_hands_over_the_unfinished_line() {
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![Step::Bytes(b"half a li".to_vec())])),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(Some(b"half"));
+    let (stop, got) = run_lines(&mut m, &mut run, ms(300));
+    assert!(matches!(stop, Ok(Stop::Timeout)), "{stop:?}");
+    assert_eq!(got, [b"half a li".to_vec()]);
+    // The run is still open: it never saw the unfinished line.
+    assert!(run.line(b"half").is_some());
+}
+
+#[test]
+fn run_pl011_closed_is_died() {
+    let steps = vec![
+        Step::WaitCmd("cont", 1),
+        Step::Bytes(b"one\r\ntwo\n".to_vec()),
+        Step::Close,
+    ];
+    let stand = Stand::new(Some(qmp_running()), Some(steps), Some(vec![Step::Drain]));
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(None);
+    let (stop, got) = run_lines(&mut m, &mut run, LIMIT);
+    assert!(matches!(stop, Err(SimError::Died(_))), "{stop:?}");
+    assert_eq!(got, [b"one".to_vec(), b"two".to_vec()]);
+}
+
+#[test]
+fn run_qmp_closed_is_died() {
+    let mut script = ready();
+    script.extend([Step::Answer, Step::Close]);
+    let stand = Stand::qmp(script);
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(None);
+    let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
+    assert!(matches!(stop, Err(SimError::Died(_))), "{stop:?}");
+}
+
+#[test]
+fn run_mini_uart_closed_is_died() {
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(vec![Step::Drain]),
+        Some(vec![Step::WaitCmd("cont", 1), Step::Close]),
+    );
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(None);
+    let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
+    assert!(matches!(stop, Err(SimError::Died(_))), "{stop:?}");
+}
+
+#[test]
+fn run_drains_the_mini_uart() {
+    let mini = vec![
+        Step::WaitCmd("cont", 1),
+        Step::Bytes(vec![b'm'; 1 << 20]),
+        Step::Mark("mini written"),
+        Step::Drain,
+    ];
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![
+            Step::WaitMark("mini written"),
+            Step::Bytes(LOG.to_vec()),
+        ])),
+        Some(mini),
+    );
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(None);
+    let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
+    assert_eq!(ended(&stop).tape_rc, 3);
+    m.quit();
+    let seen = stand.finish();
+    assert!(seen.marks.contains(&"mini written"));
+    assert!(seen.write_failed.is_empty(), "{:?}", seen.write_failed);
+}
+
+#[test]
+fn run_keeps_the_machine_alive() {
+    let stand = Stand::qmp(qmp_running());
+    let t = Timing {
+        keepalive: ms(20),
+        ..timing()
+    };
+    let mut m = started(&stand, t);
+    let mut run = crate::serial::Run::new(None);
+    let (stop, _) = run_lines(&mut m, &mut run, ms(500));
+    assert!(matches!(stop, Ok(Stop::Timeout)), "{stop:?}");
+    drop(m);
+    let seen = stand.finish();
+    let ids: Vec<u64> = seen
+        .commands
+        .iter()
+        .filter(|c| c["execute"] == "query-status")
+        .map(|c| c["id"].as_u64().unwrap())
+        .collect();
+    assert!(ids.len() >= 5, "{} query-status", ids.len());
+    let mut unique = ids.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), ids.len());
+}
+
+#[test]
+fn run_keepalive_error_is_a_qmp_failure() {
+    let mut script = ready();
+    script.extend([
+        Step::Answer,
+        Step::Serve(Serve {
+            error_at: Some(3),
+            ..Serve::default()
+        }),
+    ]);
+    let stand = Stand::qmp(script);
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(None);
+    let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
+    assert!(matches!(stop, Err(SimError::Qmp(_))), "{stop:?}");
+}
+
+#[test]
+fn run_keepalive_unanswered_is_a_qmp_failure() {
+    let mut script = ready();
+    script.extend([
+        Step::Answer,
+        Step::Serve(Serve {
+            silent: true,
+            ..Serve::default()
+        }),
+    ]);
+    let stand = Stand::qmp(script);
+    let t = Timing {
+        answer: ms(200),
+        ..timing()
+    };
+    let mut m = started(&stand, t);
+    let mut run = crate::serial::Run::new(None);
+    let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
+    assert!(matches!(stop, Err(SimError::Qmp(_))), "{stop:?}");
+}
+
+#[test]
+fn run_events_between_keepalives_are_skipped() {
+    let mut script = ready();
+    script.extend([
+        Step::Take,
+        Step::Send(
+            "{\"event\": \"RESUME\", \"timestamp\": {\"seconds\": 1, \"microseconds\": 0}}\r\n"
+                .into(),
+        ),
+        Step::Send("{\"return\": {}, \"id\": {id}}\r\n".into()),
+        Step::Serve(Serve {
+            stop_at: Some(2),
+            ..Serve::default()
+        }),
+    ]);
+    let stand = Stand::new(
+        Some(script),
+        Some(pl011(vec![
+            Step::WaitCmd("query-status", 3),
+            Step::Bytes(LOG.to_vec()),
+        ])),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(None);
+    let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
+    assert_eq!(ended(&stop).tape_rc, 3);
+}
+
+#[test]
+fn run_guest_fault_ends_it() {
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![Step::Bytes(
+            b"@RC stage=pipos ev=panic msg=x\n".to_vec(),
+        )])),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(None);
+    let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
+    let end = ended(&stop);
+    assert_eq!(end.exit, 8);
+    assert_eq!(end.code, Some("guest: fault"));
 }

@@ -7,12 +7,15 @@
 //! keep-alive". This module talks to QMP, the QEMU monitor protocol. Each
 //! message is one JSON object on one line. It starts no process.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+
+use crate::serial::Lines;
 
 /// Why the simulator failed. Each names one code of the spec's table.
 #[derive(Debug)]
@@ -258,12 +261,28 @@ impl Qmp {
     }
 }
 
+/// How [`Machine::run`] stopped without a failure of the simulator.
+#[derive(Debug)]
+pub enum Stop {
+    /// A line ended the run, by the rules of `serial::Run`.
+    Ended(crate::serial::End),
+    /// The time limit passed: `run: timeout`, exit code 6.
+    Timeout,
+}
+
 /// A QEMU that this process is connected to.
 #[derive(Debug)]
 pub struct Machine {
     qmp: Qmp,
     pl011: TcpStream,
     mini_uart: Option<TcpStream>,
+    timing: Timing,
+    /// Splits the PL011 into lines.
+    lines: Lines,
+    /// Whole lines read and not judged yet.
+    pending: VecDeque<Vec<u8>>,
+    /// When the last `query-status` went out, or `cont`.
+    last_ping: Instant,
     /// Whether `cont` was answered.
     running: bool,
 }
@@ -282,13 +301,22 @@ impl Machine {
         let qmp = Qmp::connect(ports.qmp, deadline, timing.answer)?;
         let pl011 = dial(ports.pl011, deadline, "PL011 serial port")?;
         let mini_uart = match ports.mini_uart {
-            Some(port) => Some(dial(port, deadline, "mini UART")?),
+            Some(port) => {
+                let s = dial(port, deadline, "mini UART")?;
+                s.set_nonblocking(true)
+                    .map_err(|e| SimError::Start(format!("the mini UART: {e}")))?;
+                Some(s)
+            }
             None => None,
         };
         Ok(Machine {
             qmp,
             pl011,
             mini_uart,
+            timing,
+            lines: Lines::new(),
+            pending: VecDeque::new(),
+            last_ping: Instant::now(),
             running: false,
         })
     }
@@ -301,6 +329,7 @@ impl Machine {
             .command("cont")
             .map_err(|f| f.into_sim(self.running))?;
         self.running = true;
+        self.last_ping = Instant::now();
         Ok(())
     }
 
@@ -317,6 +346,115 @@ impl Machine {
                 .map_err(|e| Fail::Closed(format!("the PL011 serial port: {e}"))),
         };
         result.map_err(|f| f.into_sim(self.running))
+    }
+
+    /// Reads the PL011 until a line ends the run or `limit` passes, counted
+    /// from this call. Hands each whole line to `line` first, then to
+    /// `run`. Sends `query-status` every `keepalive`, and reads the mini
+    /// UART and throws its bytes away, so QEMU never waits on it.
+    ///
+    /// The spec counts the limit from `cont`, so a caller that wants the
+    /// spec's limit calls this right after [`Machine::cont`], which it
+    /// must call first. A silent machine is not a dead one: only a closed
+    /// connection is `sim: died`. A late or `error` answer to
+    /// `query-status` is `sim: qmp`.
+    ///
+    /// On `Timeout` or a failure, the bytes of the unfinished line go to
+    /// `line` once, as the last line, and never to `run`. After `Ended`
+    /// or `Timeout` this may be called again with a new `Run`: the lines
+    /// read after the one that ended the run come first.
+    pub fn run(
+        &mut self,
+        run: &mut crate::serial::Run,
+        limit: Duration,
+        line: &mut dyn FnMut(&[u8]),
+    ) -> Result<Stop, SimError> {
+        let deadline = Instant::now() + limit;
+        let stop = self.read_run(run, deadline, line);
+        if !matches!(stop, Ok(Stop::Ended(_)))
+            && let Some(rest) = std::mem::take(&mut self.lines).finish()
+        {
+            line(&rest);
+        }
+        stop
+    }
+
+    fn read_run(
+        &mut self,
+        run: &mut crate::serial::Run,
+        deadline: Instant,
+        line: &mut dyn FnMut(&[u8]),
+    ) -> Result<Stop, SimError> {
+        let mut chunk = [0u8; 4096];
+        loop {
+            while let Some(whole) = self.pending.pop_front() {
+                line(&whole);
+                if let Some(end) = run.line(&whole) {
+                    return Ok(Stop::Ended(end));
+                }
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(Stop::Timeout);
+            }
+            let ping = self.last_ping + self.timing.keepalive;
+            if now >= ping {
+                self.last_ping = now;
+                self.qmp
+                    .command("query-status")
+                    .map_err(|f| f.into_sim(self.running))?;
+                continue;
+            }
+            self.drain_mini_uart()?;
+            let wait = self
+                .timing
+                .poll
+                .min(deadline - now)
+                .min(ping - now)
+                .max(Duration::from_millis(1));
+            let closed = |e: std::io::Error| Fail::Closed(format!("the PL011 serial port: {e}"));
+            self.pl011
+                .set_read_timeout(Some(wait))
+                .map_err(|e| closed(e).into_sim(self.running))?;
+            match self.pl011.read(&mut chunk) {
+                Ok(0) => {
+                    let f = Fail::Closed("the PL011 serial port closed".into());
+                    return Err(f.into_sim(self.running));
+                }
+                Ok(n) => {
+                    let whole = self.lines.push(&chunk[..n]);
+                    self.pending.extend(whole);
+                }
+                Err(e) if is_wait(e.kind()) || e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(closed(e).into_sim(self.running)),
+            }
+        }
+    }
+
+    /// Reads what waits on the mini UART and throws it away. Its closing
+    /// is a closed connection.
+    fn drain_mini_uart(&mut self) -> Result<(), SimError> {
+        let Some(mini) = &mut self.mini_uart else {
+            return Ok(());
+        };
+        let mut chunk = [0u8; 65536];
+        // A bound, so a fast writer cannot hold the loop.
+        for _ in 0..64 {
+            match mini.read(&mut chunk) {
+                Ok(0) => {
+                    let f = Fail::Closed("the mini UART closed".into());
+                    return Err(f.into_sim(self.running));
+                }
+                Ok(_) => {}
+                Err(e) if is_wait(e.kind()) => return Ok(()),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => {
+                    let f = Fail::Closed(format!("the mini UART: {e}"));
+                    return Err(f.into_sim(self.running));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Sends `quit` and closes every connection. It reports nothing: the
