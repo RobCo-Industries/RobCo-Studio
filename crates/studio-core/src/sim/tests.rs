@@ -28,14 +28,10 @@ enum Step {
     /// Writes bytes. `{id}` becomes the `id` of the last command taken,
     /// and `{other}` another one.
     Send(String),
-    /// Writes raw bytes.
-    Bytes(Vec<u8>),
     /// Waits this long. Only the stand-in pauses, never a test.
     Pause(Duration),
     /// Waits until the stand-in got `n` commands named so.
     WaitCmd(&'static str, usize),
-    /// Waits until a mark was set.
-    WaitMark(&'static str),
     /// Sets a mark.
     Mark(&'static str),
     /// Closes the connection.
@@ -234,18 +230,13 @@ fn play(name: &'static str, listener: TcpListener, script: Vec<Step>, shared: &S
                     .replace("{other}", &(id + 100).to_string());
                 write(&mut out, text.as_bytes());
             }
-            Step::Bytes(b) => write(&mut out, &b),
             Step::Pause(d) => std::thread::sleep(d),
             Step::WaitCmd(cmd, n) => {
                 shared.wait(|s| Shared::count(s, cmd) >= n);
             }
-            Step::WaitMark(m) => {
-                shared.wait(|s| s.marks.contains(&m));
-            }
             Step::Mark(m) => shared.update(|s| s.marks.push(m)),
             Step::Close => {
                 let _ = out.shutdown(std::net::Shutdown::Both);
-                return;
             }
             Step::Serve(serve) => {
                 let mut status = 0;
@@ -464,4 +455,123 @@ fn sim_codes_are_in_the_table() {
         assert_eq!(e.exit_code(), 7);
         assert!(e.to_string().starts_with(e.error_code()));
     }
+}
+
+// Commit 2: the three connections, and `cont`.
+
+/// QMP that greets, takes `qmp_capabilities` and `cont`, then answers
+/// every command.
+fn qmp_running() -> Vec<Step> {
+    let mut s = ready();
+    s.extend([Step::Answer, Step::Serve(Serve::default())]);
+    s
+}
+
+#[test]
+fn machine_connects_to_all_three() {
+    let stand = Stand::qmp(qmp_running());
+    let m = Machine::connect(&stand.ports, timing()).unwrap();
+    drop(m);
+    let seen = stand.finish();
+    assert_eq!(seen.accepted, 3);
+}
+
+#[test]
+fn machine_without_a_mini_uart() {
+    let mut stand = Stand::new(Some(qmp_running()), Some(vec![Step::Drain]), None);
+    stand.ports.mini_uart = None;
+    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
+    m.cont().unwrap();
+    drop(m);
+    let seen = stand.finish();
+    assert_eq!(seen.accepted, 2);
+    assert_eq!(names(&seen), ["qmp_capabilities", "cont"]);
+}
+
+#[test]
+fn machine_missing_serial_port_is_a_start_failure() {
+    let stand = Stand::new(Some(qmp_running()), None, Some(vec![Step::Drain]));
+    let t = Timing {
+        connect: ms(200),
+        ..timing()
+    };
+    let e = Machine::connect(&stand.ports, t).err().unwrap();
+    assert!(matches!(e, SimError::Start(_)), "{e}");
+}
+
+#[test]
+fn machine_cont_is_sent_once_and_answered() {
+    let stand = Stand::qmp(qmp_running());
+    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
+    m.cont().unwrap();
+    drop(m);
+    let seen = stand.finish();
+    assert_eq!(names(&seen), ["qmp_capabilities", "cont"]);
+}
+
+#[test]
+fn machine_cont_error_is_a_qmp_failure() {
+    let mut script = ready();
+    script.extend([
+        Step::Take,
+        Step::Send(error(0, "cannot run").replace("\"id\": 0", "\"id\": {id}")),
+        Step::Drain,
+    ]);
+    let stand = Stand::qmp(script);
+    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
+    let e = m.cont().unwrap_err();
+    assert!(matches!(e, SimError::Qmp(_)), "{e}");
+}
+
+#[test]
+fn machine_closed_before_cont_is_a_start_failure() {
+    let mut script = ready();
+    script.extend([Step::Take, Step::Close]);
+    let stand = Stand::qmp(script);
+    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
+    let e = m.cont().unwrap_err();
+    assert!(matches!(e, SimError::Start(_)), "{e}");
+}
+
+#[test]
+fn machine_send_reaches_the_pl011() {
+    let stand = Stand::qmp(qmp_running());
+    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
+    m.cont().unwrap();
+    m.send(b"ab\x1b").unwrap();
+    m.send(b"\x00cd\r\n").unwrap();
+    drop(m);
+    let seen = stand.finish();
+    assert_eq!(seen.pl011, b"ab\x1b\x00cd\r\n");
+}
+
+#[test]
+fn machine_send_after_the_peer_left_is_died() {
+    let pl011 = vec![Step::WaitCmd("cont", 1), Step::Close, Step::Mark("gone")];
+    let stand = Stand::new(Some(qmp_running()), Some(pl011), Some(vec![Step::Drain]));
+    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
+    m.cont().unwrap();
+    stand.wait_mark("gone");
+    // Wait until the close reached this side: a blocking peek returns
+    // when the peer's FIN came.
+    m.pl011.set_read_timeout(Some(LIMIT)).unwrap();
+    assert_eq!(m.pl011.peek(&mut [0u8; 1]).unwrap(), 0);
+    let e = match m.send(b"x") {
+        Err(e) => e,
+        Ok(()) => m.send(b"y").unwrap_err(),
+    };
+    assert!(matches!(e, SimError::Died(_)), "{e}");
+}
+
+#[test]
+fn machine_quit_sends_quit() {
+    let stand = Stand::qmp(qmp_running());
+    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
+    m.cont().unwrap();
+    m.quit();
+    let seen = stand.finish();
+    assert_eq!(names(&seen).last().map(String::as_str), Some("quit"));
+    let mut closed = seen.closed.clone();
+    closed.sort_unstable();
+    assert_eq!(closed, ["mini", "pl011", "qmp"]);
 }

@@ -7,12 +7,9 @@
 //! keep-alive". This module talks to QMP, the QEMU monitor protocol. Each
 //! message is one JSON object on one line. It starts no process.
 
-// Machine, in the next commit, uses the connection and the stand-in.
-#![allow(dead_code)]
-
 use std::fmt;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -135,6 +132,21 @@ fn dial(port: u16, deadline: Instant, what: &str) -> Result<TcpStream, SimError>
     }
 }
 
+/// Whether the peer of `stream` closed its side, seen without taking a
+/// byte. Bytes that wait to be read say that it did not.
+fn peer_left(stream: &TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let left = match stream.peek(&mut [0u8; 1]) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(e) => !is_wait(e.kind()) && e.kind() != ErrorKind::Interrupted,
+    };
+    let _ = stream.set_nonblocking(false);
+    left
+}
+
 /// The QMP connection, after the greeting and `qmp_capabilities`.
 #[derive(Debug)]
 struct Qmp {
@@ -242,6 +254,79 @@ impl Qmp {
                 None => return Err(Fail::Bad(format!("QMP answered `{name}` with {message}"))),
             };
             return Err(Fail::Error(format!("QMP refused `{name}`: {desc}")));
+        }
+    }
+}
+
+/// A QEMU that this process is connected to.
+#[derive(Debug)]
+pub struct Machine {
+    qmp: Qmp,
+    pl011: TcpStream,
+    mini_uart: Option<TcpStream>,
+    /// Whether `cont` was answered.
+    running: bool,
+}
+
+impl Machine {
+    /// Connects to QMP and to the serial ports of a QEMU that waits,
+    /// started with `-S`. Any failure is `sim: start`, apart from a wrong
+    /// or late answer to `qmp_capabilities`, which is `sim: qmp`.
+    ///
+    /// Every connection is made, and the greeting read, within
+    /// `timing.connect`, counted once for all of them. `ports.qtest` is
+    /// not used: the spec attaches no qtest for a run. `ports.mini_uart`
+    /// of `None` gives a machine with two connections.
+    pub fn connect(ports: &crate::boot::Ports, timing: Timing) -> Result<Machine, SimError> {
+        let deadline = Instant::now() + timing.connect;
+        let qmp = Qmp::connect(ports.qmp, deadline, timing.answer)?;
+        let pl011 = dial(ports.pl011, deadline, "PL011 serial port")?;
+        let mini_uart = match ports.mini_uart {
+            Some(port) => Some(dial(port, deadline, "mini UART")?),
+            None => None,
+        };
+        Ok(Machine {
+            qmp,
+            pl011,
+            mini_uart,
+            running: false,
+        })
+    }
+
+    /// Sends `cont`. When it returns `Ok`, the machine runs. A closed
+    /// connection is `sim: start`, and an `error` answer or none in time
+    /// is `sim: qmp`.
+    pub fn cont(&mut self) -> Result<(), SimError> {
+        self.qmp
+            .command("cont")
+            .map_err(|f| f.into_sim(self.running))?;
+        self.running = true;
+        Ok(())
+    }
+
+    /// Writes bytes to the PL011, as a key or a line typed on the console.
+    /// A closed connection is `sim: died` once `cont` was answered, and
+    /// `sim: start` before.
+    pub fn send(&mut self, bytes: &[u8]) -> Result<(), SimError> {
+        let result = match peer_left(&self.pl011) {
+            true => Err(Fail::Closed("the PL011 serial port closed".into())),
+            false => self
+                .pl011
+                .write_all(bytes)
+                .and_then(|()| self.pl011.flush())
+                .map_err(|e| Fail::Closed(format!("the PL011 serial port: {e}"))),
+        };
+        result.map_err(|f| f.into_sim(self.running))
+    }
+
+    /// Sends `quit` and closes every connection. It reports nothing: the
+    /// caller stops the process itself.
+    pub fn quit(mut self) {
+        let _ = self.qmp.command("quit");
+        let _ = self.qmp.stream.shutdown(Shutdown::Both);
+        let _ = self.pl011.shutdown(Shutdown::Both);
+        if let Some(m) = &self.mini_uart {
+            let _ = m.shutdown(Shutdown::Both);
         }
     }
 }
