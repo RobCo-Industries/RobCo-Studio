@@ -21,7 +21,11 @@ pub enum Refusal {
     NotJson(String),
     /// An object gives these keys twice. Each is named once, in file order.
     KeyTwice(Vec<String>),
-    /// Every rule of the shape that the file breaks, in the order of the rules.
+    /// Every rule of the shape that the file breaks, in the Python reader's
+    /// order: unknown top keys, `suite`, `repositories`, unknown repositories,
+    /// then each of the six in the order of [`REPOSITORIES`]. The problems of
+    /// one repository come together: missing, no object, unknown keys,
+    /// `version`, `commit`.
     Shape(Vec<Problem>),
 }
 

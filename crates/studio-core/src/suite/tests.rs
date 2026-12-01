@@ -480,6 +480,25 @@ fn shape_problems_come_in_rule_order() {
 }
 
 #[test]
+fn shape_lists_one_repository_after_the_other() {
+    let text = with(
+        "\"RobCo-Core\": {\"version\": \"0.1.0\"",
+        "\"RobCo-Core\": {\"version\": \"0.1\"",
+    )
+    .replace(
+        ",\n    \"Deitrix\": {\"version\": \"0.1.0\", \"commit\": \"6666666666666666666666666666666666666666\"}",
+        "",
+    );
+    assert_eq!(
+        shape(&text),
+        vec![
+            Problem::Version("RobCo-Core"),
+            Problem::MissingRepository("Deitrix"),
+        ]
+    );
+}
+
+#[test]
 fn shape_names_the_repository() {
     let p = shape(&uos_commit(&"4".repeat(39)));
     assert!(p[0].to_string().contains("UOS"), "{}", p[0]);
