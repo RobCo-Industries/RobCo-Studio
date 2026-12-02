@@ -691,6 +691,9 @@ struct Folder {
     path: &'static str,
     /// The lowest and highest known kind the folder allows.
     kinds: (u32, u32),
+    /// Whether a folder right inside it is a stored tape, by "Stored tapes
+    /// of a terminal" in IMAGE_FORMAT.md.
+    tapes: bool,
 }
 
 /// The item folders, one per chain.
@@ -699,13 +702,22 @@ const FOLDERS: [Folder; 2] = [
         chain: Chain::Terminal,
         path: "UOS/HOLO",
         kinds: (4, 4),
+        tapes: true,
     },
     Folder {
         chain: Chain::Pipboy,
         path: "PIPBOY/HOLO",
         kinds: (0, 4),
+        tapes: false,
     },
 ];
+
+/// The kinds a tape folder allows: text. `TAPE.HTP` may also be a label.
+const TAPE_KINDS: (u32, u32) = (4, 4);
+/// The file name of the label of a stored tape, in any case.
+const TAPE_LABEL: &str = "TAPE.HTP";
+/// The kind of a label.
+const KIND_LABEL: u32 = 5;
 
 /// The highest known kind of a holotape item, the label.
 const KIND_KNOWN_MAX: u32 = 5;
@@ -716,8 +728,18 @@ const KIND_MAX: u32 = 255;
 enum What {
     /// An image of a row of [`ROWS`].
     Image(&'static Row),
-    /// A holotape item of a folder of [`FOLDERS`].
-    Item(&'static Folder),
+    /// A holotape item of a folder of [`FOLDERS`], or of one of its tape
+    /// folders.
+    Item(Place),
+}
+
+/// The folder that holds an item, and the kinds it allows there.
+struct Place {
+    /// The folder's path from the root, without the first `/`, in the
+    /// spelling of the card for a tape folder.
+    dir: String,
+    /// The lowest and highest known kind the place allows.
+    kinds: (u32, u32),
 }
 
 /// One file of the card's chain and its `image` verdict. It keeps only
@@ -792,10 +814,58 @@ fn images(copy: &mut [u8], entries: &[CardEntry], chain: Chain) -> Vec<CardFile>
         for entry in items {
             let name = &entry.path[folder.path.len() + 1..];
             let subject = format!("/{}/{name}", folder.path);
-            out.push(read_and_validate(copy, entry, subject, What::Item(folder)));
+            let place = Place {
+                dir: folder.path.into(),
+                kinds: folder.kinds,
+            };
+            out.push(read_and_validate(copy, entry, subject, What::Item(place)));
+        }
+        if !folder.tapes {
+            continue;
+        }
+        // The files of the tape folders come after the loose ones, by the
+        // bytes of the folder name, then by the bytes of the file name.
+        let mut taped: Vec<(&str, &CardEntry)> = entries
+            .iter()
+            .filter(|e| !e.is_dir)
+            .filter_map(|e| tape_of(&e.path, folder.path).map(|d| (d, e)))
+            .collect();
+        taped.sort_by(|a, b| {
+            (a.0.as_bytes(), a.1.path.as_bytes()).cmp(&(b.0.as_bytes(), b.1.path.as_bytes()))
+        });
+        for (tape, entry) in taped {
+            let name = &entry.path[folder.path.len() + tape.len() + 2..];
+            let dir = format!("{}/{tape}", folder.path);
+            let subject = format!("/{dir}/{name}");
+            let mut kinds = TAPE_KINDS;
+            if name.eq_ignore_ascii_case(TAPE_LABEL) {
+                kinds.1 = KIND_LABEL;
+            }
+            out.push(read_and_validate(
+                copy,
+                entry,
+                subject,
+                What::Item(Place { dir, kinds }),
+            ));
         }
     }
     out
+}
+
+/// The name of the tape folder when `path` is a `.HTP` file right inside a
+/// tape folder of `folder`. A tape folder is a folder right inside
+/// `folder` whose name is 1 to 8 characters from `A-Z`, `0-9`, `_` and
+/// `-`, in any case.
+fn tape_of<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
+    let head = path.get(..folder.len())?;
+    let rest = path.get(folder.len()..)?.strip_prefix('/')?;
+    let (tape, _) = rest.split_once('/')?;
+    let valid = (1..=8).contains(&tape.len())
+        && tape
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let inner = &path[..folder.len() + 1 + tape.len()];
+    (head.eq_ignore_ascii_case(folder) && valid && is_item_of(path, inner)).then_some(tape)
 }
 
 /// Whether `path` is a `.HTP` file right inside `folder`, in any case.
@@ -965,7 +1035,7 @@ fn validate(
             row.subtype
         )),
         What::Image(_) => None,
-        What::Item(folder) => {
+        What::Item(place) => {
             let k = kind.unwrap_or(u32::MAX);
             if (KIND_KNOWN_MAX + 1..=KIND_MAX).contains(&k) {
                 return match res {
@@ -976,8 +1046,8 @@ fn validate(
                     Ok(h) => (h, Ok(String::new())),
                 };
             }
-            (past_step_3 && !(folder.kinds.0..=folder.kinds.1).contains(&k))
-                .then(|| format!("bounds: kind {k} is not allowed in /{}", folder.path))
+            (past_step_3 && !(place.kinds.0..=place.kinds.1).contains(&k))
+                .then(|| format!("bounds: kind {k} is not allowed in /{}", place.dir))
         }
     };
     if let Some(b) = bounds {
