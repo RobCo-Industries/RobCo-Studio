@@ -152,7 +152,7 @@ It starts no process. `guard` starts QEMU and `boot` builds its command line, an
 | 11 | `version` is `MAJOR.MINOR.PATCH` in ASCII digits, at most `65535.255.255`. |
 | 12 | `commit` is 40 lower case hex digits. |
 
-A refusal is one of three kinds. `NotJson` breaks rule 1. `KeyTwice` breaks rule 2 and names each such key once. `Shape` lists every broken rule from 3 to 12 in the order of the Python tool: rules 3 to 7 in the order of the table, then each of the six repositories in turn, with rules 8 to 12 for that repository. The module carries the cases as its own tests until the pinned library holds the shared vector files. It has no error code in the command's table yet, because no command uses it. It has read only made-up manifests: no release has one yet.
+A refusal is one of three kinds. `NotJson` breaks rule 1. `KeyTwice` breaks rule 2 and names each such key once. `Shape` lists every broken rule from 3 to 12 in the order of the Python tool: rules 3 to 7 in the order of the table, then each of the six repositories in turn, with rules 8 to 12 for that repository. Its tests run every vector of the library's `tests/vectors/suite/` and compare with what each vector says: accepted, or refused with its count of broken rules. Its own rows hold only the cases no vector has. It has no error code in the command's table yet, because no command uses it. It has read only made-up manifests: no release has one yet.
 
 #### card
 
