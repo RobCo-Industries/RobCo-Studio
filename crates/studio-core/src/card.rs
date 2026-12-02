@@ -30,10 +30,21 @@ pub enum Check {
     Commits,
     /// The sums file holds the right SHA-256 of the card.
     Sums,
+    /// A boot: one stage of the chain started in its place.
+    Stage,
+    /// A boot: the last line of the chain came.
+    End,
+    /// A boot: each marker of the Events table came from a stage its row
+    /// names.
+    Marker,
+    /// A boot: no stage printed a fault, a shell or a halt.
+    Clean,
+    /// A boot: one input exchange held.
+    Input,
 }
 
 impl Check {
-    /// Every check, in the order of the spec's table.
+    /// Every check of a card, in the order of the spec's table.
     pub const ALL: [Check; 9] = [
         Check::Layout,
         Check::Chain,
@@ -44,6 +55,16 @@ impl Check {
         Check::Version,
         Check::Commits,
         Check::Sums,
+    ];
+
+    /// Every check of a boot, in the order of the spec's table "Checks of
+    /// a boot". They come after the checks of [`Check::ALL`].
+    pub const BOOT: [Check; 5] = [
+        Check::Stage,
+        Check::End,
+        Check::Marker,
+        Check::Clean,
+        Check::Input,
     ];
 
     /// The word of the spec, such as `layout`.
@@ -58,6 +79,11 @@ impl Check {
             Check::Version => "version",
             Check::Commits => "commits",
             Check::Sums => "sums",
+            Check::Stage => "stage",
+            Check::End => "end",
+            Check::Marker => "marker",
+            Check::Clean => "clean",
+            Check::Input => "input",
         }
     }
 }

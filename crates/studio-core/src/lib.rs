@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 pub mod boot;
+pub mod bootcheck;
 pub mod card;
 pub mod child_env;
 pub mod codes;
