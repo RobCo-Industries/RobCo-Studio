@@ -577,3 +577,261 @@ fn lines_no_stage_printed_in_the_form_of_a_marker() {
     assert_eq!(find(&j, Check::Marker, "").detail, rom);
     assert_eq!(find(&j, Check::Stage, "pipos").state, State::Held);
 }
+
+/// Feeds lines with the exchanges asked for.
+fn feed_input(chain: Chain, lines: &[String]) -> Fed {
+    feed(chain, true, lines)
+}
+
+/// The terminal log with the BIOS exchange answered, by the spec's text.
+fn terminal_with_key() -> Vec<String> {
+    let lines = log(TERMINAL);
+    let mut out = lines.clone();
+    let end = at(&lines, "ev=key_window_end");
+    out.splice(
+        end..=end,
+        [
+            "@RC stage=bios ev=shell_request source=console",
+            "@RC stage=bios ev=key_window_end key=1",
+            "@RC stage=bios ev=shell reason=key available=1",
+            "RETROS> CONTINUE",
+            "@RC stage=bios ev=shell_cmd name=continue rc=0",
+        ]
+        .map(String::from),
+    );
+    out
+}
+
+fn sent_at<'a>(fed: &'a Fed, lines: &[String], needle: &str) -> &'a [u8] {
+    let i = at(lines, needle);
+    fed.sent
+        .iter()
+        .find(|(at, _)| *at == i)
+        .map(|(_, b)| b.as_slice())
+        .unwrap_or_else(|| panic!("nothing sent at {needle}"))
+}
+
+#[test]
+fn the_bios_exchange_sends_a_key_and_continue() {
+    let lines = terminal_with_key();
+    let fed = feed_input(Chain::Terminal, &lines);
+    assert_eq!(sent_at(&fed, &lines, "ev=key_window ms="), BIOS_KEY);
+    assert_eq!(sent_at(&fed, &lines, "ev=shell reason=key"), BIOS_CONTINUE);
+    let j = fed.judge.finish(Some(Cut::TimeLimit));
+    let v = find(&j, Check::Input, "bios");
+    assert_eq!((v.state, v.detail.as_str()), (State::Held, ""));
+    assert_eq!(find(&j, Check::Clean, "").state, State::Held);
+}
+
+#[test]
+fn the_bios_exchange_does_not_run_when_the_window_is_closed() {
+    let lines = log(TERMINAL);
+    let lines = swap(
+        &lines,
+        "ev=key_window ms=",
+        "@RC stage=bios ev=key_window ms=0",
+    );
+    let fed = feed_input(Chain::Terminal, &lines);
+    assert!(
+        fed.sent
+            .iter()
+            .all(|(i, _)| *i > at(&lines, "stage=uos ev=ready"))
+    );
+    let j = fed.judge.finish(Some(Cut::TimeLimit));
+    let v = find(&j, Check::Input, "bios");
+    assert_eq!(
+        (v.state, v.detail.as_str()),
+        (State::NotRun, "key window closed")
+    );
+}
+
+#[test]
+fn the_bios_exchange_does_not_run_when_the_key_came_late() {
+    // The real log: the window was open, and no key came in it.
+    let lines = log(TERMINAL);
+    let fed = feed_input(Chain::Terminal, &lines);
+    assert_eq!(sent_at(&fed, &lines, "ev=key_window ms="), BIOS_KEY);
+    assert!(!fed.sent.iter().any(|(_, b)| b == BIOS_CONTINUE));
+    let j = fed.judge.finish(Some(Cut::TimeLimit));
+    let v = find(&j, Check::Input, "bios");
+    assert_eq!(
+        (v.state, v.detail.as_str()),
+        (State::NotRun, "key came late")
+    );
+    assert_eq!(find(&j, Check::Clean, "").state, State::Held);
+}
+
+#[test]
+fn the_bios_exchange_fails_on_a_line_out_of_order() {
+    let lines = swap(
+        &terminal_with_key(),
+        "ev=shell reason=key",
+        "@RC stage=bios ev=shell reason=crc available=1",
+    );
+    let fed = feed_input(Chain::Terminal, &lines);
+    assert_eq!(fed.ended_at, Some(at(&lines, "ev=shell reason=crc")));
+    let j = fed.judge.finish(None);
+    let v = find(&j, Check::Input, "bios");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(
+        v.detail,
+        "expected shell reason=key, read @RC stage=bios ev=shell reason=crc available=1"
+    );
+    assert_eq!(find(&j, Check::Clean, "").state, State::Failed);
+    assert_eq!(find(&j, Check::Input, "uos").state, State::NotRun);
+}
+
+#[test]
+fn with_input_only_the_shell_of_the_exchange_is_clean() {
+    let lines = put(
+        &terminal_with_key(),
+        "stage=bios ev=jump",
+        "@RC stage=bios ev=shell reason=key available=1",
+    );
+    let fed = feed_input(Chain::Terminal, &lines);
+    let j = fed.judge.finish(None);
+    let v = find(&j, Check::Clean, "");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(v.detail, "@RC stage=bios ev=shell reason=key available=1");
+    assert_eq!(find(&j, Check::Input, "bios").state, State::Held);
+    // Without input, the shell of the exchange fails `clean` too.
+    let j = feed(Chain::Terminal, false, &terminal_with_key())
+        .judge
+        .finish(None);
+    assert_eq!(find(&j, Check::Clean, "").state, State::Failed);
+}
+
+#[test]
+fn the_bios_exchange_fails_when_the_last_line_came_first() {
+    let lines: Vec<String> = log(TERMINAL)
+        .into_iter()
+        .filter(|l| !l.contains("ev=key_window"))
+        .collect();
+    let j = feed_input(Chain::Terminal, &lines)
+        .judge
+        .finish(Some(Cut::TimeLimit));
+    let v = find(&j, Check::Input, "bios");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(v.detail, "the last line of the chain came first");
+}
+
+#[test]
+fn a_cut_during_the_bios_exchange_fails_it_and_one_before_it_does_not_run_it() {
+    let lines = terminal_with_key();
+    let during = &lines[..at(&lines, "ev=shell reason=key")];
+    let j = feed_input(Chain::Terminal, during)
+        .judge
+        .finish(Some(Cut::TimeLimit));
+    let v = find(&j, Check::Input, "bios");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(v.detail, "the boot ended during the exchange");
+    assert_eq!(j.case, Case::Failed);
+    let before = &lines[..at(&lines, "ev=key_window ms=")];
+    let j = feed_input(Chain::Terminal, before)
+        .judge
+        .finish(Some(Cut::TimeLimit));
+    assert_eq!(states(&j)[6..], ["input bios not run", "input uos not run"]);
+    assert_eq!(j.case, Case::TimeLimit);
+}
+
+/// The terminal log with both exchanges answered, up to the `login` line
+/// that ends the UOS exchange, which is `result`.
+fn terminal_with_login(result: &str) -> Vec<String> {
+    let mut lines = terminal_with_key();
+    lines.push("@RC stage=uos ev=login state=pass rc=0".to_string());
+    lines.push("@RC stage=uos ev=login state=check".to_string());
+    lines.push(result.to_string());
+    lines
+}
+
+fn bad_login() -> String {
+    let name = std::str::from_utf8(&UOS_NAME[..UOS_NAME.len() - 1]).unwrap();
+    format!(
+        "@RC stage=uos ev=login user={name} result=bad left=2 steps=1 ticks=1 us=1 maxstep_us=1"
+    )
+}
+
+#[test]
+fn the_uos_exchange_sends_a_name_and_a_password() {
+    let lines = terminal_with_login(&bad_login());
+    let fed = feed_input(Chain::Terminal, &lines);
+    assert_eq!(sent_at(&fed, &lines, "ev=login state=user rc=0"), UOS_NAME);
+    assert_eq!(
+        sent_at(&fed, &lines, "ev=login state=pass rc=0"),
+        UOS_PASSWORD
+    );
+    assert_eq!(fed.sent.len(), 4);
+    assert_eq!(fed.ended_at, Some(lines.len() - 1));
+    let j = fed.judge.finish(None);
+    assert_eq!(
+        states(&j),
+        [
+            "stage bios held",
+            "stage bootagent held",
+            "stage uos held",
+            "end uos held",
+            "marker  held",
+            "clean  held",
+            "input bios held",
+            "input uos held",
+        ]
+    );
+    assert_eq!(j.case, Case::Held);
+}
+
+#[test]
+fn the_uos_exchange_fails_on_another_answer() {
+    let name = std::str::from_utf8(&UOS_NAME[..UOS_NAME.len() - 1]).unwrap();
+    for result in [
+        format!("@RC stage=uos ev=login user={name} result=ok left=3"),
+        "@RC stage=uos ev=login user=GUEST result=bad left=2".to_string(),
+    ] {
+        let lines = terminal_with_login(&result);
+        let fed = feed_input(Chain::Terminal, &lines);
+        assert_eq!(fed.ended_at, Some(lines.len() - 1));
+        let j = fed.judge.finish(None);
+        let v = find(&j, Check::Input, "uos");
+        assert_eq!(v.state, State::Failed);
+        assert_eq!(
+            v.detail,
+            format!("expected user={name} result=bad, read {result}")
+        );
+        assert_eq!(j.case, Case::Failed);
+    }
+}
+
+#[test]
+fn the_uos_exchange_does_not_begin_on_another_screen() {
+    let lines = swap(
+        &terminal_with_login(&bad_login()),
+        "stage=uos ev=ready",
+        "@RC stage=uos ev=ready screen=first card=ok rtc=0 banner=51",
+    );
+    let fed = feed_input(Chain::Terminal, &lines);
+    assert_eq!(fed.ended_at, Some(at(&lines, "stage=uos ev=ready")));
+    let j = fed.judge.finish(None);
+    let v = find(&j, Check::Input, "uos");
+    assert_eq!(
+        (v.state, v.detail.as_str()),
+        (State::NotRun, "a check failed first")
+    );
+    assert_eq!(find(&j, Check::Input, "bios").state, State::Held);
+}
+
+#[test]
+fn a_cut_after_the_last_line_fails_the_uos_exchange() {
+    let lines = terminal_with_key();
+    let ready = &lines[..=at(&lines, "stage=uos ev=ready")];
+    let j = feed_input(Chain::Terminal, ready)
+        .judge
+        .finish(Some(Cut::TimeLimit));
+    let v = find(&j, Check::Input, "uos");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(v.detail, "the boot ended before the exchange began");
+    assert_eq!(j.case, Case::Failed);
+    let j = feed_input(Chain::Terminal, &lines)
+        .judge
+        .finish(Some(Cut::Machine));
+    let v = find(&j, Check::Input, "uos");
+    assert_eq!(v.detail, "the boot ended during the exchange");
+}

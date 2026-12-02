@@ -14,6 +14,11 @@
 use crate::card::{Chain, Check, State, Verdict};
 use crate::serial::{self, Kind, Marker};
 
+mod exchange;
+
+pub use exchange::{BIOS_CONTINUE, BIOS_KEY, UOS_NAME, UOS_PASSWORD};
+use exchange::{Exchange, Status};
+
 /// Who else may print an event, beside the stages of its row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Also {
@@ -291,6 +296,8 @@ pub struct Judge {
     marker_failed: Option<String>,
     /// The first line that failed `clean`.
     clean_failed: Option<String>,
+    /// The exchanges, in the order of [`exchanges`]. Empty without input.
+    exchanges: Vec<Exchange>,
     /// The boot ended at a line.
     ended: bool,
 }
@@ -315,6 +322,11 @@ impl Judge {
             end_failed: None,
             marker_failed: None,
             clean_failed: None,
+            exchanges: match (input, chain) {
+                (false, _) => Vec::new(),
+                (true, Chain::Terminal) => Exchange::terminal(),
+                (true, Chain::Pipboy) => Exchange::pipboy(),
+            },
             ended: false,
         }
     }
@@ -336,19 +348,46 @@ impl Judge {
             Kind::Marker(m) => Some(m),
             _ => None,
         };
+        let mut send = Vec::new();
+        let mut shell = false;
+        let last = self.last;
+        for ex in &mut self.exchanges {
+            let out = ex.line(marker, line, last);
+            send.extend(out.send);
+            shell |= out.shell;
+        }
         if let Some(m) = marker {
             self.stage_line(m, line);
             let bad_marker = self.marker_line(m, line);
-            let bad_clean = self.clean_line(m, line);
+            let bad_clean = self.clean_line(m, line, shell);
             if bad_marker || bad_clean {
                 self.ended = true;
             }
         }
         if !self.last && self.end_line(marker, line) {
+            if self.end_failed.is_some() {
+                self.ended = true;
+            } else {
+                // Only the last exchange may run on after the last line.
+                let before = self.exchanges.len().saturating_sub(1);
+                for ex in self.exchanges.iter_mut().take(before) {
+                    ex.fail("the last line of the chain came first");
+                }
+            }
+        }
+        if self.last
+            && self
+                .exchanges
+                .last()
+                .is_none_or(|ex| matches!(ex.status(), Status::Done(..)))
+        {
             self.ended = true;
         }
+        if self.ended {
+            send.clear();
+        }
         Step {
-            send: Vec::new(),
+            send,
             ended: self.ended,
         }
     }
@@ -423,10 +462,11 @@ impl Judge {
     }
 
     /// Whether this marker fails `clean`: one of the six events of a fault,
-    /// a shell or a halt.
-    fn clean_line(&mut self, m: &Marker<'_>, line: &[u8]) -> bool {
+    /// a shell or a halt. `shell` is set for the `shell` marker of the BIOS
+    /// exchange, which `clean` allows.
+    fn clean_line(&mut self, m: &Marker<'_>, line: &[u8], shell: bool) -> bool {
         let Some(ev) = m.ev() else { return false };
-        if !CLEAN.iter().any(|c| c.as_bytes() == ev) {
+        if shell || !CLEAN.iter().any(|c| c.as_bytes() == ev) {
             return false;
         }
         if self.clean_failed.is_none() {
@@ -503,6 +543,26 @@ impl Judge {
                 None => verdict(check, "", State::Held, ""),
             });
         }
+        if self.input {
+            for (ex, subject) in self.exchanges.iter().zip(exchanges(self.chain)) {
+                verdicts.push(match ex.status() {
+                    Status::Done(state, d) => verdict(Check::Input, subject, *state, d.clone()),
+                    Status::Running => verdict(
+                        Check::Input,
+                        subject,
+                        State::Failed,
+                        "the boot ended during the exchange",
+                    ),
+                    Status::Waiting if self.last => verdict(
+                        Check::Input,
+                        subject,
+                        State::Failed,
+                        "the boot ended before the exchange began",
+                    ),
+                    Status::Waiting => verdict(Check::Input, subject, State::NotRun, why),
+                });
+            }
+        }
         let case = if verdicts.iter().any(|v| v.state == State::Failed) {
             Case::Failed
         } else {
@@ -512,7 +572,6 @@ impl Judge {
                 None => Case::Held,
             }
         };
-        let _ = self.input;
         Judgement { verdicts, case }
     }
 }

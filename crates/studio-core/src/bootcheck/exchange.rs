@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The input exchanges of "Console input a tool may rely on" in
+//! `BOOT_PROTOCOL.md`, each a small state machine: what it waits for, what
+//! it sends, what it then reads, and the cases of "Exchanges that do not
+//! run" in `STUDIO_CLI.md`.
+
+use crate::card::State;
+use crate::serial::{self, Marker};
+
+/// The byte of the BIOS exchange: one printable ASCII byte.
+pub const BIOS_KEY: &[u8] = b"k";
+
+/// The command of the BIOS exchange and its line end.
+pub const BIOS_CONTINUE: &[u8] = b"CONTINUE\r";
+
+/// The user name of the UOS exchange and its line end. It is no user of
+/// a card: 1 to 16 upper-case letters and digits.
+pub const UOS_NAME: &[u8] = b"ZQ0NOUSER\r";
+
+/// The password of the UOS exchange and its line end.
+pub const UOS_PASSWORD: &[u8] = b"wrong\r";
+
+/// How an exchange stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Status {
+    /// It waits for its first line.
+    Waiting,
+    /// Its first line came, and it waits for the next.
+    Running,
+    /// It ended: held, failed or not run, with the detail.
+    Done(State, String),
+}
+
+/// What an exchange does with one line.
+#[derive(Debug, Default)]
+pub(super) struct Out {
+    /// Bytes to send now.
+    pub send: Vec<u8>,
+    /// The line is the `shell` marker of the BIOS exchange, which `clean`
+    /// allows.
+    pub shell: bool,
+}
+
+/// The steps of the BIOS exchange after its key went out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Bios {
+    Wait,
+    Request,
+    WindowEnd,
+    Shell,
+    Continue,
+}
+
+impl Bios {
+    /// The line this step waits for, as the spec writes it.
+    fn expected(self) -> &'static str {
+        match self {
+            Bios::Wait => "key_window",
+            Bios::Request => "shell_request source=console",
+            Bios::WindowEnd => "key_window_end key=1",
+            Bios::Shell => "shell reason=key",
+            Bios::Continue => "shell_cmd name=continue rc=0",
+        }
+    }
+}
+
+/// The events of the BIOS exchange. Any of them out of order fails it.
+const BIOS_EVENTS: [&[u8]; 6] = [
+    b"key_window",
+    b"shell_request",
+    b"key_window_end",
+    b"shell",
+    b"shell_cmd",
+    b"jump",
+];
+
+/// The steps of the UOS exchange.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Uos {
+    User,
+    Pass,
+    Result,
+}
+
+/// One exchange of a chain.
+#[derive(Debug, Clone)]
+pub(super) enum Exchange {
+    /// The key window of RETROS-BIOS.
+    Bios { step: Bios, status: Status },
+    /// A refused login of UOS.
+    Uos { step: Uos, status: Status },
+}
+
+impl Exchange {
+    /// The exchanges of the terminal chain, in order.
+    pub fn terminal() -> Vec<Exchange> {
+        vec![
+            Exchange::Bios {
+                step: Bios::Wait,
+                status: Status::Waiting,
+            },
+            Exchange::Uos {
+                step: Uos::User,
+                status: Status::Waiting,
+            },
+        ]
+    }
+
+    /// The exchanges of the Pip-Boy chain.
+    pub fn pipboy() -> Vec<Exchange> {
+        Vec::new()
+    }
+
+    /// How the exchange stands.
+    pub fn status(&self) -> &Status {
+        match self {
+            Exchange::Bios { status, .. } | Exchange::Uos { status, .. } => status,
+        }
+    }
+
+    /// Ends an exchange that has not ended, as failed.
+    pub fn fail(&mut self, why: &str) {
+        let status = match self {
+            Exchange::Bios { status, .. } | Exchange::Uos { status, .. } => status,
+        };
+        if !matches!(status, Status::Done(..)) {
+            *status = Status::Done(State::Failed, why.to_string());
+        }
+    }
+
+    /// Takes one line, with its marker when it is one. `last` is set once
+    /// the last line of the chain came, before this line.
+    pub fn line(&mut self, m: Option<&Marker<'_>>, line: &[u8], last: bool) -> Out {
+        match self {
+            Exchange::Bios { step, status } => bios(step, status, m, line),
+            // The login screen opens only after the last line of the chain.
+            Exchange::Uos { step, status } if last => uos(step, status, m, line),
+            Exchange::Uos { .. } => Out::default(),
+        }
+    }
+}
+
+fn bios(step: &mut Bios, status: &mut Status, m: Option<&Marker<'_>>, line: &[u8]) -> Out {
+    let mut out = Out::default();
+    let Some(m) = m else { return out };
+    if matches!(status, Status::Done(..)) {
+        return out;
+    }
+    let ev = m.ev().unwrap_or_default();
+    let is = |key: &str, value: &[u8]| m.get(key) == Some(value);
+    if m.stage() != Some(b"bios".as_slice()) {
+        if *status == Status::Running {
+            *status = fail(*step, line);
+        }
+        return out;
+    }
+    match (*step, ev) {
+        (Bios::Wait, b"key_window") => match m.get("ms") {
+            Some(b"0") => {
+                *status = Status::Done(State::NotRun, "key window closed".to_string());
+            }
+            Some(ms) if !ms.is_empty() && ms.iter().all(u8::is_ascii_digit) => {
+                out.send = BIOS_KEY.to_vec();
+                *step = Bios::Request;
+                *status = Status::Running;
+            }
+            _ => *status = fail(*step, line),
+        },
+        (Bios::Wait, _) => {}
+        (Bios::Request, b"key_window_end") if is("key", b"0") => {
+            *status = Status::Done(State::NotRun, "key came late".to_string());
+        }
+        (Bios::Request, b"shell_request") if is("source", b"console") => {
+            *step = Bios::WindowEnd;
+        }
+        (Bios::WindowEnd, b"key_window_end") if is("key", b"1") => *step = Bios::Shell,
+        (Bios::Shell, b"shell") if is("reason", b"key") => {
+            out.send = BIOS_CONTINUE.to_vec();
+            out.shell = true;
+            *step = Bios::Continue;
+        }
+        (Bios::Continue, b"shell_cmd") if is("name", b"continue") && is("rc", b"0") => {
+            *status = Status::Done(State::Held, String::new());
+        }
+        (_, ev) if BIOS_EVENTS.contains(&ev) => *status = fail(*step, line),
+        _ => {}
+    }
+    out
+}
+
+/// A failed exchange that waited for the line of `step` and read `line`.
+fn fail(step: Bios, line: &[u8]) -> Status {
+    Status::Done(
+        State::Failed,
+        format!("expected {}, read {}", step.expected(), serial::text(line)),
+    )
+}
+
+fn uos(step: &mut Uos, status: &mut Status, m: Option<&Marker<'_>>, line: &[u8]) -> Out {
+    let mut out = Out::default();
+    let Some(m) = m else { return out };
+    if matches!(status, Status::Done(..))
+        || m.stage() != Some(b"uos".as_slice())
+        || m.ev() != Some(b"login".as_slice())
+    {
+        return out;
+    }
+    let is = |key: &str, value: &[u8]| m.get(key) == Some(value);
+    match *step {
+        Uos::User if is("state", b"user") && is("rc", b"0") => {
+            out.send = UOS_NAME.to_vec();
+            *step = Uos::Pass;
+            *status = Status::Running;
+        }
+        Uos::Pass if is("state", b"pass") && is("rc", b"0") => {
+            out.send = UOS_PASSWORD.to_vec();
+            *step = Uos::Result;
+        }
+        Uos::Result if m.get("result").is_some() => {
+            let name = UOS_NAME.strip_suffix(b"\r").unwrap_or(UOS_NAME);
+            *status = if is("user", name) && is("result", b"bad") {
+                Status::Done(State::Held, String::new())
+            } else {
+                Status::Done(
+                    State::Failed,
+                    format!(
+                        "expected user={} result=bad, read {}",
+                        serial::text(name),
+                        serial::text(line)
+                    ),
+                )
+            };
+        }
+        _ => {}
+    }
+    out
+}
