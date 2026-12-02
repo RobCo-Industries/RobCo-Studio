@@ -15,9 +15,11 @@ use crate::card::{Chain, Check, State, Verdict};
 use crate::serial::{self, Kind, Marker};
 
 mod exchange;
+mod login;
 
-pub use exchange::{BIOS_CONTINUE, BIOS_KEY, PIPOS_TAB, UOS_NAME, UOS_PASSWORD};
+pub use exchange::{BIOS_CONTINUE, BIOS_KEY, PIPOS_TAB};
 use exchange::{DEITRIX_READY, Exchange, Status};
+pub use login::{BadLogin, Login, random_login};
 
 /// Who else may print an event, beside the stages of its row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,11 +303,20 @@ pub struct Judge {
 
 impl Judge {
     /// A judge for a boot of `chain`. With `input` it runs the exchanges of
-    /// "Console input a tool may rely on".
-    pub fn new(chain: Chain, input: bool) -> Self {
-        Self {
+    /// "Console input a tool may rely on", and the refused login of UOS
+    /// sends that name and password. [`random_login`] makes one.
+    ///
+    /// # Errors
+    ///
+    /// [`BadLogin`] when the login is not of the form the spec gives, for
+    /// either chain.
+    pub fn new(chain: Chain, input: Option<&Login>) -> Result<Self, BadLogin> {
+        if let Some(login) = input {
+            login.check()?;
+        }
+        Ok(Self {
             chain,
-            input,
+            input: input.is_some(),
             stages: stages(chain)
                 .iter()
                 .map(|&name| Stage {
@@ -320,12 +331,12 @@ impl Judge {
             marker_failed: None,
             clean_failed: None,
             exchanges: match (input, chain) {
-                (false, _) => Vec::new(),
-                (true, Chain::Terminal) => Exchange::terminal(),
-                (true, Chain::Pipboy) => Exchange::pipboy(),
+                (None, _) => Vec::new(),
+                (Some(login), Chain::Terminal) => Exchange::terminal(login),
+                (Some(_), Chain::Pipboy) => Exchange::pipboy(),
             },
             ended: false,
-        }
+        })
     }
 
     /// Whether the boot ended at a line. Every later line is ignored.

@@ -121,8 +121,8 @@ struct Fed {
 }
 
 /// Feeds lines to a judge until it says the boot ended.
-fn feed(chain: Chain, input: bool, lines: &[String]) -> Fed {
-    let mut judge = Judge::new(chain, input);
+fn feed(chain: Chain, input: Option<&Login>, lines: &[String]) -> Fed {
+    let mut judge = Judge::new(chain, input).expect("a login of the spec's form");
     let mut sent = Vec::new();
     let mut ended_at = None;
     for (i, l) in lines.iter().enumerate() {
@@ -158,13 +158,13 @@ fn find<'a>(j: &'a Judgement, check: Check, subject: &str) -> &'a Verdict {
 }
 
 fn judged(chain: Chain, lines: &[String], cut: Option<Cut>) -> Judgement {
-    feed(chain, false, lines).judge.finish(cut)
+    feed(chain, None, lines).judge.finish(cut)
 }
 
 #[test]
 fn the_real_terminal_log_holds_every_check() {
     let lines = log(TERMINAL);
-    let fed = feed(Chain::Terminal, false, &lines);
+    let fed = feed(Chain::Terminal, None, &lines);
     assert!(fed.sent.is_empty());
     // The log goes on one line past the last line of the chain.
     assert_eq!(fed.ended_at, Some(at(&lines, "stage=uos ev=ready")));
@@ -187,7 +187,7 @@ fn the_real_terminal_log_holds_every_check() {
 #[test]
 fn the_real_pipboy_log_holds_every_check() {
     let lines = log(PIPBOY);
-    let fed = feed(Chain::Pipboy, false, &lines);
+    let fed = feed(Chain::Pipboy, None, &lines);
     assert!(fed.sent.is_empty());
     assert_eq!(fed.ended_at, Some(lines.len() - 1));
     let j = fed.judge.finish(None);
@@ -288,7 +288,7 @@ fn a_ready_with_another_screen_fails_end_at_that_line() {
         "@RC stage=uos ev=ready card=ok",
     ] {
         let first = swap(&lines, "stage=uos ev=ready", with);
-        let fed = feed(Chain::Terminal, false, &first);
+        let fed = feed(Chain::Terminal, None, &first);
         assert_eq!(fed.ended_at, Some(at(&first, "stage=uos ev=ready")));
         let j = fed.judge.finish(None);
         let v = find(&j, Check::End, "uos");
@@ -311,7 +311,7 @@ fn a_log_cut_before_its_last_line_ends_by_the_cut() {
         ),
         (Cut::Machine, Case::Machine, "QEMU failed first"),
     ] {
-        let fed = feed(Chain::Terminal, false, cut);
+        let fed = feed(Chain::Terminal, None, cut);
         assert_eq!(fed.ended_at, None);
         let j = fed.judge.finish(Some(by));
         assert_eq!(
@@ -424,7 +424,7 @@ fn a_check_before_the_boot_that_failed_runs_no_check_of_the_boot() {
 /// and checks that the boot ended at that line.
 fn with_line(chain: Chain, lines: &[String], needle: &str, line: &str) -> Judgement {
     let lines = put(lines, needle, line);
-    let fed = feed(chain, false, &lines);
+    let fed = feed(chain, None, &lines);
     assert_eq!(fed.ended_at, Some(at(&lines, needle) - 1), "{line}");
     fed.judge.finish(None)
 }
@@ -451,7 +451,7 @@ fn the_first_bad_marker_is_the_detail() {
         "@RC stage=pipos ev=login state=user rc=0",
     );
     let lines = put(&lines, "deitrix: ready", "@RC stage=pipos ev=tool name=x");
-    let fed = feed(Chain::Pipboy, false, &lines);
+    let fed = feed(Chain::Pipboy, None, &lines);
     let j = fed.judge.finish(None);
     assert_eq!(
         find(&j, Check::Marker, "").detail,
@@ -466,7 +466,7 @@ fn an_event_outside_the_table_is_ignored() {
         "stage=uos ev=ready",
         "@RC stage=nobody ev=something_new key=1",
     );
-    let fed = feed(Chain::Terminal, false, &lines);
+    let fed = feed(Chain::Terminal, None, &lines);
     assert_eq!(fed.judge.finish(None).case, Case::Held);
 }
 
@@ -490,7 +490,7 @@ fn the_extra_printers_of_three_rows() {
         ("@RC stage=bios ev=screen fb=0 console=0", false),
     ] {
         let lines = put(&lines, "stage=uos ev=ready", line);
-        let j = feed(Chain::Terminal, false, &lines).judge.finish(None);
+        let j = feed(Chain::Terminal, None, &lines).judge.finish(None);
         let want = if holds { State::Held } else { State::Failed };
         assert_eq!(find(&j, Check::Marker, "").state, want, "{line}");
     }
@@ -564,7 +564,7 @@ fn lines_no_stage_printed_in_the_form_of_a_marker() {
         "@RC stage=runner ev=done result=config rc=-2 why=open",
     ] {
         let lines = put(&lines, "deitrix: ready", line);
-        let j = feed(Chain::Pipboy, false, &lines).judge.finish(None);
+        let j = feed(Chain::Pipboy, None, &lines).judge.finish(None);
         assert_eq!(j.case, Case::Held, "{line}");
     }
     // Any other line that holds `@RC ` is a marker, wherever it starts. A
@@ -580,7 +580,61 @@ fn lines_no_stage_printed_in_the_form_of_a_marker() {
 
 /// Feeds lines with the exchanges asked for.
 fn feed_input(chain: Chain, lines: &[String]) -> Fed {
-    feed(chain, true, lines)
+    feed(chain, Some(&test_login()), lines)
+}
+
+/// The login the input tests give the judge.
+fn test_login() -> Login {
+    Login {
+        name: "TESTNAME7".to_string(),
+        password: "pw: x~7".to_string(),
+    }
+}
+
+#[test]
+fn a_login_of_another_form_is_refused_when_the_judge_is_made() {
+    let ok = test_login();
+    for (name, password) in [
+        ("ABCDEFGHIJKLMNOPQ", "pw"),
+        ("TESTname", "pw"),
+        ("", "pw"),
+        ("TEST", ""),
+        ("TEST", "pw\x07"),
+        ("TEST", "\u{e9}"),
+        ("TEST", &"p".repeat(33)),
+    ] {
+        let login = Login {
+            name: name.to_string(),
+            password: password.to_string(),
+        };
+        for chain in [Chain::Terminal, Chain::Pipboy] {
+            assert!(
+                Judge::new(chain, Some(&login)).is_err(),
+                "{name:?} {password:?}"
+            );
+        }
+    }
+    for (name, password) in [("A", "p"), ("ABCDEFGHIJKLMNOP", &"~".repeat(32)[..])] {
+        let login = Login {
+            name: name.to_string(),
+            password: password.to_string(),
+        };
+        assert!(Judge::new(Chain::Terminal, Some(&login)).is_ok());
+    }
+    assert!(Judge::new(Chain::Terminal, Some(&ok)).is_ok());
+    assert!(Judge::new(Chain::Terminal, None).is_ok());
+}
+
+#[test]
+fn a_random_login_has_the_spec_form_and_changes() {
+    let a = random_login();
+    let b = random_login();
+    assert_ne!(a.name, b.name);
+    for l in [&a, &b] {
+        assert_eq!(l.name.len(), 16);
+        assert_eq!(l.password.len(), 32);
+        assert!(Judge::new(Chain::Terminal, Some(l)).is_ok(), "{l:?}");
+    }
 }
 
 /// The terminal log with the BIOS exchange answered, by the spec's text.
@@ -695,7 +749,7 @@ fn with_input_only_the_shell_of_the_exchange_is_clean() {
     assert_eq!(v.detail, "@RC stage=bios ev=shell reason=key available=1");
     assert_eq!(find(&j, Check::Input, "bios").state, State::Held);
     // Without input, the shell of the exchange fails `clean` too.
-    let j = feed(Chain::Terminal, false, &terminal_with_key())
+    let j = feed(Chain::Terminal, None, &terminal_with_key())
         .judge
         .finish(None);
     assert_eq!(find(&j, Check::Clean, "").state, State::Failed);
@@ -745,7 +799,7 @@ fn terminal_with_login(result: &str) -> Vec<String> {
 }
 
 fn bad_login() -> String {
-    let name = std::str::from_utf8(&UOS_NAME[..UOS_NAME.len() - 1]).unwrap();
+    let name = test_login().name;
     format!(
         "@RC stage=uos ev=login user={name} result=bad left=2 steps=1 ticks=1 us=1 maxstep_us=1"
     )
@@ -755,10 +809,13 @@ fn bad_login() -> String {
 fn the_uos_exchange_sends_a_name_and_a_password() {
     let lines = terminal_with_login(&bad_login());
     let fed = feed_input(Chain::Terminal, &lines);
-    assert_eq!(sent_at(&fed, &lines, "ev=login state=user rc=0"), UOS_NAME);
+    assert_eq!(
+        sent_at(&fed, &lines, "ev=login state=user rc=0"),
+        b"TESTNAME7\r"
+    );
     assert_eq!(
         sent_at(&fed, &lines, "ev=login state=pass rc=0"),
-        UOS_PASSWORD
+        b"pw: x~7\r"
     );
     assert_eq!(fed.sent.len(), 4);
     assert_eq!(fed.ended_at, Some(lines.len() - 1));
@@ -781,7 +838,7 @@ fn the_uos_exchange_sends_a_name_and_a_password() {
 
 #[test]
 fn the_uos_exchange_fails_on_another_answer() {
-    let name = std::str::from_utf8(&UOS_NAME[..UOS_NAME.len() - 1]).unwrap();
+    let name = test_login().name;
     for result in [
         format!("@RC stage=uos ev=login user={name} result=ok left=3"),
         "@RC stage=uos ev=login user=GUEST result=bad left=2".to_string(),

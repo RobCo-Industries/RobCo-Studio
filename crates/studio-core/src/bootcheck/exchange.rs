@@ -5,6 +5,7 @@
 //! it sends, what it then reads, and the cases of "Exchanges that do not
 //! run" in `STUDIO_CLI.md`.
 
+use super::Login;
 use crate::card::State;
 use crate::serial::{self, Marker};
 
@@ -13,13 +14,6 @@ pub const BIOS_KEY: &[u8] = b"k";
 
 /// The command of the BIOS exchange and its line end.
 pub const BIOS_CONTINUE: &[u8] = b"CONTINUE\r";
-
-/// The user name of the UOS exchange and its line end. It is no user of
-/// a card: 1 to 16 upper-case letters and digits.
-pub const UOS_NAME: &[u8] = b"ZQ0NOUSER\r";
-
-/// The password of the UOS exchange and its line end.
-pub const UOS_PASSWORD: &[u8] = b"wrong\r";
 
 /// The character of the Pip-OS exchange: position 1 of the mode selector,
 /// with no line end.
@@ -110,15 +104,20 @@ pub(super) enum Pipos {
 pub(super) enum Exchange {
     /// The key window of RETROS-BIOS.
     Bios { step: Bios, status: Status },
-    /// A refused login of UOS.
-    Uos { step: Uos, status: Status },
+    /// A refused login of UOS, with the name and the password it sends.
+    Uos {
+        step: Uos,
+        status: Status,
+        name: Vec<u8>,
+        password: Vec<u8>,
+    },
     /// The mode selector of Pip-OS with Deitrix.
     Pipos { step: Pipos, status: Status },
 }
 
 impl Exchange {
     /// The exchanges of the terminal chain, in order.
-    pub fn terminal() -> Vec<Exchange> {
+    pub fn terminal(login: &Login) -> Vec<Exchange> {
         vec![
             Exchange::Bios {
                 step: Bios::Wait,
@@ -127,6 +126,8 @@ impl Exchange {
             Exchange::Uos {
                 step: Uos::User,
                 status: Status::Waiting,
+                name: login.name.as_bytes().to_vec(),
+                password: login.password.as_bytes().to_vec(),
             },
         ]
     }
@@ -166,7 +167,12 @@ impl Exchange {
         match self {
             Exchange::Bios { step, status } => bios(step, status, m, line),
             // The login screen opens only after the last line of the chain.
-            Exchange::Uos { step, status } if last => uos(step, status, m, line),
+            Exchange::Uos {
+                step,
+                status,
+                name,
+                password,
+            } if last => uos(step, status, name, password, m, line),
             Exchange::Uos { .. } => Out::default(),
             Exchange::Pipos { step, status } => pipos(step, status, line),
         }
@@ -229,7 +235,15 @@ fn fail(step: Bios, line: &[u8]) -> Status {
     )
 }
 
-fn uos(step: &mut Uos, status: &mut Status, m: Option<&Marker<'_>>, line: &[u8]) -> Out {
+/// Each of `name` and `password` goes out with the line end `\r`.
+fn uos(
+    step: &mut Uos,
+    status: &mut Status,
+    name: &[u8],
+    password: &[u8],
+    m: Option<&Marker<'_>>,
+    line: &[u8],
+) -> Out {
     let mut out = Out::default();
     let Some(m) = m else { return out };
     if matches!(status, Status::Done(..))
@@ -241,16 +255,15 @@ fn uos(step: &mut Uos, status: &mut Status, m: Option<&Marker<'_>>, line: &[u8])
     let is = |key: &str, value: &[u8]| m.get(key) == Some(value);
     match *step {
         Uos::User if is("state", b"user") && is("rc", b"0") => {
-            out.send = UOS_NAME.to_vec();
+            out.send = [name, b"\r"].concat();
             *step = Uos::Pass;
             *status = Status::Running;
         }
         Uos::Pass if is("state", b"pass") && is("rc", b"0") => {
-            out.send = UOS_PASSWORD.to_vec();
+            out.send = [password, b"\r"].concat();
             *step = Uos::Result;
         }
         Uos::Result if m.get("result").is_some() => {
-            let name = UOS_NAME.strip_suffix(b"\r").unwrap_or(UOS_NAME);
             *status = if is("user", name) && is("result", b"bad") {
                 Status::Done(State::Held, String::new())
             } else {
