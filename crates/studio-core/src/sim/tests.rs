@@ -1229,3 +1229,74 @@ fn run_keepalive_answer_after_its_limit_is_a_qmp_failure() {
     let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
     assert!(matches!(stop, Err(SimError::Qmp(_))), "{stop:?}");
 }
+
+#[test]
+fn serial_ports_are_read_between_runs() {
+    // After the first run, both serial ports write several megabytes while
+    // no run reads, then the PL011 writes one more line. Each write of the
+    // stand-in fails after `LIMIT`, so a session that does not read makes
+    // the test fail and never hang.
+    let mut lines = Vec::new();
+    for _ in 0..(4 << 10) {
+        lines.extend_from_slice(&[b'p'; 1023]);
+        lines.push(b'\n');
+    }
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![
+            Step::Bytes(b"first\n".to_vec()),
+            Step::WaitMark("first run over"),
+            Step::Bytes(lines),
+            Step::Bytes(b"last\n".to_vec()),
+            Step::Mark("pl011 written"),
+        ])),
+        Some(vec![
+            Step::WaitMark("first run over"),
+            Step::Bytes(vec![b'm'; 4 << 20]),
+            Step::Mark("mini written"),
+            Step::Drain,
+        ]),
+    );
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(Some(b"first"));
+    let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
+    assert_eq!(ended(&stop).outcome, crate::serial::Outcome::Matched);
+    stand.shared.update(|s| s.marks.push("first run over"));
+    stand.wait_mark("pl011 written");
+    stand.wait_mark("mini written");
+    assert!(
+        stand.shared.seen.lock().unwrap().write_failed.is_empty(),
+        "the stand-in could not write"
+    );
+    let mut next = crate::serial::Run::new(Some(b"last"));
+    let (stop, got) = run_lines(&mut m, &mut next, LIMIT * 3);
+    assert_eq!(ended(&stop).outcome, crate::serial::Outcome::Matched);
+    assert_eq!(got.len(), (4 << 10) + 1);
+    assert_eq!(got.last().map(Vec::as_slice), Some(&b"last"[..]));
+    m.quit(&mut |_| {});
+    let seen = stand.finish();
+    assert!(seen.write_failed.is_empty(), "{:?}", seen.write_failed);
+}
+
+#[test]
+fn serial_bytes_past_the_cap_are_died() {
+    // The PL011 prints more than the cap while no run takes the bytes.
+    // The reader counts the bytes that wait, so the test waits until that
+    // count passed the cap, then runs.
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![Step::Bytes(vec![b'p'; SERIAL_CAP + (1 << 20)])])),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    let waited = Instant::now() + LIMIT;
+    while m.reader.as_ref().unwrap().queued.load(Ordering::SeqCst) <= SERIAL_CAP {
+        assert!(Instant::now() < waited, "the cap never passed");
+        std::thread::sleep(ms(5));
+    }
+    let mut run = crate::serial::Run::new(None);
+    let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
+    assert!(matches!(stop, Err(SimError::Died(_))), "{stop:?}");
+    m.quit(&mut |_| {});
+    stand.finish();
+}

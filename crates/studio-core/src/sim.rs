@@ -5,15 +5,17 @@
 //! Implements RobCo-Core `docs/spec/STUDIO_CLI.md`, "Starting QEMU", steps
 //! 5 to 7 and its table of failures, and `docs/spec/TESTING.md`, "QEMU
 //! keep-alive". This module talks to QMP, the QEMU monitor protocol. Each
-//! message is one JSON object on one line. It starts no process. It
-//! starts one thread per session, for the keep-alive, and joins it when
-//! the session ends.
+//! message is one JSON object on one line. It starts no process. From
+//! the answer to `cont` until the session ends, it runs two threads: the
+//! keeper, which sends the keep-alive on the monitor, and the reader,
+//! which reads both serial ports. It joins both when the session ends.
 
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -67,7 +69,8 @@ pub struct Timing {
     pub write: Duration,
     /// Between two `query-status` commands while the machine runs: 20 ms.
     pub keepalive: Duration,
-    /// The longest one read of a serial port waits: 5 ms.
+    /// The longest one read of a serial port waits, and the longest a
+    /// run waits for bytes before it looks at the keeper again: 5 ms.
     pub poll: Duration,
 }
 
@@ -396,6 +399,10 @@ pub struct Machine {
     /// The keep-alive thread, from the answer to `cont` until `quit` or
     /// the drop of the machine.
     keeper: Option<Keeper>,
+    /// The thread that reads both serial ports, for the same time.
+    reader: Option<Reader>,
+    /// Why the reader stopped, once a run saw it: a later run fails alike.
+    serial_failure: Option<Fail>,
     /// Whether `cont` was answered.
     running: bool,
 }
@@ -504,6 +511,155 @@ fn keep_alive(
     }
 }
 
+/// The most PL011 bytes that may wait for a run: 16 MiB. A guest that
+/// prints more while no run takes its bytes fails the session with
+/// `sim: died`, since the machine cannot go on.
+const SERIAL_CAP: usize = 16 << 20;
+
+/// What the reader hands to the session.
+#[derive(Debug)]
+enum Serial {
+    /// Bytes of the PL011, in order.
+    Bytes(Vec<u8>),
+    /// A serial port closed or broke, or too many bytes waited. It is
+    /// the last message.
+    Failed(Fail),
+}
+
+/// The thread that reads the PL011 and the mini UART while the machine
+/// runs, so QEMU never waits on a full socket between two runs.
+#[derive(Debug)]
+struct Reader {
+    /// Dropping it stops the thread.
+    stop: Option<mpsc::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+    /// The PL011 bytes and the failure, in the order they came.
+    bytes: mpsc::Receiver<Serial>,
+    /// The PL011 bytes sent on `bytes` and not taken yet.
+    queued: Arc<AtomicUsize>,
+}
+
+impl Reader {
+    /// Starts the thread on clones of the read side of both ports. Each
+    /// read of the PL011 waits at most `poll`, so the thread sees its stop.
+    fn start(pl011: &TcpStream, mini: Option<&TcpStream>, poll: Duration) -> Result<Reader, Fail> {
+        let pl011 = pl011
+            .try_clone()
+            .and_then(|s| {
+                s.set_read_timeout(Some(poll.max(Duration::from_millis(1))))
+                    .map(|()| s)
+            })
+            .map_err(|e| Fail::Closed(format!("the PL011 serial port: {e}")))?;
+        let mini = match mini {
+            Some(m) => Some(
+                m.try_clone()
+                    .map_err(|e| Fail::Closed(format!("the mini UART: {e}")))?,
+            ),
+            None => None,
+        };
+        let (stop, stopped) = mpsc::channel();
+        let (out, bytes) = mpsc::channel();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&queued);
+        let thread = std::thread::Builder::new()
+            .name("serial reader".into())
+            .spawn(move || {
+                let mut pl011 = pl011;
+                let mut mini = mini;
+                if let Err(f) = read_serial(&mut pl011, mini.as_mut(), &stopped, &out, &count) {
+                    let _ = out.send(Serial::Failed(f));
+                }
+            })
+            .map_err(|e| Fail::Closed(format!("no serial reader thread: {e}")))?;
+        Ok(Reader {
+            stop: Some(stop),
+            thread: Some(thread),
+            bytes,
+            queued,
+        })
+    }
+
+    /// Stops the thread, waits for it to end, and returns the PL011
+    /// bytes that still waited, in order.
+    fn finish(&mut self) -> Vec<u8> {
+        drop(self.stop.take());
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        let mut held = Vec::new();
+        for message in self.bytes.try_iter() {
+            if let Serial::Bytes(b) = message {
+                held.extend_from_slice(&b);
+            }
+        }
+        held
+    }
+}
+
+/// Dropping a reader stops and joins its thread.
+impl Drop for Reader {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// The reader loop. Throws away what the mini UART prints and sends the
+/// PL011 bytes on `out`. It returns `Ok` once the sender of `stopped` is
+/// dropped or nobody takes the bytes any more.
+fn read_serial(
+    pl011: &mut TcpStream,
+    mut mini: Option<&mut TcpStream>,
+    stopped: &mpsc::Receiver<()>,
+    out: &mpsc::Sender<Serial>,
+    queued: &AtomicUsize,
+) -> Result<(), Fail> {
+    let mut chunk = vec![0u8; 65536];
+    loop {
+        match stopped.try_recv() {
+            Err(TryRecvError::Empty) => {}
+            Ok(()) | Err(TryRecvError::Disconnected) => return Ok(()),
+        }
+        if let Some(m) = mini.as_deref_mut() {
+            drain_mini_uart(m, &mut chunk)?;
+        }
+        match pl011.read(&mut chunk) {
+            Ok(0) => return Err(Fail::Closed("the PL011 serial port closed".into())),
+            Ok(n) => {
+                if queued.fetch_add(n, Ordering::SeqCst) + n > SERIAL_CAP {
+                    return Err(Fail::Closed(format!(
+                        "more than {} MiB of the PL011 waited for a run",
+                        SERIAL_CAP >> 20
+                    )));
+                }
+                if out.send(Serial::Bytes(chunk[..n].to_vec())).is_err() {
+                    return Ok(());
+                }
+            }
+            Err(e) if is_wait(e.kind()) || e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(Fail::Closed(format!("the PL011 serial port: {e}"))),
+        }
+    }
+}
+
+/// Reads what waits on the mini UART, which does not block, and throws
+/// it away. Its closing is a closed connection.
+fn drain_mini_uart(mini: &mut TcpStream, chunk: &mut [u8]) -> Result<(), Fail> {
+    // A bound, so a fast writer cannot hold the loop.
+    for _ in 0..64 {
+        match mini.read(chunk) {
+            Ok(0) => return Err(Fail::Closed("the mini UART closed".into())),
+            Ok(_) => {}
+            Err(e) if is_wait(e.kind()) => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(Fail::Closed(format!("the mini UART: {e}"))),
+        }
+    }
+    Ok(())
+}
+
 impl Machine {
     /// Connects to QMP and to the serial ports of a QEMU that waits,
     /// started with `-S`. Any failure is `sim: start`, apart from a wrong
@@ -541,13 +697,16 @@ impl Machine {
             pending: VecDeque::new(),
             since: Instant::now(),
             keeper: None,
+            reader: None,
+            serial_failure: None,
             running: false,
         })
     }
 
-    /// Sends `cont`. When it returns `Ok`, the machine runs, and a thread
-    /// of the session sends `query-status` every `keepalive` until
-    /// [`Machine::quit`] or the drop of the machine, between runs too. A
+    /// Sends `cont`. When it returns `Ok`, the machine runs. Until
+    /// [`Machine::quit`] or the drop of the machine, between runs too, a
+    /// thread of the session sends `query-status` every `keepalive`, and
+    /// another reads both serial ports. A
     /// closed connection is `sim: start`, and an `error` answer or none
     /// in time is `sim: qmp`.
     pub fn cont(&mut self) -> Result<(), SimError> {
@@ -563,6 +722,9 @@ impl Machine {
         )
         .map_err(|f| f.into_sim(self.running))?;
         self.keeper = Some(keeper);
+        let reader = Reader::start(&self.pl011, self.mini_uart.as_ref(), self.timing.poll)
+            .map_err(|f| f.into_sim(self.running))?;
+        self.reader = Some(reader);
         Ok(())
     }
 
@@ -588,9 +750,13 @@ impl Machine {
         result.map_err(|f| f.into_sim(self.running))
     }
 
-    /// Reads the PL011 until a line ends the run or `limit` passes. Hands
-    /// each whole line to `line` first, then to `run`. Reads the mini UART
-    /// and throws its bytes away, so QEMU never waits on it. The thread
+    /// Takes the PL011 bytes from the reader until a line ends the run or
+    /// `limit` passes. Hands each whole line to `line` first, then to
+    /// `run`. The reader that `cont` started reads both ports for the whole
+    /// time the machine runs, throws the bytes of the mini UART away, and
+    /// keeps the PL011 bytes for the next run, so QEMU never waits on a
+    /// port. At most 16 MiB of them may wait: past that the session fails
+    /// with `sim: died`. A port that closes is `sim: died` too. The keeper
     /// that `cont` started sends the keep-alive, and the run fails as soon
     /// as that thread failed.
     ///
@@ -638,7 +804,6 @@ impl Machine {
         deadline: Instant,
         line: &mut dyn FnMut(&[u8]),
     ) -> Result<Stop, SimError> {
-        let mut chunk = [0u8; 4096];
         loop {
             let now = Instant::now();
             if now >= deadline {
@@ -657,71 +822,57 @@ impl Machine {
             if let Some((f, _)) = self.keeper.as_ref().and_then(Keeper::failure) {
                 return Err(f.into_sim(self.running));
             }
-            self.drain_mini_uart()?;
+            if let Some(f) = &self.serial_failure {
+                return Err(f.clone().into_sim(self.running));
+            }
             let wait = self
                 .timing
                 .poll
                 .min(deadline - now)
                 .max(Duration::from_millis(1));
-            let closed = |e: std::io::Error| Fail::Closed(format!("the PL011 serial port: {e}"));
-            self.pl011
-                .set_read_timeout(Some(wait))
-                .map_err(|e| closed(e).into_sim(self.running))?;
-            match self.pl011.read(&mut chunk) {
-                Ok(0) => {
-                    let f = Fail::Closed("the PL011 serial port closed".into());
-                    return Err(f.into_sim(self.running));
-                }
-                Ok(n) => {
-                    let whole = self.lines.push(&chunk[..n]);
+            // Before `cont` nothing reads: a machine that waits prints nothing.
+            let Some(reader) = &self.reader else {
+                std::thread::sleep(wait);
+                continue;
+            };
+            match reader.bytes.recv_timeout(wait) {
+                Ok(Serial::Bytes(b)) => {
+                    reader.queued.fetch_sub(b.len(), Ordering::SeqCst);
+                    let whole = self.lines.push(&b);
                     self.pending.extend(whole);
                 }
-                Err(e) if is_wait(e.kind()) || e.kind() == ErrorKind::Interrupted => {}
-                Err(e) => return Err(closed(e).into_sim(self.running)),
-            }
-        }
-    }
-
-    /// Reads what waits on the mini UART and throws it away. Its closing
-    /// is a closed connection.
-    fn drain_mini_uart(&mut self) -> Result<(), SimError> {
-        let Some(mini) = &mut self.mini_uart else {
-            return Ok(());
-        };
-        let mut chunk = [0u8; 65536];
-        // A bound, so a fast writer cannot hold the loop.
-        for _ in 0..64 {
-            match mini.read(&mut chunk) {
-                Ok(0) => {
-                    let f = Fail::Closed("the mini UART closed".into());
-                    return Err(f.into_sim(self.running));
-                }
-                Ok(_) => {}
-                Err(e) if is_wait(e.kind()) => return Ok(()),
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(e) => {
-                    let f = Fail::Closed(format!("the mini UART: {e}"));
-                    return Err(f.into_sim(self.running));
+                Ok(Serial::Failed(f)) => self.serial_failure = Some(f),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.serial_failure = Some(Fail::Closed("the serial reader stopped".into()));
                 }
             }
         }
-        Ok(())
     }
 
     /// Ends the session. First it hands to `line` every whole line read
-    /// and not judged yet, then the bytes of the unfinished line as one
-    /// last line. These lines never go to a `Run`. Then it stops and joins
-    /// the keep-alive thread, sends `quit` and closes every connection.
+    /// and not judged yet, then the PL011 bytes that waited for a run, then
+    /// the bytes of the unfinished line as one last line. These lines never
+    /// go to a `Run`. It stops and joins both threads, sends `quit` and
+    /// closes every connection.
     /// It does not wait for the answer, so a dead monitor cannot hold it.
     /// It reports nothing: the caller stops the process itself.
     pub fn quit(mut self, line: &mut dyn FnMut(&[u8])) {
+        self.stop_keeper();
+        let held = self
+            .reader
+            .take()
+            .map(|mut r| r.finish())
+            .unwrap_or_default();
         for whole in std::mem::take(&mut self.pending) {
+            line(&whole);
+        }
+        for whole in self.lines.push(&held) {
             line(&whole);
         }
         if let Some(rest) = std::mem::take(&mut self.lines).finish() {
             line(&rest);
         }
-        self.stop_keeper();
         if let Ok(mut q) = lock(&self.qmp) {
             let _ = q.request("quit");
             let _ = q.stream.shutdown(Shutdown::Both);
@@ -742,11 +893,12 @@ impl Machine {
     }
 }
 
-/// Dropping the machine stops and joins the keep-alive thread, so no
-/// thread outlives the session, and closes every connection.
+/// Dropping the machine stops and joins both threads, so no thread
+/// outlives the session, and closes every connection.
 impl Drop for Machine {
     fn drop(&mut self) {
         self.stop_keeper();
+        drop(self.reader.take());
     }
 }
 
