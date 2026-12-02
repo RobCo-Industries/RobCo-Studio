@@ -806,3 +806,85 @@ fn a_manifest_is_judged_also_when_the_card_is_no_card() {
     assert_eq!(find(&r, Check::Manifest, MANIFEST).state, State::Failed);
     assert_eq!(lines(&r, Check::Version), [(String::new(), State::NotRun)]);
 }
+
+#[test]
+fn a_good_card_holds_commits() {
+    let r = run_m(&card(&terminal_files()), &manifest_json());
+    assert_eq!(lines(&r, Check::Commits), held(&["/ROBCO/VERSIONS.TXT"]));
+    let r = run_m(&card(&pipboy_files()), &manifest_json());
+    assert_eq!(lines(&r, Check::Commits), held(&["/PIPBOY/VERSIONS.TXT"]));
+}
+
+/// The `commits` verdict of a terminal card whose table is `table`.
+fn commits_of(table: Option<String>) -> Verdict {
+    let files = with(
+        terminal_files(),
+        "ROBCO/VERSIONS.TXT",
+        table.map(String::into_bytes),
+    );
+    let r = run_m(&card(&files), &manifest_json());
+    find(&r, Check::Commits, "/ROBCO/VERSIONS.TXT").clone()
+}
+
+#[test]
+fn a_table_with_one_wrong_commit_fails_commits() {
+    let v = commits_of(Some(versions_txt(Some("UOS"))));
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(
+        v.detail,
+        "UOS: the night built \"abcdefabcdef\", the manifest names 444444444444"
+    );
+}
+
+#[test]
+fn a_card_without_its_table_fails_commits() {
+    let v = commits_of(None);
+    assert_eq!(v.state, State::Failed);
+    assert!(v.detail.contains("lacks"), "{}", v.detail);
+}
+
+#[test]
+fn a_table_with_a_note_a_missing_row_or_a_row_twice_fails_commits() {
+    let good = versions_txt(None);
+    let note = good.replace(
+        "| UOS | `main` | 444444444444 | | | 0 | | |",
+        "| UOS | `main` | 444444444444 | | | 0 | | pin differs |",
+    );
+    let v = commits_of(Some(note));
+    assert_eq!(
+        v.detail,
+        "UOS: the night notes a pin that differs: pin differs"
+    );
+    let missing: String = good
+        .lines()
+        .filter(|l| !l.starts_with("| Deitrix"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(
+        commits_of(Some(missing)).detail,
+        "Deitrix: no row in VERSIONS.txt"
+    );
+    let twice = format!("{good}| Pip-OS | `main` | 555555555555 | | | 0 | | |\n");
+    assert_eq!(
+        commits_of(Some(twice)).detail,
+        "Pip-OS: 2 rows in VERSIONS.txt, one is expected"
+    );
+}
+
+#[test]
+fn a_refused_manifest_blocks_commits() {
+    let r = run_m(&card(&terminal_files()), "[]");
+    assert_eq!(
+        lines(&r, Check::Commits),
+        [("/ROBCO/VERSIONS.TXT".to_string(), State::NotRun)]
+    );
+}
+
+#[test]
+fn without_a_chain_commits_gives_one_line_not_run() {
+    let r = run_m(
+        &card(&with(terminal_files(), "RETROS.IMG", None)),
+        &manifest_json(),
+    );
+    assert_eq!(lines(&r, Check::Commits), [(String::new(), State::NotRun)]);
+}

@@ -242,6 +242,20 @@ pub fn check(card: &[u8], manifest: Option<Named<'_>>) -> Report {
             None => out.push(Verdict::not_run(Check::Version, "chain did not hold")),
             Some(fs) => out.extend(fs.iter().filter_map(|f| version(f, parsed.as_ref()))),
         }
+        out.push(match (chain, &entries, &parsed) {
+            (None, _, _) | (_, None, _) => Verdict::not_run(Check::Commits, "chain did not hold"),
+            (Some(c), _, None) => Verdict::new(
+                Check::Commits,
+                versions_path(c),
+                State::NotRun,
+                "manifest failed",
+            ),
+            (Some(c), Some(e), Some(m)) => Verdict::of(
+                Check::Commits,
+                versions_path(c),
+                commits(&mut copy, e, c, m),
+            ),
+        });
     }
     Report {
         chain,
@@ -273,6 +287,89 @@ fn refusal(r: &crate::suite::Refusal) -> String {
             )
         }
         Refusal::NotJson(_) | Refusal::KeyTwice(_) => r.to_string().replace('\n', " "),
+    }
+}
+
+/// The path of the version table of a chain's card.
+fn versions_path(chain: Chain) -> &'static str {
+    match chain {
+        Chain::Terminal => "/ROBCO/VERSIONS.TXT",
+        Chain::Pipboy => "/PIPBOY/VERSIONS.TXT",
+    }
+}
+
+/// The rows of a version table, by repository: the commit cell and the
+/// Note cell of each. It reads the table as `night_rows` of RobCo-Core's
+/// `tools/release/manifest.py` does: a line that starts with `|`, split
+/// at `|` into eight cells, whose first cell names a repository. Every
+/// row is kept, so a second row cannot hide the first.
+fn night_rows(text: &str) -> Vec<(&str, Vec<(String, String)>)> {
+    let mut rows: Vec<(&str, Vec<(String, String)>)> = crate::suite::REPOSITORIES
+        .iter()
+        .map(|r| (*r, Vec::new()))
+        .collect();
+    for line in text.lines().filter(|l| l.starts_with('|')) {
+        let cells: Vec<&str> = line
+            .trim()
+            .trim_matches('|')
+            .split('|')
+            .map(str::trim)
+            .collect();
+        if cells.len() != 8 {
+            continue;
+        }
+        if let Some((_, found)) = rows.iter_mut().find(|(r, _)| *r == cells[0]) {
+            found.push((cells[2].trim_matches('`').to_string(), cells[7].to_string()));
+        }
+    }
+    rows
+}
+
+/// Checks the version table of the card against the manifest by the rules
+/// of `verify-night`: one row per repository, a 12-digit commit that
+/// starts the manifest's commit, and an empty Note column.
+fn commits(
+    copy: &mut [u8],
+    entries: &[CardEntry],
+    chain: Chain,
+    manifest: &crate::suite::Manifest,
+) -> Result<String, String> {
+    let path = &versions_path(chain)[1..];
+    let Some(entry) = file(entries, path) else {
+        return Err("the card lacks its version table".into());
+    };
+    let bytes = studio_sys::card_file(copy, &entry.path).map_err(|e| format!("io: {}", e.text))?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "the version table is not UTF-8")?;
+    let mut errors = Vec::new();
+    for (name, rows) in night_rows(text) {
+        let Some(want) = manifest.entry(name).map(|e| e.commit.as_str()) else {
+            continue;
+        };
+        match rows.as_slice() {
+            [] => errors.push(format!("{name}: no row in VERSIONS.txt")),
+            [(short, note)] => {
+                if short.len() != 12 || !want.starts_with(short.as_str()) {
+                    errors.push(format!(
+                        "{name}: the night built {short:?}, the manifest names {}",
+                        &want[..12.min(want.len())]
+                    ));
+                }
+                if !note.is_empty() {
+                    errors.push(format!(
+                        "{name}: the night notes a pin that differs: {note}"
+                    ));
+                }
+            }
+            more => errors.push(format!(
+                "{name}: {} rows in VERSIONS.txt, one is expected",
+                more.len()
+            )),
+        }
+    }
+    if errors.is_empty() {
+        Ok(String::new())
+    } else {
+        Err(errors.join("; "))
     }
 }
 
