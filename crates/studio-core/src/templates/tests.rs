@@ -641,7 +641,9 @@ fn fixtures_hold_the_template_bytes_of_the_spec() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../external/robco-core/docs/spec/SDK_PACKAGE.md"
     );
-    let text = std::fs::read_to_string(path).unwrap();
+    // A checkout on Windows can give the spec CRLF line ends. The bytes the
+    // spec means have LF, so compare on those.
+    let text = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
     let part = text
         .split("### The holotape-c template")
         .nth(1)
