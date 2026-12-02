@@ -76,8 +76,13 @@ struct Seen {
     pl011: Vec<u8>,
     /// The ports whose peer closed, by name.
     closed: Vec<&'static str>,
-    /// Writes that failed, by port name.
+    /// Writes that failed while the session still ran, by port name.
     write_failed: Vec<&'static str>,
+    /// Writes that failed after the port read `quit` or the end of its
+    /// stream. The session closed the connection on purpose, so this is
+    /// no fault. Unix often takes such a write into the buffer, Windows
+    /// fails it with a reset.
+    write_failed_after_end: Vec<&'static str>,
     /// The bytes [`Step::Flood`] could write.
     written: usize,
 }
@@ -176,6 +181,11 @@ impl Stand {
         );
     }
 
+    /// Waits until `ok` holds on what the stand-in saw.
+    fn wait_mark_with(&self, ok: impl Fn(&Seen) -> bool) {
+        assert!(self.shared.wait(ok), "the stand-in saw nothing");
+    }
+
     /// Waits for every script to end, then returns what the stand-in saw.
     fn finish(self) -> Seen {
         for t in self.threads {
@@ -207,15 +217,22 @@ fn play(name: &'static str, listener: TcpListener, script: Vec<Step>, shared: &S
     let mut out = stream.try_clone().unwrap();
     let mut input = BufReader::new(stream);
     let mut id: u64 = 0;
+    // Set once this port read `quit` or the end of its stream: the session
+    // is gone, and a write that fails after it is no fault.
+    let ended = std::cell::Cell::new(false);
     let take = |input: &mut BufReader<TcpStream>| -> Option<Value> {
         let mut line = String::new();
         match input.read_line(&mut line) {
             Ok(0) | Err(_) => {
+                ended.set(true);
                 shared.update(|s| s.closed.push(name));
                 None
             }
             Ok(_) => {
                 let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                if v["execute"] == "quit" {
+                    ended.set(true);
+                }
                 shared.update(|s| s.commands.push(v.clone()));
                 Some(v)
             }
@@ -223,7 +240,11 @@ fn play(name: &'static str, listener: TcpListener, script: Vec<Step>, shared: &S
     };
     let write = |out: &mut TcpStream, bytes: &[u8]| {
         if out.write_all(bytes).is_err() {
-            shared.update(|s| s.write_failed.push(name));
+            if ended.get() {
+                shared.update(|s| s.write_failed_after_end.push(name));
+            } else {
+                shared.update(|s| s.write_failed.push(name));
+            }
         }
     };
     for step in script {
@@ -1337,6 +1358,43 @@ fn serial_ports_are_read_between_runs() {
     m.quit(&mut |_| {});
     let seen = stand.finish();
     assert!(seen.write_failed.is_empty(), "{:?}", seen.write_failed);
+}
+
+#[test]
+fn stand_in_write_after_quit_is_no_fault() {
+    // A client reads the greeting, sends `cmd` and closes. The stand-in
+    // then writes 1 MiB to the closed peer, which fails on every system.
+    // After `quit` the failure is apart, before it the failure counts.
+    let peer = |cmd: &'static str| {
+        let stand = Stand::new(
+            Some(vec![
+                Step::Greet,
+                Step::Take,
+                Step::WaitMark("client gone"),
+                Step::Bytes(vec![b'x'; 1 << 20]),
+            ]),
+            None,
+            None,
+        );
+        let s = TcpStream::connect(("127.0.0.1", stand.ports.qmp)).unwrap();
+        s.set_read_timeout(Some(LIMIT)).unwrap();
+        let mut r = BufReader::new(s.try_clone().unwrap());
+        let mut greeting = String::new();
+        r.read_line(&mut greeting).unwrap();
+        (&s).write_all(format!("{{\"execute\": \"{cmd}\"}}\r\n").as_bytes())
+            .unwrap();
+        stand.wait_mark_with(|s| !s.commands.is_empty());
+        drop(r);
+        drop(s);
+        stand.shared.update(|s| s.marks.push("client gone"));
+        stand.finish()
+    };
+    let quit = peer("quit");
+    assert!(quit.write_failed.is_empty(), "{:?}", quit.write_failed);
+    assert_eq!(quit.write_failed_after_end, ["qmp"]);
+    let other = peer("query-status");
+    assert_eq!(other.write_failed, ["qmp"]);
+    assert!(other.write_failed_after_end.is_empty());
 }
 
 #[test]
