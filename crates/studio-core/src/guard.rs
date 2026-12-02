@@ -161,9 +161,37 @@ pub struct Guarded {
 /// [`GuardError::Spawn`] when the child cannot be started. In both cases no
 /// child runs.
 pub fn spawn(command: &Command, stdout: Stdio, stderr: Stdio) -> Result<Guarded, GuardError> {
+    spawn_as(command, stdout, stderr, false)
+}
+
+/// Starts `command` as [`spawn`] does, with a closed environment: the
+/// child, and every helper the guard starts beside it, gets the
+/// variables that `command` sets and no other. So a command built by
+/// [`crate::child_env::command`] reaches its program with the closed
+/// table of the spec, and the helpers get the environment of that
+/// program, as the spec asks of "a helper of the tool".
+///
+/// # Errors
+///
+/// As [`spawn`].
+pub fn spawn_closed(
+    command: &Command,
+    stdout: Stdio,
+    stderr: Stdio,
+) -> Result<Guarded, GuardError> {
+    spawn_as(command, stdout, stderr, true)
+}
+
+fn spawn_as(
+    command: &Command,
+    stdout: Stdio,
+    stderr: Stdio,
+    closed: bool,
+) -> Result<Guarded, GuardError> {
     #[cfg(unix)]
     {
-        let (child, watcher) = unix::spawn(command, stdout, stderr, unix::SHELL, &mut |_| {})?;
+        let (child, watcher) =
+            unix::spawn_with(command, stdout, stderr, unix::SHELL, closed, &mut |_| {})?;
         Ok(Guarded {
             child,
             status: None,
@@ -175,7 +203,7 @@ pub fn spawn(command: &Command, stdout: Stdio, stderr: Stdio) -> Result<Guarded,
         windows::ensure_job()?;
         let mut target = Command::new(command.get_program());
         target.args(command.get_args());
-        copy_setup(&mut target, command);
+        copy_setup(&mut target, command, closed);
         let child = target
             .stdin(Stdio::null())
             .stdout(stdout)
@@ -189,8 +217,13 @@ pub fn spawn(command: &Command, stdout: Stdio, stderr: Stdio) -> Result<Guarded,
     }
 }
 
-/// Carries the variables and the working directory of `source` to `target`.
-fn copy_setup(target: &mut Command, source: &Command) {
+/// Carries the variables and the working directory of `source` to
+/// `target`. With `closed`, `target` first loses every variable it would
+/// inherit.
+fn copy_setup(target: &mut Command, source: &Command, closed: bool) {
+    if closed {
+        target.env_clear();
+    }
     for (key, value) in source.get_envs() {
         match value {
             Some(value) => target.env(key, value),
@@ -350,6 +383,7 @@ mod unix {
 
     /// Starts `command` in a watched group. `before_release` runs between
     /// the join and the release; tests use it to kill the watcher there.
+    #[cfg(test)]
     pub(super) fn spawn(
         command: &Command,
         stdout: Stdio,
@@ -357,10 +391,27 @@ mod unix {
         shell: &str,
         before_release: &mut dyn FnMut(&mut Child),
     ) -> Result<(Child, Watcher), GuardError> {
+        spawn_with(command, stdout, stderr, shell, false, before_release)
+    }
+
+    /// As `spawn`. With `closed`, the watcher and the launcher get the
+    /// variables of `command` alone.
+    pub(super) fn spawn_with(
+        command: &Command,
+        stdout: Stdio,
+        stderr: Stdio,
+        shell: &str,
+        closed: bool,
+        before_release: &mut dyn FnMut(&mut Child),
+    ) -> Result<(Child, Watcher), GuardError> {
         let unavailable =
             |what: &str, err: io::Error| GuardError::Unavailable(format!("{what}: {err}"));
 
-        let mut child = Command::new(shell)
+        let mut watching = Command::new(shell);
+        if closed {
+            super::copy_setup(&mut watching, command, true);
+        }
+        let mut child = watching
             .arg("-c")
             .arg(WATCHER)
             .process_group(0)
@@ -402,7 +453,7 @@ mod unix {
             .stdin(Stdio::piped())
             .stdout(stdout)
             .stderr(stderr);
-        super::copy_setup(&mut launcher, command);
+        super::copy_setup(&mut launcher, command, closed);
         let mut child = launcher.spawn().map_err(GuardError::Spawn)?;
 
         before_release(&mut watcher.child);
