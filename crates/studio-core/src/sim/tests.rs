@@ -1123,3 +1123,36 @@ fn quit_returns_when_the_monitor_stops_reading() {
     let got = got.expect("quit did not return");
     assert!(got.starts_with("Err(Qmp("), "{got}");
 }
+
+#[test]
+fn run_keepalive_failure_before_the_limit_wins() {
+    // The first `query-status` is refused soon after `cont`. The PL011
+    // stays silent. The test waits until the keeper recorded that
+    // failure, then until the run limit passed, and only then runs: both
+    // are there, and the failure came first.
+    let mut script = ready();
+    script.extend([
+        Step::Answer,
+        Step::Serve(Serve {
+            error_at: Some(1),
+            ..Serve::default()
+        }),
+    ]);
+    let stand = Stand::qmp(script);
+    // The limit is far beyond the first `query-status`, 20 ms after
+    // `cont`, so the failure comes first on any host.
+    let limit = LIMIT;
+    let mut m = started(&stand, timing());
+    let deadline = m.since + limit;
+    let waited = Instant::now() + LIMIT;
+    while m.keeper.as_ref().unwrap().failure().is_none() {
+        assert!(Instant::now() < waited, "the keeper never failed");
+        std::thread::sleep(ms(5));
+    }
+    while Instant::now() < deadline {
+        std::thread::sleep(deadline - Instant::now());
+    }
+    let mut run = crate::serial::Run::new(None);
+    let (stop, _) = run_lines(&mut m, &mut run, limit);
+    assert!(matches!(stop, Err(SimError::Qmp(_))), "{stop:?}");
+}

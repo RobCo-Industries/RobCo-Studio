@@ -397,9 +397,9 @@ struct Keeper {
     /// Dropping it stops the thread.
     stop: Option<mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
-    /// Why the thread stopped by itself: the monitor closed, refused a
-    /// `query-status`, or did not answer one in time.
-    failure: Arc<Mutex<Option<Fail>>>,
+    /// Why the thread stopped by itself, and when: the monitor closed,
+    /// refused a `query-status`, or did not answer one in time.
+    failure: Arc<Mutex<Option<(Fail, Instant)>>>,
 }
 
 impl Keeper {
@@ -414,7 +414,7 @@ impl Keeper {
                 if let Err(f) = keep_alive(&qmp, every, answer, &stopped)
                     && let Ok(mut s) = slot.lock()
                 {
-                    *s = Some(f);
+                    *s = Some((f, Instant::now()));
                 }
             })
             .map_err(|e| Fail::Closed(format!("no keep-alive thread: {e}")))?;
@@ -425,11 +425,14 @@ impl Keeper {
         })
     }
 
-    /// Why the thread stopped by itself, if it did.
-    fn failure(&self) -> Option<Fail> {
+    /// Why the thread stopped by itself, and when, if it did.
+    fn failure(&self) -> Option<(Fail, Instant)> {
         match self.failure.lock() {
             Ok(s) => s.clone(),
-            Err(_) => Some(Fail::Closed("the keep-alive thread broke".into())),
+            Err(_) => Some((
+                Fail::Closed("the keep-alive thread broke".into()),
+                Instant::now(),
+            )),
         }
     }
 
@@ -581,7 +584,9 @@ impl Machine {
     /// connection is `sim: died`. A late or `error` answer to
     /// `query-status` is `sim: qmp`. No one waits for that answer: the
     /// next `query-status` goes out meanwhile, and the run's own limit,
-    /// when it passes first, ends the run with `Timeout`.
+    /// when it passes first, ends the run with `Timeout`. When both the
+    /// limit and a failure of that thread passed, the one that came
+    /// first decides.
     ///
     /// On `Timeout` or a failure, the whole lines still held, then the
     /// bytes of the unfinished line, go to `line` once and never to `run`. After `Ended`
@@ -618,7 +623,11 @@ impl Machine {
         loop {
             let now = Instant::now();
             if now >= deadline {
-                return Ok(Stop::Timeout);
+                // When the keeper failed too, what came first decides.
+                return match self.keeper.as_ref().and_then(Keeper::failure) {
+                    Some((f, at)) if at < deadline => Err(f.into_sim(self.running)),
+                    _ => Ok(Stop::Timeout),
+                };
             }
             while let Some(whole) = self.pending.pop_front() {
                 line(&whole);
@@ -626,7 +635,7 @@ impl Machine {
                     return Ok(Stop::Ended(end));
                 }
             }
-            if let Some(f) = self.keeper.as_ref().and_then(Keeper::failure) {
+            if let Some((f, _)) = self.keeper.as_ref().and_then(Keeper::failure) {
                 return Err(f.into_sim(self.running));
             }
             self.drain_mini_uart()?;
