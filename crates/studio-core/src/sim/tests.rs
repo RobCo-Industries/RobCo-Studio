@@ -1573,51 +1573,78 @@ fn qmp_request_to_a_slow_monitor_ends_at_the_write_limit() {
     assert!(got.starts_with("Err(Late("), "{got}");
 }
 
-/// QMP that takes `cont` and answers it only once `mark` was set and a
-/// pause made the close of a serial port certainly arrive, then answers
-/// every command.
-fn qmp_cont_after(mark: &'static str) -> Vec<Step> {
-    let mut s = ready();
-    s.extend([
-        Step::Take,
-        Step::WaitMark(mark),
-        Step::Pause(ms(300)),
-        Step::Send("{\"return\": {}, \"id\": {id}}\r\n".into()),
-        Step::Serve(Serve::default()),
-    ]);
-    s
+/// Which port of the session [`cont_after_a_close`] looks at.
+#[derive(Clone, Copy)]
+enum Port {
+    Pl011,
+    Mini,
+}
+
+/// Waits, at most [`LIMIT`], until a peek of `port` on the session's
+/// side gives what `ok` wants, without taking a byte.
+fn wait_peek(m: &Machine, port: Port, ok: impl Fn(usize) -> bool) {
+    let (stream, blocking) = match port {
+        Port::Pl011 => (&m.pl011, true),
+        Port::Mini => (m.mini_uart.as_ref().unwrap(), false),
+    };
+    stream.set_nonblocking(true).unwrap();
+    let waited = Instant::now() + LIMIT;
+    loop {
+        if let Ok(n) = stream.peek(&mut [0u8; 64])
+            && ok(n)
+        {
+            break;
+        }
+        assert!(Instant::now() < waited, "the peek never came");
+        std::thread::sleep(ms(5));
+    }
+    stream.set_nonblocking(!blocking).unwrap();
+}
+
+/// Connects and waits until the close of a serial port of the stand-in
+/// reached the session, then sends `cont`, which must fail with
+/// `sim: start`. The stand-in never read `cont`. With no bytes before
+/// it, a peek of the closed port itself sees the close. Behind bytes it
+/// cannot: then the other port sends a byte after the close, and the
+/// loopback delivers in order.
+fn cont_after_a_close(stand: Stand, closed: Port, flag: Option<Port>) {
+    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
+    stand.wait_mark("closed");
+    match flag {
+        None => wait_peek(&m, closed, |n| n == 0),
+        Some(other) => wait_peek(&m, other, |n| n > 0),
+    }
+    let e = m.cont().unwrap_err();
+    assert!(matches!(e, SimError::Start(_)), "{e}");
+    drop(m);
+    let seen = stand.finish();
+    assert_eq!(names(&seen), ["qmp_capabilities"]);
 }
 
 #[test]
 fn cont_with_the_pl011_closed_is_a_start_failure() {
-    let stand = Stand::new(
-        Some(qmp_cont_after("closed")),
-        Some(vec![
-            Step::WaitCmd("cont", 1),
-            Step::Close,
-            Step::Mark("closed"),
-        ]),
-        Some(vec![Step::Drain]),
+    cont_after_a_close(
+        Stand::new(
+            Some(qmp_running()),
+            Some(vec![Step::Close, Step::Mark("closed")]),
+            Some(vec![Step::Drain]),
+        ),
+        Port::Pl011,
+        None,
     );
-    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
-    let e = m.cont().unwrap_err();
-    assert!(matches!(e, SimError::Start(_)), "{e}");
 }
 
 #[test]
 fn cont_with_the_mini_uart_closed_is_a_start_failure() {
-    let stand = Stand::new(
-        Some(qmp_cont_after("closed")),
-        Some(vec![Step::Drain]),
-        Some(vec![
-            Step::WaitCmd("cont", 1),
-            Step::Close,
-            Step::Mark("closed"),
-        ]),
+    cont_after_a_close(
+        Stand::new(
+            Some(qmp_running()),
+            Some(vec![Step::Drain]),
+            Some(vec![Step::Close, Step::Mark("closed")]),
+        ),
+        Port::Mini,
+        None,
     );
-    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
-    let e = m.cont().unwrap_err();
-    assert!(matches!(e, SimError::Start(_)), "{e}");
 }
 
 #[test]
@@ -1646,47 +1673,54 @@ fn run_a_closed_port_beats_a_line_not_judged_yet() {
 
 #[test]
 fn cont_with_the_pl011_closed_after_bytes_is_a_start_failure() {
-    // The PL011 sends a line, then closes, before `cont` is answered.
-    let stand = Stand::new(
-        Some(qmp_cont_after("closed")),
-        Some(vec![
-            Step::WaitCmd("cont", 1),
-            Step::Bytes(b"early\n".to_vec()),
-            Step::Close,
-            Step::Mark("closed"),
-        ]),
-        Some(vec![Step::Drain]),
+    // The PL011 sends a line, then closes, before `cont` is sent.
+    cont_after_a_close(
+        Stand::new(
+            Some(qmp_running()),
+            Some(vec![
+                Step::Bytes(b"early\n".to_vec()),
+                Step::Close,
+                Step::Mark("closed"),
+            ]),
+            Some(vec![
+                Step::WaitMark("closed"),
+                Step::Bytes(b"m".to_vec()),
+                Step::Drain,
+            ]),
+        ),
+        Port::Pl011,
+        Some(Port::Mini),
     );
-    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
-    let e = m.cont().unwrap_err();
-    assert!(matches!(e, SimError::Start(_)), "{e}");
 }
 
 #[test]
 fn cont_with_the_mini_uart_closed_after_bytes_is_a_start_failure() {
-    let stand = Stand::new(
-        Some(qmp_cont_after("closed")),
-        Some(vec![Step::Drain]),
-        Some(vec![
-            Step::WaitCmd("cont", 1),
-            Step::Bytes(b"mini\n".to_vec()),
-            Step::Close,
-            Step::Mark("closed"),
-        ]),
+    cont_after_a_close(
+        Stand::new(
+            Some(qmp_running()),
+            Some(vec![
+                Step::WaitMark("closed"),
+                Step::Bytes(b"p".to_vec()),
+                Step::Drain,
+            ]),
+            Some(vec![
+                Step::Bytes(b"mini\n".to_vec()),
+                Step::Close,
+                Step::Mark("closed"),
+            ]),
+        ),
+        Port::Mini,
+        Some(Port::Pl011),
     );
-    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
-    let e = m.cont().unwrap_err();
-    assert!(matches!(e, SimError::Start(_)), "{e}");
 }
 
 #[test]
 fn cont_keeps_the_pl011_bytes_it_read_in_order() {
-    // The PL011 sends a line before `cont` is answered, and a second one
-    // once `cont` returned. Both reach the run, in order.
+    // The PL011 sends a line and a half before `cont` is sent, and the
+    // rest once `cont` returned. All reach the run, in order.
     let stand = Stand::new(
-        Some(qmp_cont_after("early sent")),
+        Some(qmp_running()),
         Some(vec![
-            Step::WaitCmd("cont", 1),
             Step::Bytes(b"early\nhal".to_vec()),
             Step::Mark("early sent"),
             Step::WaitMark("cont returned"),
@@ -1695,7 +1729,11 @@ fn cont_keeps_the_pl011_bytes_it_read_in_order() {
         ]),
         Some(vec![Step::Drain]),
     );
-    let mut m = started(&stand, timing());
+    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
+    stand.wait_mark("early sent");
+    wait_peek(&m, Port::Pl011, |n| n >= 9);
+    m.cont().unwrap();
+    stand.shared.update(|s| s.marks.push("cont returned"));
     let mut run = crate::serial::Run::new(Some(b"later"));
     let (stop, got) = run_lines(&mut m, &mut run, LIMIT);
     assert_eq!(ended(&stop).outcome, crate::serial::Outcome::Matched);
@@ -1809,4 +1847,29 @@ fn serial_cap_counts_the_lines_a_slow_caller_holds() {
         "the stand-in wrote {} MiB",
         seen.written >> 20
     );
+}
+
+#[test]
+fn a_close_after_the_answer_to_cont_is_died() {
+    // The monitor answers `cont` behind many events, so the session is
+    // still busy with them when the PL011 closes. The PL011 closes only
+    // once that answer went out: the machine ran.
+    let mut script = ready();
+    script.extend([
+        Step::Take,
+        Step::Bytes(EVENT_STOP.repeat(4000)),
+        Step::Send("{\"return\": {}, \"id\": {id}}\r\n".into()),
+        Step::Mark("answered"),
+        Step::Serve(Serve::default()),
+    ]);
+    let stand = Stand::new(
+        Some(script),
+        Some(vec![Step::WaitMark("answered"), Step::Close]),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
+    m.cont().unwrap();
+    let mut run = crate::serial::Run::new(None);
+    let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
+    assert!(matches!(stop, Err(SimError::Died(_))), "{stop:?}");
 }

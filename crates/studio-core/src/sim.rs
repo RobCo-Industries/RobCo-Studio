@@ -813,22 +813,25 @@ impl Machine {
     /// Sends `cont`. When it returns `Ok`, the machine runs. Until
     /// [`Machine::quit`] or the drop of the machine, between runs too, a
     /// thread of the session sends `query-status` every `keepalive`, and
-    /// another reads both serial ports. A
-    /// closed connection is `sim: start`, and an `error` answer or none
-    /// in time is `sim: qmp`. Once `cont` is answered, it reads what each
-    /// serial port has, without blocking, so a port that closed before
-    /// the answer is `sim: start` too, even behind bytes. The PL011 bytes
-    /// read so wait for the next run, ahead of what the reader reads.
+    /// another reads both serial ports. A closed monitor is `sim: start`,
+    /// and an `error` answer or none in time is `sim: qmp`.
+    ///
+    /// Before it sends `cont`, while the machine is still stopped, it
+    /// reads what each serial port has, and a port found closed there is
+    /// `sim: start`, even behind bytes, while the PL011 bytes read so
+    /// wait ahead of the reader's. Once `cont` is answered the machine
+    /// runs and the reader starts, so every close from then on is
+    /// `sim: died`.
     pub fn cont(&mut self) -> Result<(), SimError> {
-        lock(&self.qmp)
-            .and_then(|mut q| q.command("cont"))
-            .map_err(|f| f.into_sim(self.running))?;
-        let answered = Instant::now();
-        // A serial port that closed before the answer was never running.
+        // A serial port that closed while the machine was stopped never ran.
         if !self.running {
             self.read_before_running()
                 .map_err(|f| f.into_sim(self.running))?;
         }
+        lock(&self.qmp)
+            .and_then(|mut q| q.command("cont"))
+            .map_err(|f| f.into_sim(self.running))?;
+        let answered = Instant::now();
         self.running = true;
         self.since = answered;
         // A second `cont` keeps both threads, with the bytes and the
@@ -857,13 +860,13 @@ impl Machine {
 
     /// Reads what each serial port has, without blocking, until it would
     /// block or ends. An end is a port that closed before `cont` was
-    /// answered. The PL011 bytes become held lines, in order, ahead of
+    /// sent. The PL011 bytes become held lines, in order, ahead of
     /// what the reader sends later. The mini UART bytes are thrown away.
     /// It reads at most [`SERIAL_CAP`] bytes of each port, so a fast
     /// writer cannot hold it: the reader takes the rest. The PL011 bytes
     /// count toward the cap.
     fn read_before_running(&mut self) -> Result<(), Fail> {
-        const WHEN: &str = "before `cont` was answered";
+        const WHEN: &str = "before `cont` was sent";
         let mut chunk = vec![0u8; 65536];
         let mut bytes = Vec::new();
         let held = Arc::clone(&self.held);
