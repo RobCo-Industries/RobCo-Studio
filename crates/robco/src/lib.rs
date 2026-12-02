@@ -132,6 +132,9 @@ pub fn run(
             return 0;
         }
         Ok(c) => c,
+        Err(u) if u.command == "card check" => {
+            return out.fail_with(u.command, "usage", &u.detail, 2, card::counts(None));
+        }
         Err(u) => return out.fail(u.command, "usage", &u.detail, 2),
     };
     let name = match command {
@@ -155,13 +158,19 @@ pub fn run(
         };
         return match card::run(&mut out, &req) {
             Ok(report) if report.verdicts.iter().all(|v| v.state == State::Held) => {
-                out.ok(name, vec![]);
+                out.ok(name, card::counts(Some(&report)));
                 0
             }
-            Ok(report) => out.fail(name, "card: failed", &card::failed_detail(&report), 1),
+            Ok(report) => out.fail_with(
+                name,
+                "card: failed",
+                &card::failed_detail(&report),
+                1,
+                card::counts(Some(&report)),
+            ),
             Err(f) => {
                 let exit = f.exit();
-                out.fail(name, f.code, &f.detail, exit)
+                out.fail_with(name, f.code, &f.detail, exit, card::counts(None))
             }
         };
     }

@@ -171,6 +171,19 @@ impl<'a> Out<'a> {
     /// `result` line with `--json`, or one line on standard error without
     /// it. Returns the exit code.
     pub fn fail(&mut self, command: &str, code: &str, detail: &str, exit: u8) -> u8 {
+        self.fail_with(command, code, detail, exit, vec![])
+    }
+
+    /// As [`Out::fail`], with `extra` after `exit` in the `result` line:
+    /// the keys a command writes always, also after a failure.
+    pub fn fail_with(
+        &mut self,
+        command: &str,
+        code: &str,
+        detail: &str,
+        exit: u8,
+        extra: Vec<(&'static str, Val)>,
+    ) -> u8 {
         // The detail is one line, whatever an error message held.
         let detail = detail.replace(['\r', '\n'], " ");
         if self.json {
@@ -182,14 +195,13 @@ impl<'a> Out<'a> {
                     ("exit", Val::Int(u64::from(exit))),
                 ],
             );
-            let result = json_line(
-                "result",
-                vec![
-                    ("command", Val::s(command)),
-                    ("ok", Val::Bool(false)),
-                    ("exit", Val::Int(u64::from(exit))),
-                ],
-            );
+            let mut keys = vec![
+                ("command", Val::s(command)),
+                ("ok", Val::Bool(false)),
+                ("exit", Val::Int(u64::from(exit))),
+            ];
+            keys.extend(extra);
+            let result = json_line("result", keys);
             self.put(&error);
             self.put(&result);
         } else {

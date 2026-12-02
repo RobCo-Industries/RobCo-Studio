@@ -89,6 +89,20 @@ pub fn run(out: &mut Out<'_>, req: &Request<'_>) -> Result<Report, Failure> {
     Ok(report)
 }
 
+/// The keys the `result` line of `card check` adds, always: the chain
+/// and the three counts. With no report, after `usage` or `io: read`,
+/// the chain is empty and every count 0.
+pub fn counts(report: Option<&Report>) -> Vec<(&'static str, Val)> {
+    let chain = report.and_then(|r| r.chain).map_or("", |c| c.name());
+    let count = |s: State| Val::Int(report.map_or(0, |r| r.count(s) as u64));
+    vec![
+        ("chain", Val::s(chain)),
+        ("held", count(State::Held)),
+        ("failed", count(State::Failed)),
+        ("not_run", count(State::NotRun)),
+    ]
+}
+
 /// The detail of `card: failed`: the checks that failed and those not run.
 pub fn failed_detail(report: &Report) -> String {
     let failed = report.count(State::Failed);
