@@ -14,11 +14,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 /// Every wait of the stand-in gives up after this.
-const LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const LIMIT: Duration = Duration::from_secs(10);
 
 /// One step of a script.
 #[derive(Debug, Clone)]
-enum Step {
+pub(crate) enum Step {
     /// Sends the QMP greeting.
     Greet,
     /// Reads one command and keeps its `id`.
@@ -51,11 +51,15 @@ enum Step {
     /// counts each write that went through. Stops at the first write
     /// that fails.
     Flood(usize),
+    /// Reads until the bytes read on this port since the last `Expect`
+    /// end with these, at most [`LIMIT`]. Keeps them as [`Step::Drain`]
+    /// does, and sets the mark `expect failed` when they do not come.
+    Expect(Vec<u8>),
 }
 
 /// How [`Step::Serve`] answers.
 #[derive(Debug, Clone, Copy, Default)]
-struct Serve {
+pub(crate) struct Serve {
     /// Answer this `query-status`, counted from 1, with an `error`.
     error_at: Option<usize>,
     /// Answer no command at all.
@@ -68,14 +72,14 @@ struct Serve {
 
 /// What the stand-in saw, shared between its threads and the test.
 #[derive(Default)]
-struct Seen {
-    commands: Vec<Value>,
-    marks: Vec<&'static str>,
-    accepted: usize,
+pub(crate) struct Seen {
+    pub(crate) commands: Vec<Value>,
+    pub(crate) marks: Vec<&'static str>,
+    pub(crate) accepted: usize,
     /// The bytes read on the PL011.
-    pl011: Vec<u8>,
+    pub(crate) pl011: Vec<u8>,
     /// The ports whose peer closed, by name.
-    closed: Vec<&'static str>,
+    pub(crate) closed: Vec<&'static str>,
     /// Writes that failed while the session still ran, by port name.
     write_failed: Vec<&'static str>,
     /// Writes that failed after the port read `quit` or the end of its
@@ -88,7 +92,7 @@ struct Seen {
 }
 
 #[derive(Default)]
-struct Shared {
+pub(crate) struct Shared {
     seen: Mutex<Seen>,
     changed: Condvar,
 }
@@ -123,9 +127,9 @@ impl Shared {
 }
 
 /// The stand-in: three ports, each with a script or no listener.
-struct Stand {
-    ports: Ports,
-    shared: Arc<Shared>,
+pub(crate) struct Stand {
+    pub(crate) ports: Ports,
+    pub(crate) shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
 }
 
@@ -137,7 +141,11 @@ fn free_port() -> u16 {
 
 impl Stand {
     /// `None` leaves a port with no listener.
-    fn new(qmp: Option<Vec<Step>>, pl011: Option<Vec<Step>>, mini: Option<Vec<Step>>) -> Stand {
+    pub(crate) fn new(
+        qmp: Option<Vec<Step>>,
+        pl011: Option<Vec<Step>>,
+        mini: Option<Vec<Step>>,
+    ) -> Stand {
         let shared = Arc::new(Shared::default());
         let mut threads = Vec::new();
         let mut port = |name: &'static str, script: Option<Vec<Step>>| match script {
@@ -187,7 +195,7 @@ impl Stand {
     }
 
     /// Waits for every script to end, then returns what the stand-in saw.
-    fn finish(self) -> Seen {
+    pub(crate) fn finish(self) -> Seen {
         for t in self.threads {
             t.join().unwrap();
         }
@@ -329,6 +337,27 @@ fn play(name: &'static str, listener: TcpListener, script: Vec<Step>, shared: &S
                     }
                     sent += piece.len();
                     shared.update(|s| s.written += piece.len());
+                }
+            }
+            Step::Expect(want) => {
+                let until = Instant::now() + LIMIT;
+                let mut got = Vec::new();
+                let mut byte = [0u8; 1];
+                while !got.ends_with(&want) {
+                    if Instant::now() >= until {
+                        shared.update(|s| s.marks.push("expect failed"));
+                        break;
+                    }
+                    match input.read(&mut byte) {
+                        Ok(0) | Err(_) => {
+                            shared.update(|s| s.marks.push("expect failed"));
+                            break;
+                        }
+                        Ok(_) => got.push(byte[0]),
+                    }
+                }
+                if name == "pl011" {
+                    shared.update(|s| s.pl011.extend_from_slice(&got));
                 }
             }
             Step::Drain => {
@@ -541,7 +570,7 @@ fn sim_codes_are_in_the_table() {
 
 /// QMP that greets, takes `qmp_capabilities` and `cont`, then answers
 /// every command.
-fn qmp_running() -> Vec<Step> {
+pub(crate) fn qmp_running() -> Vec<Step> {
     let mut s = ready();
     s.extend([Step::Answer, Step::Serve(Serve::default())]);
     s
@@ -752,7 +781,7 @@ fn log_lines() -> Vec<Vec<u8>> {
 
 /// A PL011 that waits for `cont`, then plays `steps`, then reads until
 /// closed.
-fn pl011(steps: Vec<Step>) -> Vec<Step> {
+pub(crate) fn pl011(steps: Vec<Step>) -> Vec<Step> {
     let mut s = vec![Step::WaitCmd("cont", 1)];
     s.extend(steps);
     s.push(Step::Drain);
@@ -760,7 +789,7 @@ fn pl011(steps: Vec<Step>) -> Vec<Step> {
 }
 
 /// Connects and sends `cont`, then sets the mark `cont returned`.
-fn started(stand: &Stand, timing: Timing) -> Machine {
+pub(crate) fn started(stand: &Stand, timing: Timing) -> Machine {
     let mut m = Machine::connect(&stand.ports, timing).unwrap();
     m.cont().unwrap();
     stand.shared.update(|s| s.marks.push("cont returned"));
@@ -1942,4 +1971,118 @@ fn a_close_after_the_answer_to_cont_is_died() {
     let mut run = crate::serial::Run::new(None);
     let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
     assert!(matches!(stop, Err(SimError::Died(_))), "{stop:?}");
+}
+
+// The drive: a judge in place of a `serial::Run`.
+
+/// Drives and keeps every line handed to `line`, and every line the judge
+/// saw.
+fn drive_lines(
+    m: &mut Machine,
+    limit: Duration,
+    judge: &mut dyn FnMut(&[u8]) -> Reply,
+) -> (Result<Driven, SimError>, Vec<Vec<u8>>) {
+    let mut got = Vec::new();
+    let stop = m.drive(limit, &mut |l| got.push(l.to_vec()), judge);
+    (stop, got)
+}
+
+#[test]
+fn drive_ends_where_the_judge_says() {
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![Step::Bytes(b"one\ntwo\nthree\n".to_vec())])),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    let mut judged = Vec::new();
+    let (stop, got) = drive_lines(&mut m, LIMIT, &mut |l| {
+        judged.push(l.to_vec());
+        Reply {
+            send: Vec::new(),
+            end: l == b"two",
+        }
+    });
+    assert_eq!(stop.unwrap(), Driven::Ended);
+    assert_eq!(got, [b"one".to_vec(), b"two".to_vec()]);
+    assert_eq!(judged, got);
+    let mut rest = Vec::new();
+    m.quit(&mut |l| rest.push(l.to_vec()));
+    assert_eq!(rest, [b"three".to_vec()]);
+}
+
+#[test]
+fn drive_sends_the_reply_before_the_next_line() {
+    // The stand-in prints its second line only once the reply came.
+    let steps = vec![
+        Step::Bytes(b"ask\n".to_vec()),
+        Step::Expect(b"key\r".to_vec()),
+        Step::Bytes(b"answered\n".to_vec()),
+    ];
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(steps)),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    let (stop, got) = drive_lines(&mut m, LIMIT, &mut |l| Reply {
+        send: if l == b"ask" {
+            b"key\r".to_vec()
+        } else {
+            Vec::new()
+        },
+        end: l == b"answered",
+    });
+    assert_eq!(stop.unwrap(), Driven::Ended);
+    assert_eq!(got, [b"ask".to_vec(), b"answered".to_vec()]);
+    m.quit(&mut |_| {});
+    let seen = stand.finish();
+    assert_eq!(seen.pl011, b"key\r");
+    assert!(!seen.marks.contains(&"expect failed"));
+}
+
+#[test]
+fn drive_sends_the_bytes_of_the_line_that_ends_it() {
+    let steps = vec![Step::Bytes(b"last\n".to_vec()), Step::Expect(b"x".to_vec())];
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(steps)),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    let (stop, _) = drive_lines(&mut m, LIMIT, &mut |_| Reply {
+        send: b"x".to_vec(),
+        end: true,
+    });
+    assert_eq!(stop.unwrap(), Driven::Ended);
+    m.quit(&mut |_| {});
+    let seen = stand.finish();
+    assert_eq!(seen.pl011, b"x");
+}
+
+#[test]
+fn drive_times_out_and_hands_over_the_rest() {
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![Step::Bytes(b"one\nhalf".to_vec())])),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    let (stop, got) = drive_lines(&mut m, ms(300), &mut |_| Reply::default());
+    assert_eq!(stop.unwrap(), Driven::Timeout);
+    assert_eq!(got.last(), Some(&b"half".to_vec()));
+}
+
+#[test]
+fn drive_a_closed_pl011_is_died() {
+    let steps = vec![
+        Step::WaitMark("cont returned"),
+        Step::Bytes(b"one\n".to_vec()),
+        Step::Close,
+    ];
+    let stand = Stand::new(Some(qmp_running()), Some(steps), Some(vec![Step::Drain]));
+    let mut m = started(&stand, timing());
+    let (stop, got) = drive_lines(&mut m, LIMIT, &mut |_| Reply::default());
+    assert!(matches!(stop, Err(SimError::Died(_))), "{stop:?}");
+    assert_eq!(got, [b"one".to_vec()]);
 }

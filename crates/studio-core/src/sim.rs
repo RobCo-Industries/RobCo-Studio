@@ -429,6 +429,45 @@ pub enum Stop {
     Timeout,
 }
 
+/// What a judge of [`Machine::drive`] says after one line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reply {
+    /// Bytes to write to the PL011 now. Empty when nothing goes out.
+    pub send: Vec<u8>,
+    /// The line ends the drive.
+    pub end: bool,
+}
+
+/// How [`Machine::drive`] stopped without a failure of the simulator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Driven {
+    /// The judge ended the drive at a line.
+    Ended,
+    /// The time limit passed.
+    Timeout,
+}
+
+/// The judge of the private loop: the bytes to send after a line, and
+/// what ends the loop at that line.
+type Judging<'a, T> = dyn FnMut(&[u8]) -> (Vec<u8>, Option<T>) + 'a;
+
+/// The time limit passed, in the private loop.
+#[derive(Debug)]
+struct Timeout;
+
+/// How the private loop stopped: a judge's end, or the limit.
+#[derive(Debug)]
+enum Got<T> {
+    Ended(T),
+    Timeout,
+}
+
+impl<T> From<Timeout> for Got<T> {
+    fn from(_: Timeout) -> Self {
+        Got::Timeout
+    }
+}
+
 /// A QEMU that this process is connected to.
 #[derive(Debug)]
 pub struct Machine {
@@ -1008,9 +1047,49 @@ impl Machine {
         limit: Duration,
         line: &mut dyn FnMut(&[u8]),
     ) -> Result<Stop, SimError> {
+        let got = self.read_for(limit, line, &mut |l| (Vec::new(), run.line(l)));
+        got.map(|g| match g {
+            Got::Ended(end) => Stop::Ended(end),
+            Got::Timeout => Stop::Timeout,
+        })
+    }
+
+    /// Takes the PL011 lines as [`Machine::run`] does, by the same rules
+    /// and in the same order, but hands each whole line to `judge` in
+    /// place of a `serial::Run`. The bytes of the [`Reply`] go to the
+    /// PL011 at once, before the next line is judged and before the call
+    /// returns, as [`Machine::send`] sends them. A send that fails ends
+    /// the drive with its error. A reply with `end` set ends it with
+    /// [`Driven::Ended`], after its bytes went out.
+    ///
+    /// So a judge can answer a line of the machine with a key, and the
+    /// boot of a card can end at a line no `serial::Run` knows.
+    pub fn drive(
+        &mut self,
+        limit: Duration,
+        line: &mut dyn FnMut(&[u8]),
+        judge: &mut dyn FnMut(&[u8]) -> Reply,
+    ) -> Result<Driven, SimError> {
+        let got = self.read_for(limit, line, &mut |l| {
+            let reply = judge(l);
+            (reply.send, reply.end.then_some(()))
+        });
+        got.map(|g| match g {
+            Got::Ended(()) => Driven::Ended,
+            Got::Timeout => Driven::Timeout,
+        })
+    }
+
+    /// The body of [`Machine::run`] and [`Machine::drive`].
+    fn read_for<T>(
+        &mut self,
+        limit: Duration,
+        line: &mut dyn FnMut(&[u8]),
+        judge: &mut Judging<'_, T>,
+    ) -> Result<Got<T>, SimError> {
         let deadline = self.since + limit;
-        let stop = self.read_run(run, deadline, line);
-        if !matches!(stop, Ok(Stop::Ended(_))) {
+        let stop = self.read_run(deadline, line, judge);
+        if !matches!(stop, Ok(Got::Ended(_))) {
             while let Some(whole) = self.next_line() {
                 line(&whole);
             }
@@ -1023,24 +1102,28 @@ impl Machine {
         stop
     }
 
-    fn read_run(
+    fn read_run<T>(
         &mut self,
-        run: &mut crate::serial::Run,
         deadline: Instant,
         line: &mut dyn FnMut(&[u8]),
-    ) -> Result<Stop, SimError> {
+        judge: &mut Judging<'_, T>,
+    ) -> Result<Got<T>, SimError> {
         loop {
             if let Some(stop) = self.verdict(deadline) {
-                return stop;
+                return stop.map(Got::from);
             }
             if let Some(whole) = self.next_line() {
                 line(&whole);
                 // `line` may be slow: look again before the line is judged.
                 if let Some(stop) = self.verdict(deadline) {
-                    return stop;
+                    return stop.map(Got::from);
                 }
-                if let Some(end) = run.line(&whole) {
-                    return Ok(Stop::Ended(end));
+                let (send, end) = judge(&whole);
+                if !send.is_empty() {
+                    self.send(&send)?;
+                }
+                if let Some(end) = end {
+                    return Ok(Got::Ended(end));
                 }
                 continue;
             }
@@ -1100,7 +1183,7 @@ impl Machine {
     /// What ends the run now, if anything, in the order of [`Machine::run`]:
     /// a failure of the keeper or the reader that came before `deadline`,
     /// then `deadline` itself. `None` lets the run judge a line or read.
-    fn verdict(&mut self, deadline: Instant) -> Option<Result<Stop, SimError>> {
+    fn verdict(&mut self, deadline: Instant) -> Option<Result<Timeout, SimError>> {
         // A failure of the reader may still wait in the channel behind
         // bytes. Take what waits first, so it is known before a line is
         // judged.
@@ -1119,7 +1202,7 @@ impl Machine {
             return Some(Err(f.into_sim(self.running)));
         }
         match Instant::now() >= deadline {
-            true => Some(Ok(Stop::Timeout)),
+            true => Some(Ok(Timeout)),
             false => None,
         }
     }
@@ -1175,4 +1258,4 @@ impl Drop for Machine {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
