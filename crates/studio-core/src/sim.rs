@@ -293,7 +293,8 @@ impl Qmp {
 
     /// Reads the answers that came in, without waiting, and takes each
     /// one off `waiting`. Every other message is skipped. An `error`
-    /// answer fails, and so does an answer limit in `waiting` that passed.
+    /// answer fails, and so does an answer limit in `waiting` that passed,
+    /// even when its answer is among those read now.
     fn collect(&mut self, name: &str, waiting: &mut VecDeque<(u64, Instant)>) -> Result<(), Fail> {
         let closed = |e: std::io::Error| Fail::Closed(format!("QMP connection: {e}"));
         self.stream.set_nonblocking(true).map_err(closed)?;
@@ -332,6 +333,13 @@ impl Qmp {
             else {
                 continue;
             };
+            // An answer that came after its limit is no answer in time.
+            if waiting
+                .get(at)
+                .is_some_and(|(_, limit)| Instant::now() >= *limit)
+            {
+                return Err(Fail::Late(format!("QMP did not answer `{name}` in time")));
+            }
             waiting.remove(at);
             judge(name, &message)?;
         }

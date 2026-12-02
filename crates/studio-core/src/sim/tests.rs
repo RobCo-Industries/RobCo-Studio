@@ -1188,3 +1188,44 @@ fn send_to_a_pl011_that_stops_reading_is_died() {
     let got = got.expect("send did not return");
     assert!(got.starts_with("Err(Died("), "{got}");
 }
+
+#[test]
+fn run_keepalive_answer_after_its_limit_is_a_qmp_failure() {
+    // The stand-in takes the first `query-status` and answers it only on
+    // a mark of the test. The test holds the monitor lock from the moment
+    // that command came until well past its answer limit and until the
+    // answer reached this side, so the keeper sees the late answer before
+    // it looks at the limit. The next `query-status` is due long after.
+    let mut script = ready();
+    script.extend([
+        Step::Answer,
+        Step::Take,
+        Step::WaitMark("answer late"),
+        Step::Send("{\"return\": {}, \"id\": {id}}\r\n".into()),
+        Step::Mark("answered"),
+        Step::Serve(Serve::default()),
+    ]);
+    let stand = Stand::qmp(script);
+    let t = Timing {
+        answer: ms(2000),
+        keepalive: ms(5000),
+        ..timing()
+    };
+    let mut m = started(&stand, t);
+    assert!(
+        stand.shared.wait(|s| Shared::count(s, "query-status") >= 1),
+        "no query-status"
+    );
+    {
+        let held = m.qmp.lock().unwrap();
+        // The limit counts from the write, before the stand-in saw it.
+        std::thread::sleep(t.answer + ms(1000));
+        stand.shared.update(|s| s.marks.push("answer late"));
+        stand.wait_mark("answered");
+        held.stream.set_read_timeout(Some(LIMIT)).unwrap();
+        assert!(held.stream.peek(&mut [0u8; 1]).unwrap() > 0);
+    }
+    let mut run = crate::serial::Run::new(None);
+    let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
+    assert!(matches!(stop, Err(SimError::Qmp(_))), "{stop:?}");
+}
