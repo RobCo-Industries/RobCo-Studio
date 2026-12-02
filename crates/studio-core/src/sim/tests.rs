@@ -620,10 +620,15 @@ fn machine_send_reaches_the_pl011() {
 
 #[test]
 fn machine_send_after_the_peer_left_is_died() {
-    let pl011 = vec![Step::WaitCmd("cont", 1), Step::Close, Step::Mark("gone")];
+    let pl011 = vec![
+        Step::WaitMark("cont returned"),
+        Step::Close,
+        Step::Mark("gone"),
+    ];
     let stand = Stand::new(Some(qmp_running()), Some(pl011), Some(vec![Step::Drain]));
     let mut m = Machine::connect(&stand.ports, timing()).unwrap();
     m.cont().unwrap();
+    stand.shared.update(|s| s.marks.push("cont returned"));
     stand.wait_mark("gone");
     // Wait until the close reached this side: a blocking peek returns
     // when the peer's FIN came.
@@ -702,10 +707,11 @@ fn pl011(steps: Vec<Step>) -> Vec<Step> {
     s
 }
 
-/// Connects and sends `cont`.
+/// Connects and sends `cont`, then sets the mark `cont returned`.
 fn started(stand: &Stand, timing: Timing) -> Machine {
     let mut m = Machine::connect(&stand.ports, timing).unwrap();
     m.cont().unwrap();
+    stand.shared.update(|s| s.marks.push("cont returned"));
     m
 }
 
@@ -924,7 +930,7 @@ fn run_mini_uart_closed_is_died() {
     let stand = Stand::new(
         Some(qmp_running()),
         Some(vec![Step::Drain]),
-        Some(vec![Step::WaitCmd("cont", 1), Step::Close]),
+        Some(vec![Step::WaitMark("cont returned"), Step::Close]),
     );
     let mut m = started(&stand, timing());
     let mut run = crate::serial::Run::new(None);
@@ -1504,7 +1510,7 @@ fn run_two_failures_the_earlier_decides() {
     ]);
     let stand = Stand::new(
         Some(script),
-        Some(vec![Step::WaitCmd("cont", 1), Step::Close]),
+        Some(vec![Step::WaitMark("cont returned"), Step::Close]),
         Some(vec![Step::Drain]),
     );
     let mut m = started(&stand, timing());
@@ -1544,4 +1550,51 @@ fn qmp_request_to_a_slow_monitor_ends_at_the_write_limit() {
     stand.finish();
     let got = got.expect("request did not return");
     assert!(got.starts_with("Err(Late("), "{got}");
+}
+
+/// QMP that takes `cont` and answers it only once `mark` was set and a
+/// pause made the close of a serial port certainly arrive, then answers
+/// every command.
+fn qmp_cont_after(mark: &'static str) -> Vec<Step> {
+    let mut s = ready();
+    s.extend([
+        Step::Take,
+        Step::WaitMark(mark),
+        Step::Pause(ms(300)),
+        Step::Send("{\"return\": {}, \"id\": {id}}\r\n".into()),
+        Step::Serve(Serve::default()),
+    ]);
+    s
+}
+
+#[test]
+fn cont_with_the_pl011_closed_is_a_start_failure() {
+    let stand = Stand::new(
+        Some(qmp_cont_after("closed")),
+        Some(vec![
+            Step::WaitCmd("cont", 1),
+            Step::Close,
+            Step::Mark("closed"),
+        ]),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
+    let e = m.cont().unwrap_err();
+    assert!(matches!(e, SimError::Start(_)), "{e}");
+}
+
+#[test]
+fn cont_with_the_mini_uart_closed_is_a_start_failure() {
+    let stand = Stand::new(
+        Some(qmp_cont_after("closed")),
+        Some(vec![Step::Drain]),
+        Some(vec![
+            Step::WaitCmd("cont", 1),
+            Step::Close,
+            Step::Mark("closed"),
+        ]),
+    );
+    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
+    let e = m.cont().unwrap_err();
+    assert!(matches!(e, SimError::Start(_)), "{e}");
 }

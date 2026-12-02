@@ -165,13 +165,19 @@ fn peer_left(stream: &TcpStream) -> bool {
     if stream.set_nonblocking(true).is_err() {
         return true;
     }
-    let left = match stream.peek(&mut [0u8; 1]) {
+    let left = peer_left_now(stream);
+    let _ = stream.set_nonblocking(false);
+    left
+}
+
+/// [`peer_left`] for a stream that does not block already, such as the
+/// mini UART. It leaves the stream as it was.
+fn peer_left_now(stream: &TcpStream) -> bool {
+    match stream.peek(&mut [0u8; 1]) {
         Ok(0) => true,
         Ok(_) => false,
         Err(e) => !is_wait(e.kind()) && e.kind() != ErrorKind::Interrupted,
-    };
-    let _ = stream.set_nonblocking(false);
-    left
+    }
 }
 
 /// The QMP connection, after the greeting and `qmp_capabilities`.
@@ -752,13 +758,29 @@ impl Machine {
     /// thread of the session sends `query-status` every `keepalive`, and
     /// another reads both serial ports. A
     /// closed connection is `sim: start`, and an `error` answer or none
-    /// in time is `sim: qmp`.
+    /// in time is `sim: qmp`. Once `cont` is answered, it checks that both
+    /// serial ports are still open, so a port that closed before the
+    /// answer is `sim: start` too.
     pub fn cont(&mut self) -> Result<(), SimError> {
         lock(&self.qmp)
             .and_then(|mut q| q.command("cont"))
             .map_err(|f| f.into_sim(self.running))?;
+        let answered = Instant::now();
+        // A serial port that closed before the answer was never running.
+        if !self.running {
+            if peer_left(&self.pl011) {
+                return Err(SimError::Start(
+                    "the PL011 serial port closed before `cont` was answered".into(),
+                ));
+            }
+            if self.mini_uart.as_ref().is_some_and(peer_left_now) {
+                return Err(SimError::Start(
+                    "the mini UART closed before `cont` was answered".into(),
+                ));
+            }
+        }
         self.running = true;
-        self.since = Instant::now();
+        self.since = answered;
         let keeper = Keeper::start(
             Arc::clone(&self.qmp),
             self.timing.keepalive,
