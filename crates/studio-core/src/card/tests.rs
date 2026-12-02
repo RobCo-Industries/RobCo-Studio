@@ -307,6 +307,57 @@ fn each_fault_of_the_mbr_fails_layout() {
     }
 }
 
+/// `img` with the sector count of its first MBR entry set to `count`.
+fn with_count(img: &[u8], count: u32) -> Vec<u8> {
+    let mut img = img.to_vec();
+    img[0x1CA..0x1CE].copy_from_slice(&count.to_le_bytes());
+    img
+}
+
+/// The total sector count the FAT32 volume of `img` states: the 32-bit
+/// field at `0x20` of the first sector of the partition.
+fn volume_sectors(img: &[u8]) -> u32 {
+    let at = 2048 * 512 + 0x20;
+    u32::from_le_bytes([img[at], img[at + 1], img[at + 2], img[at + 3]])
+}
+
+#[test]
+fn a_partition_smaller_than_its_volume_fails_layout() {
+    let good = card(&terminal_files());
+    let total = volume_sectors(&good);
+    assert!(total > 1);
+    for count in [1, total - 1] {
+        let r = run(&with_count(&good, count));
+        let v = find(&r, Check::Layout, "");
+        assert_eq!(v.state, State::Failed, "count {count}");
+        // A count of 1 already fails the mount; one sector short mounts.
+        let want = if count == 1 {
+            "does not mount"
+        } else {
+            "smaller than"
+        };
+        assert!(v.detail.contains(want), "{}", v.detail);
+        assert_eq!(find(&r, Check::Chain, "").state, State::NotRun);
+        assert_eq!(find(&r, Check::Firmware, "").state, State::NotRun);
+    }
+}
+
+#[test]
+fn a_partition_as_large_as_its_volume_holds_layout() {
+    let good = card(&terminal_files());
+    let r = run(&with_count(&good, volume_sectors(&good)));
+    assert_eq!(find(&r, Check::Layout, "").state, State::Held);
+}
+
+#[test]
+fn a_fat32_volume_with_no_total_sector_count_fails_layout() {
+    let mut img = card(&terminal_files());
+    let at = 2048 * 512 + 0x20;
+    img[at..at + 4].fill(0);
+    let v = find(&run(&img), Check::Layout, "").clone();
+    assert_eq!(v.state, State::Failed);
+}
+
 #[test]
 fn a_fat16_volume_fails_layout() {
     let mut img = build_card(16, &[]).unwrap();

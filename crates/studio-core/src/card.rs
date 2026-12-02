@@ -942,6 +942,30 @@ fn mbr(img: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks that the first partition holds its whole volume. The boot
+/// sector of a FAT32 volume states its total sector count in the 32-bit
+/// field at offset `0x20`, little endian. A partition whose MBR sector
+/// count is below it cannot hold the volume, though the volume mounts
+/// from the first sector. A field of 0 is no FAT32 volume of this layout.
+fn fits(img: &[u8]) -> Result<(), String> {
+    let word = |at: usize| {
+        img.get(at..at + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .ok_or("the file is shorter than the boot sector of the volume")
+    };
+    let count = word(0x1BE + 12)?;
+    let total = word(PART_FIRST as usize * 512 + 0x20)?;
+    if total == 0 {
+        return Err("the volume states no total sector count at 0x20".into());
+    }
+    if count < total {
+        return Err(format!(
+            "the first partition has {count} sectors, smaller than the {total} of its volume"
+        ));
+    }
+    Ok(())
+}
+
 /// Checks the layout and lists the volume. `copy` may change: the library
 /// probes the FAT type through a mount that can write.
 fn layout(copy: &mut [u8]) -> Result<Vec<CardEntry>, String> {
@@ -951,6 +975,7 @@ fn layout(copy: &mut [u8]) -> Result<Vec<CardEntry>, String> {
     if fat != 32 {
         return Err(format!("the volume is FAT{fat}, not FAT32"));
     }
+    fits(copy)?;
     studio_sys::card_entries(copy).map_err(|e| format!("the volume cannot be listed: {}", e.text))
 }
 
