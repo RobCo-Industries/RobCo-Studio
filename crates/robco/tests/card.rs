@@ -703,3 +703,42 @@ fn the_example_of_the_spec() {
     );
     assert_eq!(all[1]["detail"], "terminal");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_manifest_path_with_a_line_feed_stays_on_one_line() {
+    let d = Scratch::new("lf-path");
+    let c = d.put("t.img", &terminal_card(v(0, 1, 0)));
+    let m = d.put("suite\n.json", manifest().as_bytes());
+    let out = robco(&["card", "check", &c, "--manifest", &m]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let s = text(&out.stdout);
+    let ls: Vec<&str> = s.lines().collect();
+    // Eight checks, five from the manifest, and the counts.
+    assert_eq!(ls.len(), 8 + 5 + 1, "{s}");
+    let line = ls.iter().find(|l| l.starts_with("manifest")).unwrap();
+    assert!(line.contains("suite\\n.json"), "{s}");
+    let json = robco(&["card", "check", &c, "--manifest", &m, "--json"]);
+    let got = lines(&json);
+    let manifest = got.iter().find(|l| l["check"] == "manifest").unwrap();
+    assert_eq!(manifest["subject"], m.as_str());
+}
+
+#[test]
+fn a_title_with_a_control_character_stays_on_one_line() {
+    let d = Scratch::new("ctl-title");
+    let bytes = card(&[
+        ("RETROS.IMG", boot(5, 0x8000, v(0, 1, 0))),
+        ("ROBCO/MFBOOT.SYS", boot(4, 0x20_0000, v(0, 1, 0))),
+        ("ROBCO/UOS.SYS", boot(0, 0x40_0000, v(0, 1, 0))),
+        ("ROBCO/VERSIONS.TXT", versions_txt().into_bytes()),
+        ("UOS/HOLO/STORY.HTP", text_item("A\nB\x1bC")),
+    ]);
+    let c = d.put("t.img", &bytes);
+    let out = robco(&["card", "check", &c]);
+    let s = text(&out.stdout);
+    let ls: Vec<&str> = s.lines().collect();
+    assert_eq!(ls.len(), 8 + 1, "{s}");
+    assert!(s.contains("A\\nB\\u{1b}C"), "{s}");
+    assert!(!s.contains('\x1b'), "{s}");
+}

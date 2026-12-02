@@ -71,6 +71,21 @@ fn quote(s: &str) -> String {
     serde_json::Value::String(s.to_owned()).to_string()
 }
 
+/// `s` on one line of text: every control character, line breaks
+/// included, in its escaped form, `\n` or `\u{1b}`. Other characters
+/// stay as they are.
+pub fn one_line(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            out.extend(c.escape_debug());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// One JSON line: `v`, `kind`, then `keys` in order.
 pub fn json_line(kind: &str, keys: Vec<(&'static str, Val)>) -> String {
     let mut all = vec![("v", Val::Int(1)), ("kind", Val::s(kind))];

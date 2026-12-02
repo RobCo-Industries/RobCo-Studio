@@ -15,7 +15,7 @@ use studio_core::card::{self, Named, Report, State};
 use studio_core::untrusted::{self, ReadError};
 
 use crate::Failure;
-use crate::lines::{Out, Val};
+use crate::lines::{Out, Val, one_line};
 
 /// The most bytes of a card image the command reads: 1 GiB. The spec
 /// does not check the size of a card, and the nightly cards are 64 MiB.
@@ -62,12 +62,12 @@ pub fn run(out: &mut Out<'_>, req: &Request<'_>) -> Result<Report, Failure> {
         let mut words = v.check.name().to_owned();
         if !v.subject.is_empty() {
             words.push(' ');
-            words.push_str(&v.subject);
+            words.push_str(&one_line(&v.subject));
         }
         let mut text = format!("{words}: {}", v.state);
         if !v.detail.is_empty() {
             text.push_str(", ");
-            text.push_str(&v.detail);
+            text.push_str(&one_line(&v.detail));
         }
         out.line(
             "verdict",
