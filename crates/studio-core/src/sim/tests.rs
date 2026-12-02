@@ -55,6 +55,8 @@ struct Serve {
     silent: bool,
     /// Send a `STOP` event before the answer to this `query-status`.
     stop_at: Option<usize>,
+    /// Go to the next step once `quit` came, without an answer.
+    until_quit: bool,
 }
 
 /// What the stand-in saw, shared between its threads and the test.
@@ -253,6 +255,9 @@ fn play(name: &'static str, listener: TcpListener, script: Vec<Step>, shared: &S
                     if v["execute"] == "query-status" {
                         status += 1;
                     }
+                    if serve.until_quit && v["execute"] == "quit" {
+                        break;
+                    }
                     if serve.silent {
                         continue;
                     }
@@ -265,7 +270,9 @@ fn play(name: &'static str, listener: TcpListener, script: Vec<Step>, shared: &S
                         write(&mut out, answer(id).as_bytes());
                     }
                 }
-                return;
+                if !serve.until_quit {
+                    return;
+                }
             }
             Step::Drain => {
                 let mut chunk = [0u8; 65536];
@@ -603,6 +610,39 @@ fn machine_quit_sends_quit() {
     let mut closed = seen.closed.clone();
     closed.sort_unstable();
     assert_eq!(closed, ["mini", "pl011", "qmp"]);
+}
+
+#[test]
+fn machine_quit_does_not_wait_for_an_answer() {
+    // The stand-in answers `cont`, then never answers again, and keeps
+    // its side open until `quit` returned.
+    let mut script = ready();
+    script.extend([
+        Step::Answer,
+        Step::Serve(Serve {
+            silent: true,
+            until_quit: true,
+            ..Serve::default()
+        }),
+        Step::WaitMark("quit returned"),
+        Step::Drain,
+    ]);
+    let stand = Stand::qmp(script);
+    let t = Timing {
+        answer: LIMIT * 6,
+        ..timing()
+    };
+    let m = started(&stand, t);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let quitter = std::thread::spawn(move || {
+        m.quit();
+        let _ = tx.send(());
+    });
+    assert!(rx.recv_timeout(LIMIT).is_ok(), "quit waited for an answer");
+    stand.shared.update(|s| s.marks.push("quit returned"));
+    quitter.join().unwrap();
+    let seen = stand.finish();
+    assert_eq!(names(&seen).last().map(String::as_str), Some("quit"));
 }
 
 // Commit 3: the run.

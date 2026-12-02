@@ -554,10 +554,11 @@ impl Machine {
         Ok(())
     }
 
-    /// Sends `quit` and closes every connection. It reports nothing: the
+    /// Sends `quit` and closes every connection. It does not wait for the
+    /// answer, so a dead monitor cannot hold it. It reports nothing: the
     /// caller stops the process itself.
     pub fn quit(mut self) {
-        let _ = self.qmp.command("quit");
+        let _ = self.qmp.request("quit");
         let _ = self.qmp.stream.shutdown(Shutdown::Both);
         let _ = self.pl011.shutdown(Shutdown::Both);
         if let Some(m) = &self.mini_uart {
