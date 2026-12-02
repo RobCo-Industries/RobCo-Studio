@@ -575,3 +575,39 @@ fn the_whole_command_before_qemu_writes_no_folder() {
     assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
     assert!(!seen.lines.iter().any(|l| l.starts_with("step")));
 }
+
+#[test]
+fn a_failure_after_the_cont_answer_is_a_cut_boot() {
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![Step::Drain])),
+        Some(vec![Step::Drain]),
+    );
+    let m = started(&stand, Timing::default());
+    assert!(m.running());
+    std::thread::sleep(Duration::from_millis(50));
+    let judge = Judge::new(Chain::Pipboy, None).unwrap();
+    let mut seen = Seen::default();
+    let drove = cut(
+        m,
+        judge,
+        SimError::Died("no reader thread".into()),
+        &mut seen,
+    );
+    assert_eq!(drove.judgement.case, Case::Machine);
+    assert!(
+        matches!(drove.sim, Some(SimError::Died(_))),
+        "{:?}",
+        drove.sim
+    );
+    assert!(drove.ms >= 50, "{}", drove.ms);
+    assert!(
+        drove
+            .judgement
+            .verdicts
+            .iter()
+            .all(|v| v.detail != "QEMU did not start"),
+        "{:?}",
+        states(&drove.judgement)
+    );
+}

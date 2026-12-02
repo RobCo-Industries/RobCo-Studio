@@ -216,6 +216,11 @@ pub fn boot(req: &Request<'_>, report: &mut dyn Report) -> Boot {
             let judgement = did_not_start(ready.chain, req.input);
             return judged(out, report, judgement, Some(e), 0);
         }
+        Err(Start::Cut(e, machine, mut process)) => {
+            let drove = cut(*machine, judge, e, report);
+            process.end(report);
+            return judged(out, report, drove.judgement, drove.sim, drove.ms);
+        }
     };
     let drove = match started.machine.take() {
         Some(m) => drive(m, judge, req.timeout, report),
@@ -537,6 +542,21 @@ pub fn drive(
     }
 }
 
+/// Ends a boot whose machine failed after the answer to `cont`: a
+/// machine cut, timed from that answer. It sends `quit` and hands the
+/// lines still held to `report`.
+fn cut(machine: sim::Machine, judge: Judge, e: SimError, report: &mut dyn Report) -> Drove {
+    let since = machine.since();
+    let ms = |at: Instant| u64::try_from(at.duration_since(since).as_millis()).unwrap_or(u64::MAX);
+    let end = ms(Instant::now());
+    machine.quit(&mut |line| report.serial(ms(Instant::now()), line));
+    Drove {
+        judgement: judge.finish(Some(Cut::Machine)),
+        sim: Some(e),
+        ms: end,
+    }
+}
+
 /// A started QEMU and its run's folder. [`Process::end`] stops the one
 /// and removes the other.
 struct Process {
@@ -589,6 +609,8 @@ enum Start {
     /// QEMU did not start or did not answer. The process, if any, is
     /// still to stop.
     Machine(SimError, Box<Process>),
+    /// QMP answered `cont`, then the machine failed. The boot started.
+    Cut(SimError, Box<sim::Machine>, Box<Process>),
 }
 
 /// Step 6 up to `cont`: the run's folder in a `card` step, then QEMU in
@@ -638,9 +660,13 @@ fn start(req: &Request<'_>, ready: &Ready, report: &mut dyn Report) -> Result<St
     process.guarded = Some(guarded);
     let mut machine = sim::Machine::connect(&ports, Timing::default())
         .map_err(|e| Start::Machine(e, take(&mut process)))?;
-    machine
-        .cont()
-        .map_err(|e| Start::Machine(e, take(&mut process)))?;
+    if let Err(e) = machine.cont() {
+        if !machine.running() {
+            return Err(Start::Machine(e, take(&mut process)));
+        }
+        report.step("boot", board, "done");
+        return Err(Start::Cut(e, Box::new(machine), take(&mut process)));
+    }
     report.step("boot", board, "done");
     Ok(Started {
         machine: Some(machine),

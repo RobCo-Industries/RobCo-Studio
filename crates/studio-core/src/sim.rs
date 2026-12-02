@@ -1054,6 +1054,12 @@ impl Machine {
         })
     }
 
+    /// Whether QMP answered `cont`. A failure of [`Machine::cont`] on a
+    /// running machine came after the boot started.
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
     /// The instant the limit of the next run or drive counts from: the
     /// answer to `cont`, then the return of the last run. A caller that
     /// stamps the serial lines of a boot takes its clock from here, so
