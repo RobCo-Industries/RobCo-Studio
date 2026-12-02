@@ -274,17 +274,18 @@ impl Qmp {
         }
     }
 
-    /// Reads up to the next line feed before `deadline`.
+    /// Reads up to the next line feed before `deadline`. Once `deadline`
+    /// passed, even a line that waits in the buffer is late.
     fn line(&mut self, deadline: Instant) -> Result<Vec<u8>, Fail> {
         let mut chunk = [0u8; 4096];
         loop {
+            if Instant::now() >= deadline {
+                return Err(Fail::Late("QMP did not answer in time".into()));
+            }
             if let Some(at) = self.buf.iter().position(|&b| b == b'\n') {
                 let mut line: Vec<u8> = self.buf.drain(..=at).collect();
                 line.pop();
                 return Ok(line);
-            }
-            if Instant::now() >= deadline {
-                return Err(Fail::Late("QMP did not answer in time".into()));
             }
             if let Err(e) = self.stream.set_read_timeout(Some(left(deadline))) {
                 return Err(Fail::Closed(format!("QMP connection: {e}")));

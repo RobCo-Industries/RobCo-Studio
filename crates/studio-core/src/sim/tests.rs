@@ -1684,3 +1684,19 @@ fn cont_keeps_the_pl011_bytes_it_read_in_order() {
         [b"early".to_vec(), b"half".to_vec(), b"later".to_vec()]
     );
 }
+
+#[test]
+fn qmp_answer_held_past_its_limit_is_late() {
+    // The answer, behind an event, already waits in the buffer, but the
+    // answer limit passed: the monitor did not answer in time.
+    let mut script = ready();
+    script.push(Step::Drain);
+    let stand = Stand::new(Some(script), None, None);
+    let mut qmp = connect_qmp(&stand, timing()).unwrap();
+    qmp.answer = Duration::ZERO;
+    let mut held = EVENT_STOP.to_vec();
+    held.extend_from_slice(answer(qmp.next_id).as_bytes());
+    qmp.buf = held;
+    let got = qmp.command("cont");
+    assert!(matches!(got, Err(Fail::Late(_))), "{got:?}");
+}
