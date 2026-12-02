@@ -462,13 +462,6 @@ const BOOT: [u8; 8] = *b"BOOT\0\0\0\0";
 const ROM1: [u8; 8] = *b"ROM1\0\0\0\0";
 /// The magic of a holotape item.
 const ROBCO78: [u8; 8] = *b"ROBCO78\0";
-/// The ABI major of a data item, by the spec's table of magics: 1, as for
-/// every magic. The library checks every other image against its own major
-/// for the magic. This number must follow the library's: the `ROBCO78`
-/// entry of `abi_majors` in RobCo-Core's `src/lib/rimg.c`. `studio-sys`
-/// does not give that table, so the number is written here. Change both
-/// together.
-const DATA_ABI_MAJOR: u32 = 1;
 /// `RIMG_E_BOUNDS`, the code of validation step 4.
 const RC_BOUNDS: i32 = 6;
 /// The slot of a holotape program, kinds 0 and 1.
@@ -805,55 +798,6 @@ fn meta_title(field: &[u8]) -> Result<String, String> {
 /// A failed validation step: the `RIMG_E_*` code and its `@RC` name.
 type Step = (i32, String);
 
-/// The `RIMG_E_*` codes this module names itself.
-const RC_SIZE: i32 = 5;
-const RC_ABI: i32 = 7;
-const RC_CRC: i32 = 8;
-
-fn step(code: i32, name: &str) -> Step {
-    (code, name.to_string())
-}
-
-/// A little-endian word of `bytes` at `at`, 0 past the end.
-fn word_at(bytes: &[u8], at: usize) -> u32 {
-    bytes
-        .get(at..at + 4)
-        .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-}
-
-/// The data part of validation steps 3 to 6 for a data item, kinds 2 to
-/// 5, run here in Rust. It was written for a library that knew no data
-/// item and failed kinds 2 to 5 at step 4. The pinned library checks data
-/// items itself, so this runs only when it fails one at step 4, after it
-/// passed steps 1 to 3. It reads, by the offsets of the spec's
-/// header and data block tables: `load_addr` at `0x30`, `file_size` at
-/// `0x34`, `mem_size` at `0x38`, `crc32` at `0x3C`, `abi_version` at
-/// `0x40`, `data_offset` at `0x120` and `data_size` at `0x124`. The CRC
-/// itself is the library's.
-fn data_item_steps(bytes: &[u8]) -> Result<(), Step> {
-    let file_size = word_at(bytes, 0x34);
-    if !(0x140..=0x7FFF_FFFF).contains(&file_size) {
-        return Err(step(RC_SIZE, "size"));
-    }
-    let data_offset = u64::from(word_at(bytes, 0x120));
-    let data_size = u64::from(word_at(bytes, 0x124));
-    if word_at(bytes, 0x30) != 0
-        || word_at(bytes, 0x38) != file_size
-        || data_offset < 0x140
-        || data_size < 1
-        || data_offset + data_size > u64::from(file_size)
-    {
-        return Err(step(RC_BOUNDS, "bounds"));
-    }
-    if word_at(bytes, 0x40) >> 16 != DATA_ABI_MAJOR {
-        return Err(step(RC_ABI, "abi"));
-    }
-    if studio_sys::rimg_crc(bytes) != Some(word_at(bytes, 0x3C)) {
-        return Err(step(RC_CRC, "crc"));
-    }
-    Ok(())
-}
-
 /// Runs the validation steps of a file. Returns the header when the
 /// library passed every step, and the detail of the verdict.
 fn validate(
@@ -879,14 +823,13 @@ fn validate(
         abi_major: 0,
         file_size: fat_size,
     };
-    let mut res: Result<Option<studio_sys::RimgHeader>, Step> =
+    // A data item, kinds 2 to 5, gets no slot, so the library runs every
+    // validation step on it, the data block part of step 4 included, and
+    // checks its ABI major against its own major for the magic.
+    let res: Result<Option<studio_sys::RimgHeader>, Step> =
         studio_sys::rimg_validate(bytes, &expect)
             .map(Some)
             .map_err(|e| (e.code, e.text));
-    let is_data = matches!(what, What::Item(_)) && matches!(kind, Some(2..=KIND_KNOWN_MAX));
-    if is_data && matches!(&res, Err((RC_BOUNDS, _))) {
-        res = data_item_steps(bytes).map(|()| None);
-    }
     // Steps 1 to 3 passed when validation got as far as step 4.
     let past_step_3 = match &res {
         Ok(_) => true,
