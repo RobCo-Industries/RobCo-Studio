@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::bootcheck::Login;
-use crate::sim::tests::{LIMIT, Stand, Step, pl011, qmp_running, started};
+use crate::sim::tests::{LIMIT, Serve, Stand, Step, pl011, qmp_running, started};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use studio_sys::{Entry, PackOpts, SealOpts, build_card, rimg_pack};
 
@@ -206,21 +206,38 @@ impl Report for Slow {
     fn diagnostic(&mut self, _: &str) {}
 }
 
+/// How long the stand-in QMP waits before it answers `cont`.
+const LATE_ANSWER: Duration = Duration::from_millis(600);
+
 #[test]
-fn the_times_count_from_the_cont_answer() {
+fn the_times_count_from_the_sending_of_cont() {
+    // QMP answers `cont` late, and the PL011 writes only after that answer.
+    let qmp = vec![
+        Step::Greet,
+        Step::Answer,
+        Step::Take,
+        Step::Pause(LATE_ANSWER),
+        Step::Send("{\"return\": {}, \"id\": {id}}\r\n".into()),
+        Step::Mark("answered"),
+        Step::Serve(Serve::default()),
+    ];
     let stand = Stand::new(
-        Some(qmp_running()),
-        Some(pl011(vec![Step::Bytes(PIPBOY.to_vec())])),
+        Some(qmp),
+        Some(vec![
+            Step::WaitMark("answered"),
+            Step::Bytes(PIPBOY.to_vec()),
+            Step::Drain,
+        ]),
         Some(vec![Step::Drain]),
     );
     let m = started(&stand, Timing::default());
     let mut slow = Slow::default();
-    // `start` writes `boot done` after the answer to `cont`.
+    // `start` writes `boot done` after `cont` returns.
     slow.step("boot", "raspi0", "done");
     let judge = Judge::new(Chain::Pipboy, None).unwrap();
     let drove = drive(m, judge, LIMIT, &mut slow);
     all_held(&drove.judgement);
-    let floor = u64::try_from(SLOW.as_millis()).unwrap();
+    let floor = u64::try_from((LATE_ANSWER + SLOW).as_millis()).unwrap();
     assert!(!slow.times.is_empty());
     assert!(slow.times.iter().all(|&t| t >= floor), "{:?}", slow.times);
     assert!(drove.ms >= floor, "{}", drove.ms);

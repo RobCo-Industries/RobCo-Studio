@@ -500,7 +500,7 @@ pub struct Drove {
     pub judgement: Judgement,
     /// The failure of QEMU, when the machine ended the boot.
     pub sim: Option<SimError>,
-    /// Milliseconds from the answer to `cont` to the end of the boot.
+    /// Milliseconds from the sending of `cont` to the end of the boot.
     pub ms: u64,
 }
 
@@ -516,7 +516,7 @@ pub fn drive(
     limit: Duration,
     report: &mut dyn Report,
 ) -> Drove {
-    // The limit counts from the answer to `cont`. The stamps do too, not
+    // The limit counts from the sending of `cont`. The stamps do too, not
     // from this call: a slow step line before it would hide that time.
     let since = machine.since();
     let ms = |at: Instant| u64::try_from(at.duration_since(since).as_millis()).unwrap_or(u64::MAX);
@@ -543,7 +543,7 @@ pub fn drive(
 }
 
 /// Ends a boot whose machine failed after the answer to `cont`: a
-/// machine cut, timed from that answer. It sends `quit` and hands the
+/// machine cut, timed from the sending of `cont`. It sends `quit` and hands the
 /// lines still held to `report`.
 fn cut(machine: sim::Machine, judge: Judge, e: SimError, report: &mut dyn Report) -> Drove {
     let since = machine.since();

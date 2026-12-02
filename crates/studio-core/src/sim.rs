@@ -487,7 +487,7 @@ pub struct Machine {
     /// in the reader's channel, in `pending` and in the unfinished line.
     /// Shared with the reader. [`hold`] alone decides the cap on it.
     held: Arc<AtomicUsize>,
-    /// The instant the limit of the next run counts from: the answer to
+    /// The instant the limit of the next run counts from: the sending of
     /// `cont`, then the return of the last run.
     since: Instant,
     /// The keep-alive thread, from the answer to `cont` until `quit` or
@@ -869,12 +869,14 @@ impl Machine {
         if !self.running {
             self.read_before_running()
                 .map_err(|f| f.into_sim(self.running))?;
+            // The boot counts from the sending of `cont`, not its answer:
+            // a slow monitor must not shorten the times or the limit.
+            let sent = Instant::now();
             lock(&self.qmp)
                 .and_then(|mut q| q.command("cont"))
                 .map_err(|f| f.into_sim(self.running))?;
-            let answered = Instant::now();
             self.running = true;
-            self.since = answered;
+            self.since = sent;
         }
         // A second `cont` keeps both threads, with the bytes and the
         // failure they hold.
@@ -1009,7 +1011,7 @@ impl Machine {
     /// as that thread failed.
     ///
     /// As the spec says, the limit of the first run counts from the
-    /// instant `cont` was answered, not from this call. The limit of a
+    /// instant `cont` was sent, not from this call. The limit of a
     /// later run counts from the instant the run before it returned. Call
     /// [`Machine::cont`] first. A silent machine is not a dead one: only a closed
     /// connection is `sim: died`. A late or `error` answer to
@@ -1061,7 +1063,7 @@ impl Machine {
     }
 
     /// The instant the limit of the next run or drive counts from: the
-    /// answer to `cont`, then the return of the last run. A caller that
+    /// sending of `cont`, then the return of the last run. A caller that
     /// stamps the serial lines of a boot takes its clock from here, so
     /// the stamps and the limit count from the same instant.
     pub fn since(&self) -> Instant {
