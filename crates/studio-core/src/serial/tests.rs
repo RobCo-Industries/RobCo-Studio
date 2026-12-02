@@ -120,6 +120,12 @@ fn text_marks_each_bad_byte() {
     assert_eq!(text(&[0x41, 0xFF, 0x42]), "A\u{FFFD}B");
 }
 
+#[test]
+fn text_a_broken_sequence_of_three_bytes_gives_three() {
+    assert_eq!(text(&[0xF0, 0x9F, 0x98, 0x41]), "\u{FFFD}\u{FFFD}\u{FFFD}A");
+    assert_eq!(text(&[0xE2, 0x82]), "\u{FFFD}\u{FFFD}");
+}
+
 /// The marker of `line`, or a failed test.
 fn marker(line: &[u8]) -> Marker<'_> {
     match kind(line) {
@@ -178,6 +184,21 @@ fn kind_done_line_for_each_result() {
 }
 
 #[test]
+fn kind_done_line_with_an_unknown_result() {
+    for word in ["later", "a", "abcdefghijklmnop", "done"] {
+        let line = format!("@RC stage=runner ev=done result={word} rc=-7 key=3f2a9c0b5d417e86");
+        match kind(line.as_bytes()) {
+            Kind::Runner(RunnerLine::Unknown { result, rc, key }) => {
+                assert_eq!(result.word(), word);
+                assert_eq!(rc, -7);
+                assert_eq!(key, b"3f2a9c0b5d417e86");
+            }
+            other => panic!("{line}: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn kind_config_line_for_each_why() {
     for why in Why::ALL {
         let line = format!(
@@ -209,7 +230,12 @@ const NOT_RUNNER: &[&[u8]] = &[
     b"@RC stage=runner ev=done result=exit rc=+3 key=3f2a9c0b5d417e86",
     b"@RC stage=runner ev=done result=exit rc=--3 key=3f2a9c0b5d417e86",
     b"@RC stage=runner ev=done result=exit rc=12345678901 key=3f2a9c0b5d417e86",
-    b"@RC stage=runner ev=done result=done rc=3 key=3f2a9c0b5d417e86",
+    b"@RC stage=runner ev=done result=Done rc=3 key=3f2a9c0b5d417e86",
+    b"@RC stage=runner ev=done result=done2 rc=3 key=3f2a9c0b5d417e86",
+    b"@RC stage=runner ev=done result=abcdefghijklmnopq rc=3 key=3f2a9c0b5d417e86",
+    b"@RC stage=runner ev=done result= rc=3 key=3f2a9c0b5d417e86",
+    b"@RC stage=runner ev=done result=no_way rc=3 key=3f2a9c0b5d417e86",
+    b"@RC stage=runner ev=done result=later rc=3 why=open",
     b"@RC stage=runner ev=done result=config rc=-2 why=disk",
     b"@RC stage=runner ev=done result=config rc=-2 key=3f2a9c0b5d417e86",
 ];
@@ -568,6 +594,67 @@ fn run_each_result_without_expect() {
         } else {
             assert_eq!((end.exit, end.code), (1, Some("run: tape")), "{result:?}");
         }
+    }
+}
+
+#[test]
+fn run_unknown_result_ends_like_a_failed_tape() {
+    let (i, end) = the_end(
+        None,
+        &log(&[&run_line(KEY), &done_line("later", -50, KEY), "after"]),
+    );
+    assert_eq!(i, 1);
+    assert_eq!(end.outcome, Outcome::Ended);
+    assert_eq!((end.exit, end.code), (1, Some("run: tape")));
+    assert_eq!(end.tape_rc, -50);
+    match end.tape_result {
+        Some(Ended::Unknown(word)) => assert_eq!(word.word(), "later"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn run_unknown_result_with_expect_is_unmatched() {
+    let (i, end) = the_end(
+        Some(b"never"),
+        &log(&[&run_line(KEY), &done_line("later", 0, KEY)]),
+    );
+    assert_eq!(i, 1);
+    assert_eq!(end.outcome, Outcome::Ended);
+    assert_eq!((end.exit, end.code), (1, Some("run: unmatched")));
+    assert_eq!(end.tape_rc, 0);
+    assert!(matches!(end.tape_result, Some(Ended::Unknown(w)) if w.word() == "later"));
+}
+
+#[test]
+fn run_unknown_result_with_another_key_is_text() {
+    assert!(no_end(
+        None,
+        &log(&[&run_line(KEY), &done_line("later", 0, OTHER_KEY)])
+    ));
+    assert!(no_end(None, &log(&[&done_line("later", 0, KEY)])));
+}
+
+#[test]
+fn run_a_broken_result_word_is_text() {
+    for word in ["Later", "later2", "abcdefghijklmnopq", "la_ter"] {
+        assert!(
+            no_end(None, &log(&[&run_line(KEY), &done_line(word, 0, KEY)])),
+            "{word}"
+        );
+    }
+}
+
+#[test]
+fn run_a_runner_stage_marker_is_never_a_kernel_marker() {
+    for line in [
+        "@RC stage=runner ev=panic",
+        "tape: half a line@RC stage=runner ev=panic msg=x",
+        "x @RC stage=runner ev=exception",
+        "@RC stage=runner stage=pipos ev=ready",
+    ] {
+        assert!(no_end(None, &log(&[&run_line(KEY), line])), "{line}");
+        assert_eq!(kind(line.as_bytes()), Kind::Text, "{line}");
     }
 }
 
