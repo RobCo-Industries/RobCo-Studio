@@ -1487,3 +1487,35 @@ fn run_after_the_limit_sees_a_serial_failure_from_before_it() {
     assert_eq!(got, [b"one".to_vec()]);
     assert!(run.line(b"one").is_some());
 }
+
+#[test]
+fn run_two_failures_the_earlier_decides() {
+    // The PL011 closes right after `cont`. The monitor refuses a
+    // `query-status` only once the test saw the reader end, so the
+    // reader failed first and the keeper second, both before the limit.
+    let mut script = ready();
+    script.extend([
+        Step::Answer,
+        Step::WaitMark("reader ended"),
+        Step::Serve(Serve {
+            error_at: Some(1),
+            ..Serve::default()
+        }),
+    ]);
+    let stand = Stand::new(
+        Some(script),
+        Some(vec![Step::WaitCmd("cont", 1), Step::Close]),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    wait_reader_ended(&m);
+    stand.shared.update(|s| s.marks.push("reader ended"));
+    let waited = Instant::now() + LIMIT;
+    while m.keeper.as_ref().unwrap().failure().is_none() {
+        assert!(Instant::now() < waited, "the keeper never failed");
+        std::thread::sleep(ms(5));
+    }
+    let mut run = crate::serial::Run::new(None);
+    let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
+    assert!(matches!(stop, Err(SimError::Died(_))), "{stop:?}");
+}

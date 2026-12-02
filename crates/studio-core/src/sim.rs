@@ -796,8 +796,9 @@ impl Machine {
     /// new, the run checks in this order:
     ///
     /// 1. A failure of the keeper or the reader recorded before the
-    ///    limit passed: the run fails with it. Once the limit passed, the
-    ///    run first takes what waits from the reader, without waiting, so
+    ///    limit passed: the run fails with it. Of two such failures, the
+    ///    earlier in time decides. Once the limit passed or the keeper
+    ///    failed, the run first takes what waits from the reader, without waiting, so
     ///    a failure from before the limit is seen. The bytes taken so go
     ///    to `line` with the held lines.
     /// 2. The limit: once it passed, the run gives `Timeout`.
@@ -917,21 +918,21 @@ impl Machine {
     /// a failure of the keeper or the reader that came before `deadline`,
     /// then `deadline` itself. `None` lets the run judge a line or read.
     fn verdict(&mut self, deadline: Instant) -> Option<Result<Stop, SimError>> {
+        let keeper = self.keeper.as_ref().and_then(Keeper::failure);
         // A failure of the reader may still wait in the channel behind
-        // bytes. Take what waits before the limit may win.
-        if Instant::now() >= deadline {
+        // bytes. Take what waits before the limit or the keeper may win.
+        if keeper.is_some() || Instant::now() >= deadline {
             self.take_waiting();
         }
-        let failures = [
-            self.keeper.as_ref().and_then(Keeper::failure),
-            self.serial_failure.clone(),
-        ];
+        let failures = [keeper, self.serial_failure.clone()];
         // A failure at or after the deadline came with the deadline
-        // passed, so it falls to `Timeout` below.
+        // passed, so it falls to `Timeout` below. Of two failures, the
+        // earlier decides.
         if let Some((f, _)) = failures
             .into_iter()
             .flatten()
-            .find(|(_, at)| *at < deadline)
+            .filter(|(_, at)| *at < deadline)
+            .min_by_key(|(_, at)| *at)
         {
             return Some(Err(f.into_sim(self.running)));
         }
