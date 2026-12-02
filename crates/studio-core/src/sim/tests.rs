@@ -325,6 +325,7 @@ fn connect_qmp(stand: &Stand, timing: Timing) -> Result<Qmp, SimError> {
         stand.ports.qmp,
         Instant::now() + timing.connect,
         timing.answer,
+        timing.write,
     )
 }
 
@@ -1077,4 +1078,48 @@ fn run_guest_fault_ends_it() {
     let end = ended(&stop);
     assert_eq!(end.exit, 8);
     assert_eq!(end.code, Some("guest: fault"));
+}
+
+#[test]
+fn quit_returns_when_the_monitor_stops_reading() {
+    // QMP answers `cont`, then never reads again and keeps its side open.
+    // Each port of the stand-in holds for up to six times `LIMIT`, then
+    // reads all, so a keeper stuck in a write ends at last and the test
+    // never hangs.
+    let hold = || {
+        let mut s = vec![Step::WaitMark("quit returned"); 6];
+        s.push(Step::Drain);
+        s
+    };
+    let mut script = ready();
+    script.push(Step::Answer);
+    script.extend(hold());
+    // The serial ports stay open and silent as long as QMP holds.
+    let stand = Stand::new(Some(script), Some(hold()), Some(hold()));
+    // The keep-alive goes out with no pause and its answer limit is far
+    // away, so only a full send buffer can stop it. Nothing reads, so the
+    // send buffer fills for sure and a write blocks. The write limit then
+    // fails the keeper with `sim: qmp`.
+    let t = Timing {
+        answer: LIMIT * 60,
+        write: ms(50),
+        keepalive: Duration::ZERO,
+        ..timing()
+    };
+    let ports = stand.ports;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut m = Machine::connect(&ports, t).unwrap();
+        m.cont().unwrap();
+        let mut run = crate::serial::Run::new(None);
+        let stop = m.run(&mut run, LIMIT * 5, &mut |_| {});
+        m.quit(&mut |_| {});
+        let _ = tx.send(format!("{stop:?}"));
+    });
+    let got = rx.recv_timeout(LIMIT * 6);
+    stand.shared.update(|s| s.marks.push("quit returned"));
+    worker.join().unwrap();
+    stand.finish();
+    let got = got.expect("quit did not return");
+    assert!(got.starts_with("Err(Qmp("), "{got}");
 }

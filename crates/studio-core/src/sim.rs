@@ -61,6 +61,9 @@ pub struct Timing {
     pub connect: Duration,
     /// For QMP to answer one command: 10 s.
     pub answer: Duration,
+    /// For QMP to take one command: 10 s. A write that cannot go out in
+    /// time counts as a monitor that does not answer.
+    pub write: Duration,
     /// Between two `query-status` commands while the machine runs: 20 ms.
     pub keepalive: Duration,
     /// The longest one read of a serial port waits: 5 ms.
@@ -72,6 +75,7 @@ impl Default for Timing {
         Self {
             connect: Duration::from_secs(10),
             answer: Duration::from_secs(10),
+            write: Duration::from_secs(10),
             keepalive: Duration::from_millis(20),
             poll: Duration::from_millis(5),
         }
@@ -179,9 +183,18 @@ struct Qmp {
 impl Qmp {
     /// Connects, reads the greeting before `deadline`, and sends
     /// `qmp_capabilities`. Every failure is `sim: start`, apart from an
-    /// answer that is late, wrong or an error, which is `sim: qmp`.
-    fn connect(port: u16, deadline: Instant, answer: Duration) -> Result<Qmp, SimError> {
+    /// answer that is late, wrong or an error, which is `sim: qmp`. Every
+    /// write on the connection waits at most `write`.
+    fn connect(
+        port: u16,
+        deadline: Instant,
+        answer: Duration,
+        write: Duration,
+    ) -> Result<Qmp, SimError> {
         let stream = dial(port, deadline, "QMP monitor")?;
+        stream
+            .set_write_timeout(Some(write.max(Duration::from_millis(1))))
+            .map_err(|e| SimError::Start(format!("QMP connection: {e}")))?;
         let mut qmp = Qmp {
             stream,
             buf: Vec::new(),
@@ -244,13 +257,17 @@ impl Qmp {
     }
 
     /// Sends `name` with a new `id` and returns that `id`. It does not
-    /// wait for the answer.
+    /// wait for the answer. A write that cannot go out within the write
+    /// limit is a monitor that does not answer.
     fn request(&mut self, name: &str) -> Result<u64, Fail> {
         let id = self.next_id;
         self.next_id += 1;
         let request = format!("{{\"execute\": \"{name}\", \"id\": {id}}}\r\n");
         match self.stream.write_all(request.as_bytes()) {
             Ok(()) => Ok(id),
+            Err(e) if is_wait(e.kind()) => {
+                Err(Fail::Late(format!("QMP did not take `{name}` in time")))
+            }
             Err(e) => Err(Fail::Closed(format!("QMP connection: {e}"))),
         }
     }
@@ -487,7 +504,7 @@ impl Machine {
     /// of `None` gives a machine with two connections.
     pub fn connect(ports: &crate::boot::Ports, timing: Timing) -> Result<Machine, SimError> {
         let deadline = Instant::now() + timing.connect;
-        let qmp = Qmp::connect(ports.qmp, deadline, timing.answer)?;
+        let qmp = Qmp::connect(ports.qmp, deadline, timing.answer, timing.write)?;
         in_time(deadline, "PL011 serial port")?;
         let pl011 = dial(ports.pl011, deadline, "PL011 serial port")?;
         let mini_uart = match ports.mini_uart {
