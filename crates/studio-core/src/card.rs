@@ -186,7 +186,7 @@ impl Report {
 /// check runs also after another failed, and a check that an earlier
 /// failure blocks is `not run`. Bytes that are no card at all fail
 /// `layout`. The function never changes `card`: it mounts a copy.
-pub fn check(card: &[u8]) -> Report {
+pub fn check(card: &[u8], manifest: Option<Named<'_>>) -> Report {
     let mut copy = card.to_vec();
     let mut out = Vec::new();
     let entries = match layout(&mut copy) {
@@ -230,10 +230,92 @@ pub fn check(card: &[u8]) -> Report {
         None => Verdict::not_run(Check::Firmware, "layout failed"),
         Some(e) => Verdict::of(Check::Firmware, "", firmware(e)),
     });
+    if let Some(m) = manifest {
+        let parsed = crate::suite::parse(m.bytes);
+        out.push(Verdict::of(
+            Check::Manifest,
+            m.name,
+            parsed.as_ref().map(|_| String::new()).map_err(refusal),
+        ));
+        let parsed = parsed.ok();
+        match &files {
+            None => out.push(Verdict::not_run(Check::Version, "chain did not hold")),
+            Some(fs) => out.extend(fs.iter().filter_map(|f| version(f, parsed.as_ref()))),
+        }
+    }
     Report {
         chain,
         verdicts: out,
     }
+}
+
+/// A file the caller read: its name and its bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Named<'a> {
+    /// For a manifest, the path of the file, the subject of `manifest`.
+    pub name: &'a str,
+    /// The bytes of the file.
+    pub bytes: &'a [u8],
+}
+
+/// A refused manifest on one line: the reason, and for a broken shape
+/// the count of the broken rules and each rule.
+fn refusal(r: &crate::suite::Refusal) -> String {
+    use crate::suite::Refusal;
+    match r {
+        Refusal::Shape(problems) => {
+            let rules: Vec<String> = problems.iter().map(ToString::to_string).collect();
+            format!(
+                "{} broken {}: {}",
+                problems.len(),
+                if problems.len() == 1 { "rule" } else { "rules" },
+                rules.join("; ")
+            )
+        }
+        Refusal::NotJson(_) | Refusal::KeyTwice(_) => r.to_string().replace('\n', " "),
+    }
+}
+
+/// An image version as `MAJOR.MINOR.PATCH`.
+fn triple(v: u32) -> String {
+    format!("{}.{}.{}", v >> 16, (v >> 8) & 0xFF, v & 0xFF)
+}
+
+/// The `version` verdict of a card file, or `None` when no repository
+/// builds it. `manifest` is `None` when the manifest was refused.
+fn version(f: &CardFile, manifest: Option<&crate::suite::Manifest>) -> Option<Verdict> {
+    let What::Image(row) = f.what else {
+        return None;
+    };
+    let subject = f.verdict.subject.clone();
+    let Some(m) = manifest else {
+        return Some(Verdict::new(
+            Check::Version,
+            subject,
+            State::NotRun,
+            "manifest failed",
+        ));
+    };
+    let (true, Some(h)) = (f.held(), f.header) else {
+        return Some(Verdict::new(
+            Check::Version,
+            subject,
+            State::NotRun,
+            "the image line did not hold",
+        ));
+    };
+    let sealed = h.image_version;
+    let res = match m.entry(row.built_by) {
+        Some(e) if e.version.image_version() == sealed => Ok(String::new()),
+        Some(e) => Err(format!(
+            "the image seals {}, the manifest names {} {}",
+            triple(sealed),
+            row.built_by,
+            triple(e.version.image_version())
+        )),
+        None => Err(format!("the manifest has no {}", row.built_by)),
+    };
+    Some(Verdict::of(Check::Version, subject, res))
 }
 
 /// The magic of a boot stage or an OS.
@@ -264,6 +346,8 @@ struct Row {
     /// A required file fails when the card lacks it. Another is checked
     /// when present.
     required: bool,
+    /// The repository that builds the image, for the check `version`.
+    built_by: &'static str,
 }
 
 /// The rows of the card files, in the order of the spec's table.
@@ -275,6 +359,7 @@ const ROWS: [Row; 8] = [
         subtype: 5,
         slot: (0x0000_8000, 0x000F_8000),
         required: true,
+        built_by: "RETROS-BIOS",
     },
     Row {
         chain: Chain::Terminal,
@@ -283,6 +368,7 @@ const ROWS: [Row; 8] = [
         subtype: 4,
         slot: (0x0020_0000, 0x0020_0000),
         required: true,
+        built_by: "MFBootAgent",
     },
     Row {
         chain: Chain::Terminal,
@@ -291,6 +377,7 @@ const ROWS: [Row; 8] = [
         subtype: 4,
         slot: (0x0020_0000, 0x0020_0000),
         required: false,
+        built_by: "MFBootAgent",
     },
     Row {
         chain: Chain::Terminal,
@@ -299,6 +386,7 @@ const ROWS: [Row; 8] = [
         subtype: 2,
         slot: (0x0040_0000, 0x00C0_0000),
         required: false,
+        built_by: "MFBootAgent",
     },
     Row {
         chain: Chain::Terminal,
@@ -307,6 +395,7 @@ const ROWS: [Row; 8] = [
         subtype: 3,
         slot: (0x0040_0000, 0x00C0_0000),
         required: false,
+        built_by: "MFBootAgent",
     },
     Row {
         chain: Chain::Terminal,
@@ -315,6 +404,7 @@ const ROWS: [Row; 8] = [
         subtype: 0,
         slot: (0x0040_0000, 0x00C0_0000),
         required: true,
+        built_by: "UOS",
     },
     Row {
         chain: Chain::Pipboy,
@@ -323,6 +413,7 @@ const ROWS: [Row; 8] = [
         subtype: 6,
         slot: (0x0000_8000, 0x003F_8000),
         required: true,
+        built_by: "Pip-OS",
     },
     Row {
         chain: Chain::Pipboy,
@@ -331,6 +422,7 @@ const ROWS: [Row; 8] = [
         subtype: 0,
         slot: (0x0040_0000, 0x0040_0000),
         required: true,
+        built_by: "Deitrix",
     },
 ];
 
@@ -376,6 +468,8 @@ struct CardFile {
     what: What,
     /// The bytes of the file, when it was read.
     bytes: Option<Vec<u8>>,
+    /// The header, when the library passed every validation step.
+    header: Option<studio_sys::RimgHeader>,
     verdict: Verdict,
 }
 
@@ -406,6 +500,7 @@ fn images(copy: &mut [u8], entries: &[CardEntry], chain: Chain) -> Vec<CardFile>
                 out.push(CardFile {
                     what: What::Image(row),
                     bytes: None,
+                    header: None,
                     verdict: Verdict::new(
                         Check::Image,
                         subject,
@@ -457,6 +552,7 @@ fn read_and_validate(copy: &mut [u8], entry: &CardEntry, subject: String, what: 
             return CardFile {
                 what,
                 bytes: None,
+                header: None,
                 verdict: Verdict::new(
                     Check::Image,
                     subject,
@@ -466,10 +562,11 @@ fn read_and_validate(copy: &mut [u8], entry: &CardEntry, subject: String, what: 
             };
         }
     };
-    let (_, res) = validate(&bytes, entry.size, &what);
+    let (header, res) = validate(&bytes, entry.size, &what);
     CardFile {
         what,
         bytes: Some(bytes),
+        header,
         verdict: Verdict::of(Check::Image, subject, res),
     }
 }

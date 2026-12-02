@@ -170,6 +170,30 @@ const COMMITS: [&str; 6] = [
     "6666666666666666666666666666666666666666",
 ];
 
+/// The versions of the good manifest, by repository.
+const VERSIONS: [&str; 6] = ["0.9.0", "0.1.0", "0.2.0", "0.3.0", "0.5.0", "1.2.3"];
+
+/// The good manifest, with the version of `repo` changed to `version`.
+fn manifest_with(repo: &str, version: &str) -> String {
+    let repos: Vec<String> = crate::suite::REPOSITORIES
+        .iter()
+        .zip(VERSIONS.iter().zip(COMMITS))
+        .map(|(r, (v, c))| {
+            let v = if *r == repo { version } else { v };
+            format!("\"{r}\": {{\"version\": \"{v}\", \"commit\": \"{c}\"}}")
+        })
+        .collect();
+    format!(
+        "{{\"suite\": \"suite-2026.12\", \"repositories\": {{{}}}}}",
+        repos.join(", ")
+    )
+}
+
+/// The good manifest.
+fn manifest_json() -> String {
+    manifest_with("", "")
+}
+
 /// A version table of a night, as the nightly plan writes it. `wrong`
 /// names one repository whose commit cell is wrong.
 fn versions_txt(wrong: Option<&str>) -> String {
@@ -199,7 +223,20 @@ fn find<'a>(r: &'a Report, check: Check, subject: &str) -> &'a Verdict {
 }
 
 fn run(img: &[u8]) -> Report {
-    check(img)
+    check(img, None)
+}
+
+/// The path the tests give a manifest.
+const MANIFEST: &str = "suite.json";
+
+fn run_m(img: &[u8], manifest: &str) -> Report {
+    check(
+        img,
+        Some(Named {
+            name: MANIFEST,
+            bytes: manifest.as_bytes(),
+        }),
+    )
 }
 
 #[test]
@@ -657,4 +694,115 @@ fn a_firmware_folder_is_no_firmware_file() {
 fn without_a_layout_firmware_is_not_run() {
     let r = run(b"no card");
     assert_eq!(find(&r, Check::Firmware, "").state, State::NotRun);
+}
+
+#[test]
+fn without_a_manifest_no_manifest_version_or_commits_line_comes() {
+    let r = run(&card(&terminal_files()));
+    for c in [Check::Manifest, Check::Version, Check::Commits] {
+        assert!(lines(&r, c).is_empty(), "{c}");
+    }
+}
+
+#[test]
+fn a_good_card_with_its_manifest_holds_every_version() {
+    let r = run_m(&card(&terminal_files()), &manifest_json());
+    assert_eq!(lines(&r, Check::Manifest), held(&[MANIFEST]));
+    assert_eq!(
+        lines(&r, Check::Version),
+        held(&["/RETROS.IMG", "/ROBCO/MFBOOT.SYS", "/ROBCO/UOS.SYS"])
+    );
+    let r = run_m(&card(&pipboy_files()), &manifest_json());
+    assert_eq!(
+        lines(&r, Check::Version),
+        held(&["/PIPOS.IMG", "/PIPBOY/ROM1.ROM"])
+    );
+}
+
+#[test]
+fn a_refused_manifest_fails_and_blocks_version() {
+    let shape = manifest_json().replace("suite-2026.12", "nope");
+    for (text, want) in [
+        ("{", "not JSON"),
+        ("{\"suite\": 1, \"suite\": 2}", "a key given twice: suite"),
+        (shape.as_str(), "1 broken rule"),
+    ] {
+        let r = run_m(&card(&terminal_files()), text);
+        let v = find(&r, Check::Manifest, MANIFEST);
+        assert_eq!(v.state, State::Failed);
+        assert!(v.detail.contains(want), "{want}: {}", v.detail);
+        assert!(!v.detail.contains('\n'), "{}", v.detail);
+        assert_eq!(
+            lines(&r, Check::Version),
+            [
+                ("/RETROS.IMG".to_string(), State::NotRun),
+                ("/ROBCO/MFBOOT.SYS".to_string(), State::NotRun),
+                ("/ROBCO/UOS.SYS".to_string(), State::NotRun),
+            ]
+        );
+        assert_eq!(find(&r, Check::Image, "/RETROS.IMG").state, State::Held);
+    }
+}
+
+#[test]
+fn a_version_that_differs_for_one_image_fails_that_image() {
+    let r = run_m(
+        &card(&terminal_files()),
+        &manifest_with("MFBootAgent", "0.2.1"),
+    );
+    let v = find(&r, Check::Version, "/ROBCO/MFBOOT.SYS");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(
+        v.detail,
+        "the image seals 0.2.0, the manifest names MFBootAgent 0.2.1"
+    );
+    assert_eq!(find(&r, Check::Version, "/RETROS.IMG").state, State::Held);
+    assert_eq!(
+        find(&r, Check::Version, "/ROBCO/UOS.SYS").state,
+        State::Held
+    );
+}
+
+#[test]
+fn every_image_of_mfbootagent_must_seal_its_version() {
+    let files = with(
+        terminal_files(),
+        "ROBCO/DIAG.SYS",
+        Some(boot(3, 0x40_0000, 0x00_02_01)),
+    );
+    let r = run_m(&card(&files), &manifest_json());
+    assert_eq!(
+        find(&r, Check::Version, "/ROBCO/DIAG.SYS").state,
+        State::Failed
+    );
+}
+
+#[test]
+fn a_failed_image_blocks_its_version_alone() {
+    let r = run_m(
+        &card(&with(terminal_files(), "ROBCO/UOS.SYS", None)),
+        &manifest_json(),
+    );
+    assert_eq!(
+        find(&r, Check::Version, "/ROBCO/UOS.SYS").state,
+        State::NotRun
+    );
+    assert_eq!(find(&r, Check::Version, "/RETROS.IMG").state, State::Held);
+}
+
+#[test]
+fn without_a_chain_version_gives_one_line_not_run() {
+    let r = run_m(
+        &card(&with(terminal_files(), "RETROS.IMG", None)),
+        &manifest_json(),
+    );
+    assert_eq!(lines(&r, Check::Version), [(String::new(), State::NotRun)]);
+    assert_eq!(find(&r, Check::Manifest, MANIFEST).state, State::Held);
+}
+
+#[test]
+fn a_manifest_is_judged_also_when_the_card_is_no_card() {
+    let r = run_m(b"no card", "{");
+    assert_eq!(find(&r, Check::Manifest, MANIFEST).state, State::Failed);
+    assert_eq!(lines(&r, Check::Version), [(String::new(), State::NotRun)]);
 }
