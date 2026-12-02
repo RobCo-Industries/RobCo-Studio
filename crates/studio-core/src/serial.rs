@@ -113,6 +113,17 @@ pub enum RunnerLine<'a> {
         /// The key of the run, 16 lower case hex digits.
         key: &'a [u8],
     },
+    /// A `done` line with a key whose result is a word this tool does not
+    /// know: 1 to 16 bytes from `a` to `z`, other than a known word and
+    /// `config`. A later spec may add a result, and this still finds it.
+    Unknown {
+        /// The word of `result`.
+        result: Unknown,
+        /// What `holo_launch` returned.
+        rc: i64,
+        /// The key of the run, 16 lower case hex digits.
+        key: &'a [u8],
+    },
     /// `@RC stage=runner ev=done result=config rc=<rc> why=<why>`
     Config {
         /// The error the runner met.
@@ -122,11 +133,8 @@ pub enum RunnerLine<'a> {
     },
 }
 
-/// `result` of a `done` line that carries a key.
-///
-/// `mode`, for a tape that the mode selector ended, comes from the
-/// library's `main`. The spec at the pin of this repository does not list
-/// it yet.
+/// `result` of a `done` line that carries a key. These are the words this
+/// tool knows. Any other word of the right form is an [`Unknown`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TapeResult {
     /// The tape ran and ended. `rc` is its exit status.
@@ -176,6 +184,39 @@ impl TapeResult {
 
     fn from_word(word: &[u8]) -> Option<Self> {
         Self::ALL.into_iter().find(|r| r.word().as_bytes() == word)
+    }
+}
+
+/// A `result` word this tool does not know, by "When a run is over":
+/// 1 to 16 bytes from `a` to `z`, other than a [`TapeResult`] word and
+/// `config`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unknown {
+    bytes: [u8; 16],
+    len: usize,
+}
+
+impl Unknown {
+    /// The word, or `None` when `word` breaks the form or is a known word.
+    fn new(word: &[u8]) -> Option<Self> {
+        if !(1..=16).contains(&word.len())
+            || !word.iter().all(u8::is_ascii_lowercase)
+            || word == b"config"
+            || TapeResult::from_word(word).is_some()
+        {
+            return None;
+        }
+        let mut bytes = [0; 16];
+        bytes[..word.len()].copy_from_slice(word);
+        Some(Self {
+            bytes,
+            len: word.len(),
+        })
+    }
+
+    /// The word as the runner printed it.
+    pub fn word(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
     }
 }
 
@@ -271,10 +312,9 @@ const AT_RC: &[u8] = b"@RC ";
 /// Sorts a whole line, by "When a run is over". The table is read from
 /// the top: a runner line first, then a kernel marker, then text.
 ///
-/// Two readings of the spec. A line whose marker has the stage `runner`
-/// and that is no exact runner line is text, whatever comes before its
-/// first `@RC `. A `done result=config` line with a key is no runner
-/// line, so it is text.
+/// A line whose marker has the stage `runner` and that is no runner line
+/// is text, wherever its first `@RC ` starts. One reading of the spec: a
+/// `done result=config` line with a key is no runner line, so it is text.
 pub fn kind(line: &[u8]) -> Kind<'_> {
     if let Some(runner) = runner_line(line) {
         return Kind::Runner(runner);
@@ -337,9 +377,15 @@ fn runner_line(line: &[u8]) -> Option<RunnerLine<'_>> {
                 let why = Why::from_word(value(last, b"why")?)?;
                 Some(RunnerLine::Config { rc, why })
             } else {
-                let result = TapeResult::from_word(result)?;
                 let key = value(last, b"key").filter(|v| is_key(v))?;
-                Some(RunnerLine::Done { result, rc, key })
+                match TapeResult::from_word(result) {
+                    Some(result) => Some(RunnerLine::Done { result, rc, key }),
+                    None => Some(RunnerLine::Unknown {
+                        result: Unknown::new(result)?,
+                        rc,
+                        key,
+                    }),
+                }
             }
         }
         _ => None,
@@ -362,6 +408,9 @@ pub enum Outcome {
 pub enum Ended {
     /// A `done` line with the key of the run.
     Tape(TapeResult),
+    /// A `done` line with the key of the run and a result word this tool
+    /// does not know. It ends the run like any result but `exit`.
+    Unknown(Unknown),
     /// A `done result=config` line before any `run` line.
     Config,
 }
@@ -429,6 +478,11 @@ impl Run {
                     done = Some((Ended::Tape(result), rc));
                 }
             }
+            Kind::Runner(RunnerLine::Unknown { result, rc, key }) => {
+                if self.key.as_deref() == Some(key) {
+                    done = Some((Ended::Unknown(result), rc));
+                }
+            }
             Kind::Runner(RunnerLine::Config { rc, .. }) => {
                 if self.key.is_none() {
                     done = Some((Ended::Config, rc));
@@ -462,11 +516,13 @@ impl Run {
         }
         match done {
             Some((Ended::Config, _)) => return end(Outcome::Guest, 8, Some("guest: runner")),
-            Some((Ended::Tape(_), _)) if self.expect.is_some() => {
+            Some((Ended::Tape(_) | Ended::Unknown(_), _)) if self.expect.is_some() => {
                 return end(Outcome::Ended, 1, Some("run: unmatched"));
             }
             Some((Ended::Tape(TapeResult::Exit), _)) => return end(Outcome::Ended, 0, None),
-            Some((Ended::Tape(_), _)) => return end(Outcome::Ended, 1, Some("run: tape")),
+            Some((Ended::Tape(_) | Ended::Unknown(_), _)) => {
+                return end(Outcome::Ended, 1, Some("run: tape"));
+            }
             None => {}
         }
         // The runner's `done` line ends the run, so it never came before.

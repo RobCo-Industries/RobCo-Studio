@@ -108,16 +108,16 @@ How it keeps the cache whole:
 - `kind` sorts a line into a runner line, a kernel marker or text.
 - `Run` keeps the key of the run and says when a line ends the run, with the outcome, the exit code and a code of `codes`.
 
-It opens no port and has no clock. The time limit and a dead simulator are the caller's ends. It knows the result `mode`, which the library's `main` added after the pin. It ran on made-up bytes and on the spec's four example logs, never on a real boot.
+It opens no port and has no clock. The time limit and a dead simulator are the caller's ends. It knows the result `mode`. A `done` line with the key of the run and a result word it does not know, 1 to 16 bytes from `a` to `z`, ends the run as any result but `exit` does, and the word goes to `tape_result`. It ran on made-up bytes and on the spec's four example logs, never on a real boot.
 
-The specs leave five points open. The module reads them so:
+The spec after the pin of this repository settles two more rules, and the module follows them: one U+FFFD per byte that is not part of a valid UTF-8 sequence, and a marker whose `stage` is `runner` is never a kernel marker, wherever its `@RC ` starts.
+
+The specs leave three points open. The module reads them so:
 
 | Point | Reading |
 |---|---|
 | A line of exactly 4096 bytes, then a line feed | One line. Nothing is cut and no empty line follows. |
 | Two carriage returns before a line feed | Only the last one goes. `a\r\r\n` is the line `a\r`. |
-| "Each byte that is not valid" | One U+FFFD per byte, not one per broken sequence |
-| A line whose marker has `stage=runner` and that is no exact runner line | Text. Words before the first `@RC ` change nothing. |
 | `result=config` with a key | No runner line, so text |
 #### sim
 
