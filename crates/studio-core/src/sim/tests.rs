@@ -1300,3 +1300,64 @@ fn serial_bytes_past_the_cap_are_died() {
     m.quit(&mut |_| {});
     stand.finish();
 }
+
+#[test]
+fn run_keepalive_failure_before_the_call_beats_a_held_line() {
+    // The first run ends on `first` and leaves `second` held. Only then
+    // does the stand-in refuse a `query-status`. The test waits until the
+    // keeper recorded that failure and runs for `second`: the failure
+    // came first, so it wins over the held line.
+    let mut script = ready();
+    script.extend([
+        Step::Answer,
+        Step::WaitMark("first run over"),
+        Step::Serve(Serve {
+            error_at: Some(1),
+            ..Serve::default()
+        }),
+    ]);
+    let stand = Stand::new(
+        Some(script),
+        Some(pl011(vec![Step::Bytes(b"first\nsecond\n".to_vec())])),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(Some(b"first"));
+    let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
+    assert_eq!(ended(&stop).outcome, crate::serial::Outcome::Matched);
+    stand.shared.update(|s| s.marks.push("first run over"));
+    let waited = Instant::now() + LIMIT;
+    while m.keeper.as_ref().unwrap().failure().is_none() {
+        assert!(Instant::now() < waited, "the keeper never failed");
+        std::thread::sleep(ms(5));
+    }
+    let mut next = crate::serial::Run::new(Some(b"second"));
+    let (stop, got) = run_lines(&mut m, &mut next, LIMIT);
+    assert!(matches!(stop, Err(SimError::Qmp(_))), "{stop:?}");
+    assert_eq!(got, [b"second".to_vec()]);
+}
+
+#[test]
+fn run_limit_passed_inside_a_chunk_stops_before_the_next_line() {
+    // One write holds two lines and the second matches. The `line`
+    // callback sleeps past the run limit on the first one, so the second
+    // must go to `line` and never to `run`.
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![Step::Bytes(b"one\ntwo\n".to_vec())])),
+        Some(vec![Step::Drain]),
+    );
+    let limit = ms(500);
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(Some(b"two"));
+    let mut got = Vec::new();
+    let stop = m.run(&mut run, limit, &mut |l| {
+        if l == b"one" {
+            std::thread::sleep(limit + ms(500));
+        }
+        got.push(l.to_vec());
+    });
+    assert!(matches!(stop, Ok(Stop::Timeout)), "{stop:?}");
+    assert_eq!(got, [b"one".to_vec(), b"two".to_vec()]);
+    assert!(run.line(b"two").is_some());
+}

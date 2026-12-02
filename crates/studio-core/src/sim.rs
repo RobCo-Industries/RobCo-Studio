@@ -401,8 +401,9 @@ pub struct Machine {
     keeper: Option<Keeper>,
     /// The thread that reads both serial ports, for the same time.
     reader: Option<Reader>,
-    /// Why the reader stopped, once a run saw it: a later run fails alike.
-    serial_failure: Option<Fail>,
+    /// Why the reader stopped, and when, once a run saw it: a later run
+    /// fails alike.
+    serial_failure: Option<(Fail, Instant)>,
     /// Whether `cont` was answered.
     running: bool,
 }
@@ -521,9 +522,9 @@ const SERIAL_CAP: usize = 16 << 20;
 enum Serial {
     /// Bytes of the PL011, in order.
     Bytes(Vec<u8>),
-    /// A serial port closed or broke, or too many bytes waited. It is
-    /// the last message.
-    Failed(Fail),
+    /// A serial port closed or broke, or too many bytes waited, and when.
+    /// It is the last message.
+    Failed(Fail, Instant),
 }
 
 /// The thread that reads the PL011 and the mini UART while the machine
@@ -567,7 +568,7 @@ impl Reader {
                 let mut pl011 = pl011;
                 let mut mini = mini;
                 if let Err(f) = read_serial(&mut pl011, mini.as_mut(), &stopped, &out, &count) {
-                    let _ = out.send(Serial::Failed(f));
+                    let _ = out.send(Serial::Failed(f, Instant::now()));
                 }
             })
             .map_err(|e| Fail::Closed(format!("no serial reader thread: {e}")))?;
@@ -762,16 +763,23 @@ impl Machine {
     ///
     /// As the spec says, the limit of the first run counts from the
     /// instant `cont` was answered, not from this call. The limit of a
-    /// later run counts from the instant the run before it returned. A
-    /// limit that passed already gives `Timeout` before any read and
-    /// before any held line is judged. Call
+    /// later run counts from the instant the run before it returned. Call
     /// [`Machine::cont`] first. A silent machine is not a dead one: only a closed
     /// connection is `sim: died`. A late or `error` answer to
     /// `query-status` is `sim: qmp`. No one waits for that answer: the
-    /// next `query-status` goes out meanwhile, and the run's own limit,
-    /// when it passes first, ends the run with `Timeout`. When both the
-    /// limit and a failure of that thread passed, the one that came
-    /// first decides.
+    /// next `query-status` goes out meanwhile.
+    ///
+    /// Before each read, and again before it judges each line, held or
+    /// new, the run checks in this order:
+    ///
+    /// 1. A failure of the keeper or the reader recorded before the
+    ///    limit passed: the run fails with it.
+    /// 2. The limit: once it passed, the run gives `Timeout`.
+    /// 3. Only then the line, which may end the run.
+    ///
+    /// So a limit that passed already gives `Timeout` before any read and
+    /// before any held line is judged, and a slow `line` cannot let a
+    /// line past the limit end the run.
     ///
     /// On `Timeout` or a failure, the whole lines still held, then the
     /// bytes of the unfinished line, go to `line` once and never to `run`. After `Ended`
@@ -805,31 +813,21 @@ impl Machine {
         line: &mut dyn FnMut(&[u8]),
     ) -> Result<Stop, SimError> {
         loop {
-            let now = Instant::now();
-            if now >= deadline {
-                // When the keeper failed too, what came first decides.
-                return match self.keeper.as_ref().and_then(Keeper::failure) {
-                    Some((f, at)) if at < deadline => Err(f.into_sim(self.running)),
-                    _ => Ok(Stop::Timeout),
-                };
+            if let Some(stop) = self.verdict(deadline) {
+                return stop;
             }
-            while let Some(whole) = self.pending.pop_front() {
+            if let Some(whole) = self.pending.pop_front() {
                 line(&whole);
+                // `line` may be slow: look again before the line is judged.
+                if let Some(stop) = self.verdict(deadline) {
+                    return stop;
+                }
                 if let Some(end) = run.line(&whole) {
                     return Ok(Stop::Ended(end));
                 }
+                continue;
             }
-            if let Some((f, _)) = self.keeper.as_ref().and_then(Keeper::failure) {
-                return Err(f.into_sim(self.running));
-            }
-            if let Some(f) = &self.serial_failure {
-                return Err(f.clone().into_sim(self.running));
-            }
-            let wait = self
-                .timing
-                .poll
-                .min(deadline - now)
-                .max(Duration::from_millis(1));
+            let wait = self.timing.poll.min(left(deadline));
             // Before `cont` nothing reads: a machine that waits prints nothing.
             let Some(reader) = &self.reader else {
                 std::thread::sleep(wait);
@@ -841,12 +839,38 @@ impl Machine {
                     let whole = self.lines.push(&b);
                     self.pending.extend(whole);
                 }
-                Ok(Serial::Failed(f)) => self.serial_failure = Some(f),
+                Ok(Serial::Failed(f, at)) => self.serial_failure = Some((f, at)),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
-                    self.serial_failure = Some(Fail::Closed("the serial reader stopped".into()));
+                    self.serial_failure = Some((
+                        Fail::Closed("the serial reader stopped".into()),
+                        Instant::now(),
+                    ));
                 }
             }
+        }
+    }
+
+    /// What ends the run now, if anything, in the order of [`Machine::run`]:
+    /// a failure of the keeper or the reader that came before `deadline`,
+    /// then `deadline` itself. `None` lets the run judge a line or read.
+    fn verdict(&self, deadline: Instant) -> Option<Result<Stop, SimError>> {
+        let failures = [
+            self.keeper.as_ref().and_then(Keeper::failure),
+            self.serial_failure.clone(),
+        ];
+        // A failure at or after the deadline came with the deadline
+        // passed, so it falls to `Timeout` below.
+        if let Some((f, _)) = failures
+            .into_iter()
+            .flatten()
+            .find(|(_, at)| *at < deadline)
+        {
+            return Some(Err(f.into_sim(self.running)));
+        }
+        match Instant::now() >= deadline {
+            true => Some(Ok(Stop::Timeout)),
+            false => None,
         }
     }
 
