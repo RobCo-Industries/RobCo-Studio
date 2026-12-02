@@ -152,7 +152,7 @@ It starts no process. `guard` starts QEMU and `boot` builds its command line, an
 | 11 | `version` is `MAJOR.MINOR.PATCH` in ASCII digits, at most `65535.255.255`. |
 | 12 | `commit` is 40 lower case hex digits. |
 
-A refusal is one of three kinds. `NotJson` breaks rule 1. `KeyTwice` breaks rule 2 and names each such key once. `Shape` lists every broken rule from 3 to 12 in the order of the Python tool: rules 3 to 7 in the order of the table, then each of the six repositories in turn, with rules 8 to 12 for that repository. The module carries the cases as its own tests until the pinned library holds the shared vector files. It has no error code in the command's table yet, because no command uses it. It has read only made-up manifests: no release has one yet.
+A refusal is one of three kinds. `NotJson` breaks rule 1. `KeyTwice` breaks rule 2 and names each such key once. `Shape` lists every broken rule from 3 to 12 in the order of the Python tool: rules 3 to 7 in the order of the table, then each of the six repositories in turn, with rules 8 to 12 for that repository. Its tests run every vector of the library's `tests/vectors/suite/` and compare with what each vector says: accepted, or refused with its count of broken rules. Its own rows hold only the cases no vector has. It has no error code in the command's table yet, because no command uses it. It has read only made-up manifests: no release has one yet.
 
 #### card
 
@@ -172,7 +172,7 @@ A refusal is one of three kinds. `NotJson` breaks rule 1. `KeyTwice` breaks rule
 
 Every check runs, also after another failed. A check that an earlier failure blocks is `not run`. Bytes that are no card fail `layout`. The module mounts a copy, so the card's bytes never change. It reads no file and runs no command: the caller reads the files and passes the bytes. `robco card check` uses it.
 
-The module was written for a library that knew no data item. It still carries that path: when the library fails a data item at step 4, the module runs the data part of steps 3 to 6 in Rust, by the offsets of IMAGE_FORMAT.md, with the library's CRC. The pinned library checks data items itself, so that path is a fallback now. Every magic has ABI major 1, and the Rust path checks a data item against 1 too.
+A data item, kinds 2 to 5, is validated by the library with no slot, so the library runs every step on it, the data block and the ABI major included. The module holds no offset of the data block and no ABI number of its own.
 
 The title and the icon of an item and the `subtype` of an image that failed are read in Rust too, since the library gives the header only to an image that passed. The library lists each file by its stored name, the long one when there is one, and gives its 8.3 short name beside it. `firmware` compares both, since the first boot stage reads its files by short name.
 

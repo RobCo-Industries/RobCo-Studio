@@ -69,3 +69,5 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - Spike K1 pins RobCo-Core `c6b6482`, where the racy canary case is fixed, and no longer retries any case.
 - Studio writes a document, a theme file and `settings.toml` through one safe write. A read-only theme file or `settings.toml` is refused, as a read-only document is. On Unix a new `settings.toml` or theme file is 0600 and the settings folders Studio makes are 0700.
 - `studio-core::serial` ends a run on the runner's `done` line with a result word it does not know, 1 to 16 bytes from `a` to `z`, as on any result but `exit`, and keeps the word for `tape_result`. Such a line with another key is still text.
+- `studio-core::card` leaves every validation step of a data item to the library. Its own Rust check of the data block, with the offsets of the format and an ABI major written as a number, is gone. The verdicts are the same.
+- The tests of `studio-core::suite` run the library's suite manifest vectors, all 57 at this pin, in place of their own rows for the same cases.
