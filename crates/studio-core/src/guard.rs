@@ -147,6 +147,10 @@ pub struct Guarded {
     status: Option<ExitStatus>,
     #[cfg(unix)]
     watcher: Option<unix::Watcher>,
+    /// The variables of a closed start. The helper that stops the child
+    /// gets these and no other.
+    #[cfg(unix)]
+    closed: Option<unix::Env>,
 }
 
 /// Starts `command` so that it dies with the calling process.
@@ -196,6 +200,7 @@ fn spawn_as(
             child,
             status: None,
             watcher: Some(watcher),
+            closed: closed.then(|| unix::env_of(command)),
         })
     }
     #[cfg(windows)]
@@ -296,7 +301,8 @@ impl Guarded {
         #[cfg(unix)]
         {
             // The child is ours and not reaped, so its pid is still its own.
-            unix::terminate(self.child.id()).map_err(GuardError::Stop)?;
+            unix::terminate(unix::SHELL, self.child.id(), self.closed.as_deref())
+                .map_err(GuardError::Stop)?;
             let deadline = Instant::now() + grace;
             while Instant::now() < deadline {
                 if let Some(status) = self.try_wait().map_err(GuardError::Stop)? {
@@ -335,7 +341,7 @@ mod unix {
     //! The watcher and the launcher on Linux and macOS.
 
     use super::GuardError;
-    use std::ffi::OsStr;
+    use std::ffi::{OsStr, OsString};
     use std::io::{self, Read, Write};
     use std::os::unix::process::CommandExt;
     use std::process::{Child, ChildStdin, Command, Stdio};
@@ -481,9 +487,34 @@ mod unix {
         input.write_all(b"go\n")
     }
 
-    /// Sends `SIGTERM` to `pid` through the shell's `kill`.
-    pub(super) fn terminate(pid: u32) -> io::Result<()> {
-        let status = Command::new(SHELL)
+    /// The variables a command sets, and those it removes as `None`.
+    pub(super) type Env = Vec<(OsString, Option<OsString>)>;
+
+    /// The variables that `command` sets or removes.
+    pub(super) fn env_of(command: &Command) -> Env {
+        command
+            .get_envs()
+            .map(|(k, v)| (k.to_owned(), v.map(OsStr::to_owned)))
+            .collect()
+    }
+
+    /// Sends `SIGTERM` to `pid` through the `kill` of `shell`. With
+    /// `closed`, the shell gets those variables and no other.
+    pub(super) fn terminate(
+        shell: &str,
+        pid: u32,
+        closed: Option<&[(OsString, Option<OsString>)]>,
+    ) -> io::Result<()> {
+        let mut killer = Command::new(shell);
+        if let Some(vars) = closed {
+            killer.env_clear();
+            for (key, value) in vars {
+                if let Some(value) = value {
+                    killer.env(key, value);
+                }
+            }
+        }
+        let status = killer
             .args([
                 OsStr::new("-c"),
                 OsStr::new("kill -TERM \"$1\""),
@@ -581,5 +612,27 @@ mod tests {
         let mut read = read;
         read.read_to_string(&mut said).expect("read to end of file");
         assert_eq!(said, "");
+    }
+
+    #[test]
+    fn guard_stops_with_the_closed_environment() {
+        // Cargo gives the test this variable, so the stop helper inherits
+        // it unless its environment is closed.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let shell = std::env::temp_dir().join(format!("studio-guard-sh-{}", std::process::id()));
+        std::fs::write(
+            &shell,
+            "#!/bin/sh\n[ -n \"${CARGO_MANIFEST_DIR+x}\" ] && exit 1\n[ \"$PROBE\" = 1 ] || exit 1\nexit 0\n",
+        )
+        .expect("write the stand-in shell");
+        let mut perm = std::fs::metadata(&shell).expect("stat").permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o700);
+        std::fs::set_permissions(&shell, perm).expect("chmod");
+        let mut command = sleeper();
+        command.env_clear().env("PROBE", "1");
+        let vars = unix::env_of(&command);
+        let got = unix::terminate(shell.to_str().expect("a UTF-8 path"), 1, Some(&vars));
+        let _ = std::fs::remove_file(&shell);
+        got.expect("the helper saw the closed table alone");
     }
 }
