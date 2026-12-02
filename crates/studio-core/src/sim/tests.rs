@@ -903,7 +903,7 @@ fn quit_hands_over_the_unfinished_line_of_the_last_run() {
 #[test]
 fn run_pl011_closed_is_died() {
     let steps = vec![
-        Step::WaitCmd("cont", 1),
+        Step::WaitMark("cont returned"),
         Step::Bytes(b"one\r\ntwo\n".to_vec()),
         Step::Close,
     ];
@@ -1474,7 +1474,7 @@ fn run_after_the_limit_sees_a_serial_failure_from_before_it() {
     let stand = Stand::new(
         Some(qmp_running()),
         Some(vec![
-            Step::WaitCmd("cont", 1),
+            Step::WaitMark("cont returned"),
             Step::Bytes(b"one\n".to_vec()),
             Step::Close,
         ]),
@@ -1609,7 +1609,7 @@ fn run_a_closed_port_beats_a_line_not_judged_yet() {
     let stand = Stand::new(
         Some(qmp_running()),
         Some(vec![
-            Step::WaitCmd("cont", 1),
+            Step::WaitMark("cont returned"),
             Step::Bytes(b"one\ntwo\n".to_vec()),
             Step::Close,
         ]),
@@ -1699,4 +1699,26 @@ fn qmp_answer_held_past_its_limit_is_late() {
     qmp.buf = held;
     let got = qmp.command("cont");
     assert!(matches!(got, Err(Fail::Late(_))), "{got:?}");
+}
+
+#[test]
+fn cont_again_keeps_what_the_reader_holds() {
+    // A line waits in the reader's channel when `cont` comes a second
+    // time. It still reaches the next run, once.
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![Step::Bytes(b"held\n".to_vec())])),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    let waited = Instant::now() + LIMIT;
+    while m.pending.is_empty() && m.reader.as_ref().unwrap().queued.load(Ordering::SeqCst) < 5 {
+        assert!(Instant::now() < waited, "the line never came");
+        std::thread::sleep(ms(5));
+    }
+    m.cont().unwrap();
+    let mut run = crate::serial::Run::new(Some(b"held"));
+    let (stop, got) = run_lines(&mut m, &mut run, LIMIT);
+    assert_eq!(ended(&stop).outcome, crate::serial::Outcome::Matched);
+    assert_eq!(got, [b"held".to_vec()]);
 }

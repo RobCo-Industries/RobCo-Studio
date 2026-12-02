@@ -501,8 +501,8 @@ impl Keeper {
     }
 }
 
-/// Dropping a keeper stops and joins its thread, so a second `cont`
-/// cannot leave the first thread behind.
+/// Dropping a keeper stops and joins its thread, so no thread outlives
+/// the machine.
 impl Drop for Keeper {
     fn drop(&mut self) {
         self.stop();
@@ -804,16 +804,22 @@ impl Machine {
         }
         self.running = true;
         self.since = answered;
-        let keeper = Keeper::start(
-            Arc::clone(&self.qmp),
-            self.timing.keepalive,
-            self.timing.answer,
-        )
-        .map_err(|f| f.into_sim(self.running))?;
-        self.keeper = Some(keeper);
-        let reader = Reader::start(&self.pl011, self.mini_uart.as_ref(), self.timing.poll)
+        // A second `cont` keeps both threads, with the bytes and the
+        // failure they hold.
+        if self.keeper.is_none() {
+            let keeper = Keeper::start(
+                Arc::clone(&self.qmp),
+                self.timing.keepalive,
+                self.timing.answer,
+            )
             .map_err(|f| f.into_sim(self.running))?;
-        self.reader = Some(reader);
+            self.keeper = Some(keeper);
+        }
+        if self.reader.is_none() {
+            let reader = Reader::start(&self.pl011, self.mini_uart.as_ref(), self.timing.poll)
+                .map_err(|f| f.into_sim(self.running))?;
+            self.reader = Some(reader);
+        }
         Ok(())
     }
 
