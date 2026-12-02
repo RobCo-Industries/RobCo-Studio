@@ -335,6 +335,13 @@ fn names(seen: &Seen) -> Vec<String> {
         .collect()
 }
 
+/// [`names`] without the keep-alive, whose count hangs on the host.
+fn names_but_pings(seen: &Seen) -> Vec<String> {
+    let mut n = names(seen);
+    n.retain(|c| c != "query-status");
+    n
+}
+
 // Commit 1: the monitor connection.
 
 #[test]
@@ -500,7 +507,7 @@ fn machine_without_a_mini_uart() {
     drop(m);
     let seen = stand.finish();
     assert_eq!(seen.accepted, 2);
-    assert_eq!(names(&seen), ["qmp_capabilities", "cont"]);
+    assert_eq!(names_but_pings(&seen), ["qmp_capabilities", "cont"]);
 }
 
 #[test]
@@ -542,7 +549,20 @@ fn machine_cont_is_sent_once_and_answered() {
     m.cont().unwrap();
     drop(m);
     let seen = stand.finish();
-    assert_eq!(names(&seen), ["qmp_capabilities", "cont"]);
+    assert_eq!(names_but_pings(&seen), ["qmp_capabilities", "cont"]);
+}
+
+#[test]
+fn machine_keeps_alive_without_a_run() {
+    let stand = Stand::qmp(qmp_running());
+    let m = started(&stand, timing());
+    assert!(
+        stand.shared.wait(|s| Shared::count(s, "query-status") >= 3),
+        "no keep-alive after cont"
+    );
+    drop(m);
+    let seen = stand.finish();
+    assert!(seen.closed.contains(&"qmp"));
 }
 
 #[test]

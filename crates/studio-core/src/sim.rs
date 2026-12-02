@@ -5,12 +5,17 @@
 //! Implements RobCo-Core `docs/spec/STUDIO_CLI.md`, "Starting QEMU", steps
 //! 5 to 7 and its table of failures, and `docs/spec/TESTING.md`, "QEMU
 //! keep-alive". This module talks to QMP, the QEMU monitor protocol. Each
-//! message is one JSON object on one line. It starts no process.
+//! message is one JSON object on one line. It starts no process. It
+//! starts one thread per session, for the keep-alive, and joins it when
+//! the session ends.
 
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -74,7 +79,7 @@ impl Default for Timing {
 }
 
 /// What went wrong on one connection, before the caller knows the phase.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Fail {
     /// The peer closed the connection, or it broke.
     Closed(String),
@@ -349,7 +354,9 @@ pub enum Stop {
 /// A QEMU that this process is connected to.
 #[derive(Debug)]
 pub struct Machine {
-    qmp: Qmp,
+    /// Shared with the keep-alive thread. Each holder of the lock owns
+    /// the monitor connection for one command.
+    qmp: Arc<Mutex<Qmp>>,
     pl011: TcpStream,
     mini_uart: Option<TcpStream>,
     timing: Timing,
@@ -357,16 +364,115 @@ pub struct Machine {
     lines: Lines,
     /// Whole lines read and not judged yet.
     pending: VecDeque<Vec<u8>>,
-    /// When the last `query-status` went out, or `cont`.
-    last_ping: Instant,
     /// The instant the limit of the next run counts from: the answer to
     /// `cont`, then the return of the last run.
     since: Instant,
-    /// Each `query-status` with no answer yet: its `id`, and when the
-    /// answer limit passes.
-    waiting: VecDeque<(u64, Instant)>,
+    /// The keep-alive thread, from the answer to `cont` until `quit` or
+    /// the drop of the machine.
+    keeper: Option<Keeper>,
     /// Whether `cont` was answered.
     running: bool,
+}
+
+/// The thread that sends `query-status` while the machine runs.
+#[derive(Debug)]
+struct Keeper {
+    /// Dropping it stops the thread.
+    stop: Option<mpsc::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+    /// Why the thread stopped by itself: the monitor closed, refused a
+    /// `query-status`, or did not answer one in time.
+    failure: Arc<Mutex<Option<Fail>>>,
+}
+
+impl Keeper {
+    /// Starts the thread. Its first `query-status` goes out `every` from now.
+    fn start(qmp: Arc<Mutex<Qmp>>, every: Duration, answer: Duration) -> Result<Keeper, Fail> {
+        let (stop, stopped) = mpsc::channel();
+        let failure = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&failure);
+        let thread = std::thread::Builder::new()
+            .name("qmp keep-alive".into())
+            .spawn(move || {
+                if let Err(f) = keep_alive(&qmp, every, answer, &stopped)
+                    && let Ok(mut s) = slot.lock()
+                {
+                    *s = Some(f);
+                }
+            })
+            .map_err(|e| Fail::Closed(format!("no keep-alive thread: {e}")))?;
+        Ok(Keeper {
+            stop: Some(stop),
+            thread: Some(thread),
+            failure,
+        })
+    }
+
+    /// Why the thread stopped by itself, if it did.
+    fn failure(&self) -> Option<Fail> {
+        match self.failure.lock() {
+            Ok(s) => s.clone(),
+            Err(_) => Some(Fail::Closed("the keep-alive thread broke".into())),
+        }
+    }
+
+    /// Stops the thread and waits for it to end.
+    fn stop(&mut self) {
+        drop(self.stop.take());
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Dropping a keeper stops and joins its thread, so a second `cont`
+/// cannot leave the first thread behind.
+impl Drop for Keeper {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Takes the lock of the monitor connection. A thread that panicked
+/// with the lock left it broken, which counts as a closed connection.
+fn lock(qmp: &Mutex<Qmp>) -> Result<MutexGuard<'_, Qmp>, Fail> {
+    qmp.lock()
+        .map_err(|_| Fail::Closed("the QMP connection broke".into()))
+}
+
+/// The keep-alive loop. Sends `query-status` every `every`, never waits
+/// for its answer, and fails once an answer is an error or passes the
+/// `answer` limit, or the connection closes. It returns `Ok` once the
+/// sender of `stopped` is dropped.
+fn keep_alive(
+    qmp: &Mutex<Qmp>,
+    every: Duration,
+    answer: Duration,
+    stopped: &mpsc::Receiver<()>,
+) -> Result<(), Fail> {
+    let mut waiting: VecDeque<(u64, Instant)> = VecDeque::new();
+    let mut next = Instant::now() + every;
+    loop {
+        let now = Instant::now();
+        let mut wait = next.saturating_duration_since(now);
+        if let Some((_, limit)) = waiting.front() {
+            wait = wait.min(limit.saturating_duration_since(now));
+        }
+        match stopped.recv_timeout(wait) {
+            Err(RecvTimeoutError::Timeout) => {}
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+        let mut q = lock(qmp)?;
+        q.collect("query-status", &mut waiting)?;
+        let now = Instant::now();
+        if now >= next {
+            // The next ping goes out even while an earlier one waits for
+            // its answer.
+            next = now + every;
+            let id = q.request("query-status")?;
+            waiting.push_back((id, now + answer));
+        }
+    }
 }
 
 impl Machine {
@@ -395,29 +501,36 @@ impl Machine {
             None => None,
         };
         Ok(Machine {
-            qmp,
+            qmp: Arc::new(Mutex::new(qmp)),
             pl011,
             mini_uart,
             timing,
             lines: Lines::new(),
             pending: VecDeque::new(),
-            last_ping: Instant::now(),
             since: Instant::now(),
-            waiting: VecDeque::new(),
+            keeper: None,
             running: false,
         })
     }
 
-    /// Sends `cont`. When it returns `Ok`, the machine runs. A closed
-    /// connection is `sim: start`, and an `error` answer or none in time
-    /// is `sim: qmp`.
+    /// Sends `cont`. When it returns `Ok`, the machine runs, and a thread
+    /// of the session sends `query-status` every `keepalive` until
+    /// [`Machine::quit`] or the drop of the machine, between runs too. A
+    /// closed connection is `sim: start`, and an `error` answer or none
+    /// in time is `sim: qmp`.
     pub fn cont(&mut self) -> Result<(), SimError> {
-        self.qmp
-            .command("cont")
+        lock(&self.qmp)
+            .and_then(|mut q| q.command("cont"))
             .map_err(|f| f.into_sim(self.running))?;
         self.running = true;
-        self.last_ping = Instant::now();
-        self.since = self.last_ping;
+        self.since = Instant::now();
+        let keeper = Keeper::start(
+            Arc::clone(&self.qmp),
+            self.timing.keepalive,
+            self.timing.answer,
+        )
+        .map_err(|f| f.into_sim(self.running))?;
+        self.keeper = Some(keeper);
         Ok(())
     }
 
@@ -437,9 +550,10 @@ impl Machine {
     }
 
     /// Reads the PL011 until a line ends the run or `limit` passes. Hands
-    /// each whole line to `line` first, then to `run`. Sends `query-status`
-    /// every `keepalive`, and reads the mini UART and throws its bytes
-    /// away, so QEMU never waits on it.
+    /// each whole line to `line` first, then to `run`. Reads the mini UART
+    /// and throws its bytes away, so QEMU never waits on it. The thread
+    /// that `cont` started sends the keep-alive, and the run fails as soon
+    /// as that thread failed.
     ///
     /// As the spec says, the limit of the first run counts from the
     /// instant `cont` was answered, not from this call. The limit of a
@@ -447,10 +561,9 @@ impl Machine {
     /// limit that passed already gives `Timeout` before any read. Call
     /// [`Machine::cont`] first. A silent machine is not a dead one: only a closed
     /// connection is `sim: died`. A late or `error` answer to
-    /// `query-status` is `sim: qmp`. The loop never waits for that
-    /// answer: it reads the serial ports and sends the next `query-status`
-    /// meanwhile, and the run's own limit, when it passes first, ends the
-    /// run with `Timeout`.
+    /// `query-status` is `sim: qmp`. No one waits for that answer: the
+    /// next `query-status` goes out meanwhile, and the run's own limit,
+    /// when it passes first, ends the run with `Timeout`.
     ///
     /// On `Timeout` or a failure, the bytes of the unfinished line go to
     /// `line` once, as the last line, and never to `run`. After `Ended`
@@ -492,31 +605,14 @@ impl Machine {
             if now >= deadline {
                 return Ok(Stop::Timeout);
             }
-            self.qmp
-                .collect("query-status", &mut self.waiting)
-                .map_err(|f| f.into_sim(self.running))?;
-            let ping = self.last_ping + self.timing.keepalive;
-            if now >= ping {
-                // The next ping goes out even while an earlier one waits
-                // for its answer.
-                self.last_ping = now;
-                let id = self
-                    .qmp
-                    .request("query-status")
-                    .map_err(|f| f.into_sim(self.running))?;
-                self.waiting.push_back((id, now + self.timing.answer));
-                continue;
+            if let Some(f) = self.keeper.as_ref().and_then(Keeper::failure) {
+                return Err(f.into_sim(self.running));
             }
             self.drain_mini_uart()?;
             let wait = self
                 .timing
                 .poll
                 .min(deadline - now)
-                .min(ping - now)
-                .min(match self.waiting.front() {
-                    Some((_, limit)) => limit.saturating_duration_since(now),
-                    None => Duration::MAX,
-                })
                 .max(Duration::from_millis(1));
             let closed = |e: std::io::Error| Fail::Closed(format!("the PL011 serial port: {e}"));
             self.pl011
@@ -565,10 +661,10 @@ impl Machine {
 
     /// Ends the session. First it hands to `line` every whole line read
     /// and not judged yet, then the bytes of the unfinished line as one
-    /// last line. These lines never go to a `Run`. Then it sends `quit`
-    /// and closes every connection. It does not wait for the answer, so a
-    /// dead monitor cannot hold it. It reports nothing: the caller stops
-    /// the process itself.
+    /// last line. These lines never go to a `Run`. Then it stops and joins
+    /// the keep-alive thread, sends `quit` and closes every connection.
+    /// It does not wait for the answer, so a dead monitor cannot hold it.
+    /// It reports nothing: the caller stops the process itself.
     pub fn quit(mut self, line: &mut dyn FnMut(&[u8])) {
         for whole in std::mem::take(&mut self.pending) {
             line(&whole);
@@ -576,12 +672,32 @@ impl Machine {
         if let Some(rest) = std::mem::take(&mut self.lines).finish() {
             line(&rest);
         }
-        let _ = self.qmp.request("quit");
-        let _ = self.qmp.stream.shutdown(Shutdown::Both);
+        self.stop_keeper();
+        if let Ok(mut q) = lock(&self.qmp) {
+            let _ = q.request("quit");
+            let _ = q.stream.shutdown(Shutdown::Both);
+        }
         let _ = self.pl011.shutdown(Shutdown::Both);
         if let Some(m) = &self.mini_uart {
             let _ = m.shutdown(Shutdown::Both);
         }
+    }
+}
+
+impl Machine {
+    /// Stops and joins the keep-alive thread, if it runs.
+    fn stop_keeper(&mut self) {
+        if let Some(mut k) = self.keeper.take() {
+            k.stop();
+        }
+    }
+}
+
+/// Dropping the machine stops and joins the keep-alive thread, so no
+/// thread outlives the session, and closes every connection.
+impl Drop for Machine {
+    fn drop(&mut self) {
+        self.stop_keeper();
     }
 }
 
