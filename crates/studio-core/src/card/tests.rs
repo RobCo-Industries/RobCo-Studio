@@ -1107,3 +1107,76 @@ fn every_check_holds_on_good_cards_in_the_order_of_the_table() {
         assert_eq!(seen, Check::ALL);
     }
 }
+
+/// An audio item whose 64 title bytes are `title`, sealed so that its
+/// header and its CRC hold.
+fn item_with_title(title: &[u8; 64]) -> Vec<u8> {
+    let mut b = data_item(3, "", false);
+    b[0x60..0xA0].copy_from_slice(title);
+    reseal(&mut b);
+    b
+}
+
+/// The `image` and `item` verdicts of an item with `title` on a good
+/// Pip-Boy card.
+fn title_verdicts(title: &[u8; 64]) -> (Verdict, Verdict) {
+    let path = "PIPBOY/HOLO/SONG.HTP";
+    let r = run(&card(&with(
+        pipboy_files(),
+        path,
+        Some(item_with_title(title)),
+    )));
+    let subject = format!("/{path}");
+    (
+        find(&r, Check::Image, &subject).clone(),
+        find(&r, Check::Item, &subject).clone(),
+    )
+}
+
+/// 64 title bytes: `text`, then NUL padding.
+fn padded(text: &[u8]) -> [u8; 64] {
+    let mut t = [0u8; 64];
+    t[..text.len()].copy_from_slice(text);
+    t
+}
+
+#[test]
+fn a_title_with_a_byte_that_is_not_ascii_fails_item() {
+    let (image, item) = title_verdicts(&padded(b"So\x80ng"));
+    assert_eq!(image.state, State::Held);
+    assert_eq!(item.state, State::Failed);
+    assert_eq!(
+        item.detail,
+        "the META title holds byte 0x80 at 2, which is not ASCII"
+    );
+}
+
+#[test]
+fn a_title_with_bytes_after_its_nul_fails_item() {
+    let mut t = padded(b"Song");
+    t[10] = b'x';
+    let (image, item) = title_verdicts(&t);
+    assert_eq!(image.state, State::Held);
+    assert_eq!(item.state, State::Failed);
+    assert_eq!(
+        item.detail,
+        "the META title holds byte 0x78 at 10, after its NUL padding began"
+    );
+}
+
+#[test]
+fn a_title_of_64_bytes_with_no_nul_holds_item() {
+    let (_, item) = title_verdicts(&[b'A'; 64]);
+    assert_eq!(item.state, State::Held);
+    assert_eq!(
+        item.detail,
+        format!("kind audio, title \"{}\", no icon", "A".repeat(64))
+    );
+}
+
+#[test]
+fn an_empty_title_holds_item() {
+    let (_, item) = title_verdicts(&[0u8; 64]);
+    assert_eq!(item.state, State::Held);
+    assert_eq!(item.detail, "kind audio, title \"\", no icon");
+}

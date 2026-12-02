@@ -739,24 +739,39 @@ fn item(f: &CardFile) -> Option<Verdict> {
             .map_or_else(|| k.to_string(), |n| (*n).to_string()),
         None => "unknown".into(),
     };
-    let title_bytes = bytes.get(0x60..0xA0).unwrap_or_default();
-    let end = title_bytes
-        .iter()
-        .position(|b| *b == 0)
-        .unwrap_or(title_bytes.len());
-    let title = String::from_utf8_lossy(&title_bytes[..end]);
     let icon = bytes
         .get(0xA0..0x120)
         .is_some_and(|i| i.iter().any(|b| *b != 0));
-    Some(Verdict::new(
-        Check::Item,
-        subject,
-        State::Held,
+    let res = meta_title(bytes.get(0x60..0xA0).unwrap_or_default()).map(|title| {
         format!(
             "kind {kind}, title {title:?}, {}",
             if icon { "icon" } else { "no icon" }
-        ),
-    ))
+        )
+    });
+    Some(Verdict::of(Check::Item, subject, res))
+}
+
+/// The META title of `field`, its 64 bytes, by the spec's META table:
+/// ASCII, NUL-padded. Bytes up to the first NUL are the title; every byte
+/// after it must be NUL. A title may fill all 64 bytes, and may be empty.
+/// No validation step reads the title, so a bad one fails `item` and not
+/// `image`.
+fn meta_title(field: &[u8]) -> Result<String, String> {
+    let end = field.iter().position(|b| *b == 0).unwrap_or(field.len());
+    if let Some(at) = field[..end].iter().position(|b| !b.is_ascii()) {
+        return Err(format!(
+            "the META title holds byte {:#04x} at {at}, which is not ASCII",
+            field[at]
+        ));
+    }
+    if let Some(off) = field[end..].iter().position(|b| *b != 0) {
+        return Err(format!(
+            "the META title holds byte {:#04x} at {}, after its NUL padding began",
+            field[end + off],
+            end + off
+        ));
+    }
+    Ok(field[..end].iter().map(|b| char::from(*b)).collect())
 }
 
 /// A failed validation step: the `RIMG_E_*` code and its `@RC` name.
