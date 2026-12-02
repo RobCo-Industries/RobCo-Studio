@@ -46,75 +46,9 @@ fn twice(text: &str, keys: &[&str]) {
 }
 
 #[test]
-fn syntax_empty() {
-    not_json(b"");
-}
-
-#[test]
-fn syntax_not_json() {
-    not_json(b"suite-2026.12\n");
-}
-
-#[test]
-fn syntax_trailing() {
-    not_json(format!("{BASE}x").as_bytes());
-}
-
-#[test]
-fn syntax_bom() {
-    let mut bytes = vec![0xEF, 0xBB, 0xBF];
-    bytes.extend_from_slice(BASE.as_bytes());
-    not_json(&bytes);
-}
-
-#[test]
-fn syntax_not_utf8() {
-    let mut bytes = BASE.as_bytes().to_vec();
-    let at = BASE.find("suite-2026").unwrap();
-    bytes[at] = 0xFF;
-    not_json(&bytes);
-}
-
-#[test]
-fn syntax_nan() {
-    not_json(with(r#""suite-2026.12""#, "NaN").as_bytes());
-}
-
-#[test]
 fn syntax_deep() {
     let text = format!("{}{}", "[".repeat(200), "]".repeat(200));
     not_json(text.as_bytes());
-}
-
-#[test]
-fn twice_top_key() {
-    twice(
-        &with("\n  }\n}", "\n  },\n  \"suite\": \"suite-2026.12\"\n}"),
-        &["suite"],
-    );
-}
-
-#[test]
-fn twice_repository() {
-    let second = format!(
-        "{UOS},\n    \"UOS\": {{\"version\": \"0.1.0\", \"commit\": \"{}\"}}",
-        "7".repeat(40)
-    );
-    twice(&with(UOS, &second), &["UOS"]);
-}
-
-#[test]
-fn twice_entry_key() {
-    let c = "\"commit\": \"4444444444444444444444444444444444444444\"";
-    twice(&with(c, &format!("{c}, {c}")), &["commit"]);
-}
-
-#[test]
-fn twice_escaped() {
-    twice(
-        &with("{\n", "{\n  \"\\u0073uite\": \"suite-2026.12\",\n"),
-        &["suite"],
-    );
 }
 
 #[test]
@@ -160,302 +94,9 @@ fn shape(text: &str) -> Vec<Problem> {
     }
 }
 
-fn count(text: &str, n: usize) {
-    let p = shape(text);
-    assert_eq!(p.len(), n, "{p:?}");
-}
-
-/// `BASE` with the entry of `UOS` replaced.
-fn uos(entry: &str) -> String {
-    with(UOS, &format!("\"UOS\": {entry}"))
-}
-
-/// `BASE` with the version of `UOS` replaced by a JSON value.
-fn uos_version(value: &str) -> String {
-    uos(&format!(
-        "{{\"version\": {value}, \"commit\": \"4444444444444444444444444444444444444444\"}}"
-    ))
-}
-
-fn suite(value: &str) -> String {
-    with("\"suite-2026.12\"", value)
-}
-
-#[test]
-fn ok_first() {
-    let m = ok(BASE);
-    assert_eq!(m.suite, "suite-2026.12");
-    for (i, e) in m.entries.iter().enumerate() {
-        let v = e.version;
-        assert_eq!((v.major, v.minor, v.patch), (0, 1, 0));
-        let digit = char::from(b'1' + i as u8);
-        assert_eq!(e.commit, digit.to_string().repeat(40));
-    }
-    assert_eq!(m.entry("UOS"), Some(&m.entries[3]));
-    assert_eq!(m.entry("uos"), None);
-}
-
-#[test]
-fn ok_second_in_month() {
-    assert_eq!(ok(&suite("\"suite-2026.12.1\"")).suite, "suite-2026.12.1");
-}
-
-#[test]
-fn ok_tenth_in_month() {
-    ok(&suite("\"suite-2026.12.10\""));
-}
-
-#[test]
-fn ok_key_order() {
-    let entry = |n: char| {
-        format!(
-            "{{\"version\": \"0.1.0\", \"commit\": \"{}\"}}",
-            n.to_string().repeat(40)
-        )
-    };
-    let mut repos = Vec::new();
-    for (i, name) in REPOSITORIES.iter().enumerate().rev() {
-        repos.push(format!("\"{name}\": {}", entry(char::from(b'1' + i as u8))));
-    }
-    let text = format!(
-        "{{\"repositories\": {{{}}}, \"suite\": \"suite-2026.12\"}}",
-        repos.join(", ")
-    );
-    assert_eq!(ok(&text), ok(BASE));
-}
-
-#[test]
-fn ok_compact() {
-    let text: String = BASE.split_whitespace().collect();
-    assert!(!text.ends_with('\n'));
-    assert_eq!(ok(&text), ok(BASE));
-}
-
-#[test]
-fn ok_escaped_key() {
-    assert_eq!(ok(&with("\"suite\"", "\"\\u0073uite\"")), ok(BASE));
-}
-
-#[test]
-fn shape_not_object() {
-    assert_eq!(shape("[]"), vec![Problem::NotObject]);
-}
-
-#[test]
-fn shape_unknown_key() {
-    count(&with("{\n", "{\n  \"notes\": \"\",\n"), 1);
-}
-
-#[test]
-fn shape_suite_missing() {
-    count(&with("\"suite\": \"suite-2026.12\",\n", ""), 1);
-}
-
-#[test]
-fn shape_suite_number() {
-    count(&suite("2026"), 1);
-}
-
-#[test]
-fn shape_suite_month_00() {
-    count(&suite("\"suite-2026.00\""), 1);
-}
-
-#[test]
-fn shape_suite_month_13() {
-    count(&suite("\"suite-2026.13\""), 1);
-}
-
-#[test]
-fn shape_suite_short_year() {
-    count(&suite("\"suite-026.12\""), 1);
-}
-
-#[test]
-fn shape_suite_n_zero() {
-    count(&suite("\"suite-2026.12.0\""), 1);
-}
-
-#[test]
-fn shape_suite_n_leading_zero() {
-    count(&suite("\"suite-2026.12.01\""), 1);
-}
-
-#[test]
-fn shape_suite_upper() {
-    count(&suite("\"Suite-2026.12\""), 1);
-}
-
-#[test]
-fn shape_suite_trailing_space() {
-    count(&suite("\"suite-2026.12 \""), 1);
-}
-
-/// `BASE` with no `repositories`.
-fn no_repositories() -> String {
-    let start = BASE.find(",\n  \"repositories\"").unwrap();
-    format!("{}\n}}\n", &BASE[..start])
-}
-
-#[test]
-fn shape_repositories_missing() {
-    assert_eq!(shape(&no_repositories()), vec![Problem::Repositories]);
-}
-
-#[test]
-fn shape_repositories_list() {
-    count("{\"suite\": \"suite-2026.12\", \"repositories\": []}", 1);
-}
-
-#[test]
-fn shape_repositories_missing_bad_suite() {
-    let text = no_repositories().replace("suite-2026.12", "suite-2026.13");
-    assert_eq!(shape(&text), vec![Problem::Suite, Problem::Repositories]);
-}
-
-#[test]
-fn shape_unknown_repository() {
-    let seventh = format!(
-        "{UOS},\n    \"RobCo-Studio\": {{\"version\": \"0.1.0\", \"commit\": \"{}\"}}",
-        "7".repeat(40)
-    );
-    count(&with(UOS, &seventh), 1);
-}
-
-#[test]
-fn shape_repository_missing() {
-    assert_eq!(
-        shape(&with(&format!("    {UOS},\n"), "")),
-        vec![Problem::MissingRepository("UOS")]
-    );
-}
-
-#[test]
-fn shape_repository_lower_case() {
-    count(&with("\"UOS\"", "\"uos\""), 2);
-}
-
-#[test]
-fn shape_entry_not_object() {
-    assert_eq!(
-        shape(&uos("\"0.1.0\"")),
-        vec![Problem::EntryNotObject("UOS")]
-    );
-}
-
-#[test]
-fn shape_entry_unknown_key() {
-    count(
-        &uos(
-            "{\"version\": \"0.1.0\", \"commit\": \"4444444444444444444444444444444444444444\", \"tag\": \"\"}",
-        ),
-        1,
-    );
-}
-
-#[test]
-fn shape_version_missing() {
-    assert_eq!(
-        shape(&uos(
-            "{\"commit\": \"4444444444444444444444444444444444444444\"}"
-        )),
-        vec![Problem::Version("UOS")]
-    );
-}
-
-#[test]
-fn shape_version_two_parts() {
-    count(&uos_version("\"0.1\""), 1);
-}
-
-#[test]
-fn shape_version_four_parts() {
-    count(&uos_version("\"0.1.0.0\""), 1);
-}
-
-#[test]
-fn shape_version_leading_zero() {
-    count(&uos_version("\"0.01.0\""), 1);
-}
-
-#[test]
-fn shape_version_v() {
-    count(&uos_version("\"v0.1.0\""), 1);
-}
-
-#[test]
-fn shape_version_number() {
-    count(&uos_version("1"), 1);
-}
-
 /// `BASE` with the commit of `UOS` replaced.
 fn uos_commit(commit: &str) -> String {
     with("4444444444444444444444444444444444444444", commit)
-}
-
-#[test]
-fn shape_commit_missing() {
-    assert_eq!(
-        shape(&uos("{\"version\": \"0.1.0\"}")),
-        vec![Problem::Commit("UOS")]
-    );
-}
-
-#[test]
-fn shape_commit_short() {
-    count(&uos_commit(&"4".repeat(39)), 1);
-}
-
-#[test]
-fn shape_commit_long() {
-    count(&uos_commit(&"4".repeat(41)), 1);
-}
-
-#[test]
-fn shape_commit_upper() {
-    count(&uos_commit(&"A".repeat(40)), 1);
-}
-
-#[test]
-fn shape_commit_not_hex() {
-    count(&uos_commit(&format!("{}g", "4".repeat(39))), 1);
-}
-
-#[test]
-fn shape_two_in_one_entry() {
-    let text = uos(&format!(
-        "{{\"version\": \"0.1\", \"commit\": \"{}\"}}",
-        "4".repeat(39)
-    ));
-    assert_eq!(
-        shape(&text),
-        vec![Problem::Version("UOS"), Problem::Commit("UOS")]
-    );
-}
-
-#[test]
-fn shape_every_entry_bad() {
-    let mut text = BASE.to_owned();
-    for d in '1'..='6' {
-        text = text.replace(&d.to_string().repeat(40), &d.to_string().repeat(39));
-    }
-    let want: Vec<Problem> = REPOSITORIES.iter().map(|r| Problem::Commit(r)).collect();
-    assert_eq!(shape(&text), want);
-}
-
-#[test]
-fn digits_suite_year() {
-    count(&suite("\"suite-\u{0662}\u{0660}\u{0662}\u{0666}.12\""), 1);
-}
-
-#[test]
-fn digits_suite_n() {
-    count(&suite("\"suite-2026.12.1\u{FF11}\""), 1);
-}
-
-#[test]
-fn digits_version() {
-    count(&uos_version("\"0.1\u{0661}.0\""), 1);
 }
 
 #[test]
@@ -505,39 +146,6 @@ fn shape_names_the_repository() {
 }
 
 #[test]
-fn ok_version_at_limit() {
-    let text = with(
-        "\"RobCo-Core\": {\"version\": \"0.1.0\"",
-        "\"RobCo-Core\": {\"version\": \"65535.255.255\"",
-    );
-    let m = ok(&text);
-    assert_eq!(m.entries[0].version.image_version(), 0xFFFF_FFFF);
-}
-
-#[test]
-fn limit_major() {
-    assert_eq!(
-        shape(&uos_version("\"65536.0.0\"")),
-        vec![Problem::Version("UOS")]
-    );
-}
-
-#[test]
-fn limit_minor() {
-    count(&uos_version("\"0.256.0\""), 1);
-}
-
-#[test]
-fn limit_patch() {
-    count(&uos_version("\"0.0.256\""), 1);
-}
-
-#[test]
-fn limit_long() {
-    count(&uos_version(&format!("\"0.1.{}\"", "9".repeat(30))), 1);
-}
-
-#[test]
 fn version_seals_as_the_image_does() {
     for e in ok(BASE).entries {
         assert_eq!(e.version.image_version(), 0x0000_0100);
@@ -554,4 +162,238 @@ fn many_distinct_keys_are_one_problem() {
         &format!("{{\n  \"notes\": {{{}}},\n", keys.join(", ")),
     );
     assert_eq!(shape(&text), vec![Problem::UnknownKey("notes".to_owned())]);
+}
+
+/// The folder of the library's suite manifest vectors.
+fn vector_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../external/robco-core/tests/vectors/suite")
+}
+
+/// One section of `vectors.ini`.
+struct Vector {
+    id: String,
+    input: String,
+    /// `true` for `expect = ok`, `false` for `expect = refused`.
+    ok: bool,
+    /// How many rules the file breaks, when the vector says.
+    problems: Option<usize>,
+}
+
+/// Reads `vectors.ini` as the library's own test reads it: a `[vector ID]`
+/// section per vector, the keys `input`, `expect` and `problems`, each once,
+/// and lines that start with `#` or `;` skipped.
+fn read_vectors() -> Vec<Vector> {
+    let text = std::fs::read_to_string(vector_dir().join("vectors.ini")).unwrap();
+    let mut sections: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    for line in text.split('\n') {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(head) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            let id = head
+                .strip_prefix("vector ")
+                .unwrap_or_else(|| panic!("{head}"));
+            sections.push((id.trim().to_owned(), Vec::new()));
+            continue;
+        }
+        let (key, value) = line.split_once('=').unwrap_or((line, ""));
+        let (key, value) = (key.trim(), value.trim());
+        let (_, keys) = sections.last_mut().unwrap_or_else(|| panic!("{line}"));
+        assert!(["input", "expect", "problems"].contains(&key), "key {key}");
+        assert!(keys.iter().all(|(k, _)| k != key), "key {key} twice");
+        keys.push((key.to_owned(), value.to_owned()));
+    }
+    sections
+        .into_iter()
+        .map(|(id, keys)| {
+            let get = |k: &str| {
+                keys.iter()
+                    .find(|(key, _)| key == k)
+                    .map(|(_, v)| v.clone())
+            };
+            let ok = match get("expect").as_deref() {
+                Some("ok") => true,
+                Some("refused") => false,
+                e => panic!("{id}: expect {e:?}"),
+            };
+            let problems = get("problems").map(|p| p.parse::<usize>().unwrap());
+            assert!(problems.is_none_or(|n| !ok && n > 0), "{id}");
+            let input = get("input").unwrap_or_else(|| panic!("{id}: no input"));
+            Vector {
+                id,
+                input,
+                ok,
+                problems,
+            }
+        })
+        .collect()
+}
+
+fn parse_vector(name: &str) -> Result<Manifest, Refusal> {
+    parse(&std::fs::read(vector_dir().join(name)).unwrap())
+}
+
+/// What a vector says, checked against what `parse` gives: accepted, or
+/// refused, with the count of broken rules when the vector gives one.
+/// A refusal with no count is a file that is not JSON or gives a key
+/// twice, so it is no `Refusal::Shape`.
+fn vector_holds(v: &Vector) -> Result<(), String> {
+    match (parse_vector(&v.input), v.ok, v.problems) {
+        (Ok(_), true, _) => Ok(()),
+        (Err(r), true, _) => Err(format!("refused, want ok: {r}")),
+        (Ok(_), false, _) => Err("accepted, want refused".to_owned()),
+        (Err(Refusal::Shape(p)), false, Some(n)) if p.len() == n => Ok(()),
+        (Err(r), false, Some(n)) => Err(format!("want {n} broken rules: {r}")),
+        (Err(Refusal::Shape(p)), false, None) => Err(format!("a shape refusal: {p:?}")),
+        (Err(_), false, None) => Ok(()),
+    }
+}
+
+#[test]
+fn every_suite_vector() {
+    let vectors = read_vectors();
+    let text = std::fs::read_to_string(vector_dir().join("vectors.ini")).unwrap();
+    let sections = text
+        .lines()
+        .filter(|l| l.trim_start().starts_with('['))
+        .count();
+    assert_eq!(
+        vectors.len(),
+        sections,
+        "a section was read twice or not at all"
+    );
+    let mut ran = 0;
+    let mut failed = Vec::new();
+    for v in &vectors {
+        if let Err(why) = vector_holds(v) {
+            failed.push(format!("{}: {why}", v.id));
+        }
+        ran += 1;
+    }
+    assert!(
+        failed.is_empty(),
+        "{} vectors failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+    assert_eq!(ran, sections, "ran fewer vectors than vectors.ini holds");
+    assert!(vectors.iter().filter(|v| v.ok).count() >= 1);
+    assert!(vectors.iter().filter(|v| !v.ok).count() >= 30);
+}
+
+#[test]
+fn every_vector_file_is_a_vector() {
+    let inputs: Vec<String> = read_vectors().into_iter().map(|v| v.input).collect();
+    for entry in std::fs::read_dir(vector_dir()).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if name.ends_with(".json") {
+            assert_eq!(inputs.iter().filter(|i| **i == name).count(), 1, "{name}");
+        }
+    }
+    assert!(inputs.iter().all(|i| vector_dir().join(i).is_file()));
+}
+
+fn vector_ok(name: &str) -> Manifest {
+    match parse_vector(&format!("{name}.json")) {
+        Ok(m) => m,
+        Err(r) => panic!("{name}: refused: {r}"),
+    }
+}
+
+fn vector_refusal(name: &str) -> Refusal {
+    match parse_vector(&format!("{name}.json")) {
+        Ok(_) => panic!("{name}: accepted"),
+        Err(r) => r,
+    }
+}
+
+/// The vectors give a count of broken rules. These name each rule too.
+#[test]
+fn vectors_name_their_problems() {
+    let cases: [(&str, Vec<Problem>); 10] = [
+        ("shape_not_object", vec![Problem::NotObject]),
+        ("shape_repositories_missing", vec![Problem::Repositories]),
+        (
+            "shape_repositories_missing_bad_suite",
+            vec![Problem::Suite, Problem::Repositories],
+        ),
+        (
+            "shape_repository_missing",
+            vec![Problem::MissingRepository("UOS")],
+        ),
+        (
+            "shape_entry_not_object",
+            vec![Problem::EntryNotObject("UOS")],
+        ),
+        ("shape_version_missing", vec![Problem::Version("UOS")]),
+        ("shape_commit_missing", vec![Problem::Commit("UOS")]),
+        (
+            "shape_two_in_one_entry",
+            vec![Problem::Version("UOS"), Problem::Commit("UOS")],
+        ),
+        (
+            "shape_every_entry_bad",
+            REPOSITORIES.iter().map(|r| Problem::Commit(r)).collect(),
+        ),
+        ("limit_major", vec![Problem::Version("UOS")]),
+    ];
+    for (name, want) in cases {
+        match vector_refusal(name) {
+            Refusal::Shape(p) => assert_eq!(p, want, "{name}"),
+            r => panic!("{name}: not Shape: {r}"),
+        }
+    }
+}
+
+/// A refusal with no count is no JSON or a key given twice, by its name.
+#[test]
+fn vectors_refuse_syntax_and_keys_twice() {
+    for name in [
+        "syntax_empty",
+        "syntax_not_json",
+        "syntax_trailing",
+        "syntax_bom",
+        "syntax_not_utf8",
+        "syntax_nan",
+    ] {
+        assert!(
+            matches!(vector_refusal(name), Refusal::NotJson(_)),
+            "{name}"
+        );
+    }
+    for (name, key) in [
+        ("twice_top_key", "suite"),
+        ("twice_repository", "UOS"),
+        ("twice_entry_key", "commit"),
+        ("twice_escaped", "suite"),
+    ] {
+        match vector_refusal(name) {
+            Refusal::KeyTwice(k) => assert_eq!(k, [key], "{name}"),
+            r => panic!("{name}: not KeyTwice: {r}"),
+        }
+    }
+}
+
+#[test]
+fn vectors_give_their_values() {
+    let m = vector_ok("ok_first");
+    assert_eq!(m, ok(BASE));
+    assert_eq!(m.suite, "suite-2026.12");
+    for (i, e) in m.entries.iter().enumerate() {
+        let v = e.version;
+        assert_eq!((v.major, v.minor, v.patch), (0, 1, 0));
+        let digit = char::from(b'1' + i as u8);
+        assert_eq!(e.commit, digit.to_string().repeat(40));
+    }
+    assert_eq!(m.entry("UOS"), Some(&m.entries[3]));
+    assert_eq!(m.entry("uos"), None);
+    for name in ["ok_key_order", "ok_compact", "ok_escaped_key"] {
+        assert_eq!(vector_ok(name), m, "{name}");
+    }
+    assert_eq!(vector_ok("ok_second_in_month").suite, "suite-2026.12.1");
+    assert_eq!(vector_ok("ok_tenth_in_month").suite, "suite-2026.12.10");
+    let top = vector_ok("ok_version_at_limit");
+    assert_eq!(top.entries[0].version.image_version(), 0xFFFF_FFFF);
 }
