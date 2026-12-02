@@ -214,9 +214,424 @@ pub fn check(card: &[u8]) -> Report {
             c.ok()
         }
     };
+    let files = match (&entries, chain) {
+        (Some(e), Some(c)) => Some(images(&mut copy, e, c)),
+        _ => None,
+    };
+    match &files {
+        None => out.push(Verdict::not_run(Check::Image, "chain did not hold")),
+        Some(fs) => out.extend(fs.iter().map(|f| f.verdict.clone())),
+    }
+    match &files {
+        None => out.push(Verdict::not_run(Check::Item, "chain did not hold")),
+        Some(fs) => out.extend(fs.iter().filter_map(item)),
+    }
     Report {
         chain,
         verdicts: out,
+    }
+}
+
+/// The magic of a boot stage or an OS.
+const BOOT: [u8; 8] = *b"BOOT\0\0\0\0";
+/// The magic of a Pip-Boy ROM.
+const ROM1: [u8; 8] = *b"ROM1\0\0\0\0";
+/// The magic of a holotape item.
+const ROBCO78: [u8; 8] = *b"ROBCO78\0";
+/// The ABI major of a data item, by the spec's table of magics. The
+/// library checks every other image against its own major for the magic:
+/// the pinned one takes 1 for `ROM1` and `ROBCO78`, where the spec says 2.
+const DATA_ABI_MAJOR: u32 = 2;
+/// `RIMG_E_BOUNDS`, the code of validation step 4.
+const RC_BOUNDS: i32 = 6;
+/// The slot of a holotape program, kinds 0 and 1.
+const PROGRAM_SLOT: (u32, u32) = (0x0080_0000, 0x0040_0000);
+
+/// One row of the spec's table of card files: a file the check `image`
+/// validates, with the magic, the subtype and the slot of its row.
+struct Row {
+    chain: Chain,
+    /// The path from the root, without the first `/`.
+    path: &'static str,
+    magic: [u8; 8],
+    subtype: u32,
+    /// The slot base and size.
+    slot: (u32, u32),
+    /// A required file fails when the card lacks it. Another is checked
+    /// when present.
+    required: bool,
+}
+
+/// The rows of the card files, in the order of the spec's table.
+const ROWS: [Row; 8] = [
+    Row {
+        chain: Chain::Terminal,
+        path: "RETROS.IMG",
+        magic: BOOT,
+        subtype: 5,
+        slot: (0x0000_8000, 0x000F_8000),
+        required: true,
+    },
+    Row {
+        chain: Chain::Terminal,
+        path: "ROBCO/MFBOOT.SYS",
+        magic: BOOT,
+        subtype: 4,
+        slot: (0x0020_0000, 0x0020_0000),
+        required: true,
+    },
+    Row {
+        chain: Chain::Terminal,
+        path: "ROBCO/MFBOOT.BAK",
+        magic: BOOT,
+        subtype: 4,
+        slot: (0x0020_0000, 0x0020_0000),
+        required: false,
+    },
+    Row {
+        chain: Chain::Terminal,
+        path: "ROBCO/MAINT.SYS",
+        magic: BOOT,
+        subtype: 2,
+        slot: (0x0040_0000, 0x00C0_0000),
+        required: false,
+    },
+    Row {
+        chain: Chain::Terminal,
+        path: "ROBCO/DIAG.SYS",
+        magic: BOOT,
+        subtype: 3,
+        slot: (0x0040_0000, 0x00C0_0000),
+        required: false,
+    },
+    Row {
+        chain: Chain::Terminal,
+        path: "ROBCO/UOS.SYS",
+        magic: BOOT,
+        subtype: 0,
+        slot: (0x0040_0000, 0x00C0_0000),
+        required: true,
+    },
+    Row {
+        chain: Chain::Pipboy,
+        path: "PIPOS.IMG",
+        magic: BOOT,
+        subtype: 6,
+        slot: (0x0000_8000, 0x003F_8000),
+        required: true,
+    },
+    Row {
+        chain: Chain::Pipboy,
+        path: "PIPBOY/ROM1.ROM",
+        magic: ROM1,
+        subtype: 0,
+        slot: (0x0040_0000, 0x0040_0000),
+        required: true,
+    },
+];
+
+/// The folder of holotape items of a chain, and the kinds it allows.
+/// Its rows come after the rows of [`ROWS`] of the same chain.
+struct Folder {
+    chain: Chain,
+    /// The path from the root, without the first `/`.
+    path: &'static str,
+    /// The lowest and highest known kind the folder allows.
+    kinds: (u32, u32),
+}
+
+/// The item folders, one per chain.
+const FOLDERS: [Folder; 2] = [
+    Folder {
+        chain: Chain::Terminal,
+        path: "UOS/HOLO",
+        kinds: (4, 4),
+    },
+    Folder {
+        chain: Chain::Pipboy,
+        path: "PIPBOY/HOLO",
+        kinds: (0, 4),
+    },
+];
+
+/// The highest known kind of a holotape item, the label.
+const KIND_KNOWN_MAX: u32 = 5;
+/// The highest kind a listing accepts. Kinds 6 to this one are unknown.
+const KIND_MAX: u32 = 255;
+
+/// What a card file is.
+enum What {
+    /// An image of a row of [`ROWS`].
+    Image(&'static Row),
+    /// A holotape item of a folder of [`FOLDERS`].
+    Item(&'static Folder),
+}
+
+/// One file of the card's chain and its `image` verdict.
+struct CardFile {
+    what: What,
+    /// The bytes of the file, when it was read.
+    bytes: Option<Vec<u8>>,
+    verdict: Verdict,
+}
+
+impl CardFile {
+    fn held(&self) -> bool {
+        self.verdict.state == State::Held
+    }
+}
+
+/// The `subtype` field of a header, read here in Rust at file offset
+/// `0x48`, by the spec's header table. The library gives the header only
+/// to an image that passed every step, so a failed image and an item of an
+/// unknown kind need this read. `None` when the file is too short.
+fn raw_subtype(bytes: &[u8]) -> Option<u32> {
+    bytes
+        .get(0x48..0x4C)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// The files of the card's chain, in the order of the spec's table, each
+/// with its `image` verdict. An optional row the card lacks gives no file.
+fn images(copy: &mut [u8], entries: &[CardEntry], chain: Chain) -> Vec<CardFile> {
+    let mut out = Vec::new();
+    for row in ROWS.iter().filter(|r| r.chain == chain) {
+        let subject = format!("/{}", row.path);
+        let Some(entry) = file(entries, row.path) else {
+            if row.required {
+                out.push(CardFile {
+                    what: What::Image(row),
+                    bytes: None,
+                    verdict: Verdict::new(
+                        Check::Image,
+                        subject,
+                        State::Failed,
+                        "nofile: the card lacks this required file",
+                    ),
+                });
+            }
+            continue;
+        };
+        out.push(read_and_validate(copy, entry, subject, What::Image(row)));
+    }
+    for folder in FOLDERS.iter().filter(|f| f.chain == chain) {
+        let mut items: Vec<&CardEntry> = entries
+            .iter()
+            .filter(|e| !e.is_dir && is_item_of(&e.path, folder.path))
+            .collect();
+        items.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+        for entry in items {
+            let name = &entry.path[folder.path.len() + 1..];
+            let subject = format!("/{}/{name}", folder.path);
+            out.push(read_and_validate(copy, entry, subject, What::Item(folder)));
+        }
+    }
+    out
+}
+
+/// Whether `path` is a `.HTP` file right inside `folder`, in any case.
+fn is_item_of(path: &str, folder: &str) -> bool {
+    let Some(head) = path.get(..folder.len()) else {
+        return false;
+    };
+    let Some(name) = path.get(folder.len()..).and_then(|r| r.strip_prefix('/')) else {
+        return false;
+    };
+    head.eq_ignore_ascii_case(folder)
+        && !name.contains('/')
+        && name.len() > 4
+        && name
+            .get(name.len() - 4..)
+            .is_some_and(|x| x.eq_ignore_ascii_case(".HTP"))
+}
+
+/// Reads one file and validates it by its row or folder.
+fn read_and_validate(copy: &mut [u8], entry: &CardEntry, subject: String, what: What) -> CardFile {
+    let bytes = match studio_sys::card_file(copy, &entry.path) {
+        Ok(b) => b,
+        Err(e) => {
+            return CardFile {
+                what,
+                bytes: None,
+                verdict: Verdict::new(
+                    Check::Image,
+                    subject,
+                    State::Failed,
+                    format!("io: {}", e.text),
+                ),
+            };
+        }
+    };
+    let (_, res) = validate(&bytes, entry.size, &what);
+    CardFile {
+        what,
+        bytes: Some(bytes),
+        verdict: Verdict::of(Check::Image, subject, res),
+    }
+}
+
+/// The names of the known kinds of a holotape item, by value, from the
+/// `RIMG_HOLO_*` names of the spec's table of item kinds.
+const KIND_NAMES: [&str; 6] = ["game", "utility", "data", "audio", "text", "label"];
+
+/// The `item` verdict of a card file, or `None` when it is no item.
+/// The META block is read here in Rust, by the spec's META table: the
+/// title at file offset `0x60`, 64 bytes NUL-padded, and the icon at
+/// `0xA0`, 128 bytes. The library has no call that gives either.
+fn item(f: &CardFile) -> Option<Verdict> {
+    let What::Item(_) = f.what else {
+        return None;
+    };
+    let subject = f.verdict.subject.clone();
+    let (true, Some(bytes)) = (f.held(), f.bytes.as_deref()) else {
+        return Some(Verdict::new(
+            Check::Item,
+            subject,
+            State::NotRun,
+            "the image line failed",
+        ));
+    };
+    let kind = match raw_subtype(bytes) {
+        Some(k) => KIND_NAMES
+            .get(k as usize)
+            .map_or_else(|| k.to_string(), |n| (*n).to_string()),
+        None => "unknown".into(),
+    };
+    let title_bytes = bytes.get(0x60..0xA0).unwrap_or_default();
+    let end = title_bytes
+        .iter()
+        .position(|b| *b == 0)
+        .unwrap_or(title_bytes.len());
+    let title = String::from_utf8_lossy(&title_bytes[..end]);
+    let icon = bytes
+        .get(0xA0..0x120)
+        .is_some_and(|i| i.iter().any(|b| *b != 0));
+    Some(Verdict::new(
+        Check::Item,
+        subject,
+        State::Held,
+        format!(
+            "kind {kind}, title {title:?}, {}",
+            if icon { "icon" } else { "no icon" }
+        ),
+    ))
+}
+
+/// A failed validation step: the `RIMG_E_*` code and its `@RC` name.
+type Step = (i32, String);
+
+/// The `RIMG_E_*` codes this module names itself.
+const RC_SIZE: i32 = 5;
+const RC_ABI: i32 = 7;
+const RC_CRC: i32 = 8;
+
+fn step(code: i32, name: &str) -> Step {
+    (code, name.to_string())
+}
+
+/// A little-endian word of `bytes` at `at`, 0 past the end.
+fn word_at(bytes: &[u8], at: usize) -> u32 {
+    bytes
+        .get(at..at + 4)
+        .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// The data part of validation steps 3 to 6 for a data item, kinds 2 to
+/// 5, run here in Rust. The pinned library knows no data item: it gives
+/// kinds 2 to 5 no slot and fails them at step 4. So this runs only after
+/// the library passed steps 1 to 3. It reads, by the offsets of the spec's
+/// header and data block tables: `load_addr` at `0x30`, `file_size` at
+/// `0x34`, `mem_size` at `0x38`, `crc32` at `0x3C`, `abi_version` at
+/// `0x40`, `data_offset` at `0x120` and `data_size` at `0x124`. The CRC
+/// itself is the library's.
+fn data_item_steps(bytes: &[u8]) -> Result<(), Step> {
+    let file_size = word_at(bytes, 0x34);
+    if !(0x140..=0x7FFF_FFFF).contains(&file_size) {
+        return Err(step(RC_SIZE, "size"));
+    }
+    let data_offset = u64::from(word_at(bytes, 0x120));
+    let data_size = u64::from(word_at(bytes, 0x124));
+    if word_at(bytes, 0x30) != 0
+        || word_at(bytes, 0x38) != file_size
+        || data_offset < 0x140
+        || data_size < 1
+        || data_offset + data_size > u64::from(file_size)
+    {
+        return Err(step(RC_BOUNDS, "bounds"));
+    }
+    if word_at(bytes, 0x40) >> 16 != DATA_ABI_MAJOR {
+        return Err(step(RC_ABI, "abi"));
+    }
+    if studio_sys::rimg_crc(bytes) != Some(word_at(bytes, 0x3C)) {
+        return Err(step(RC_CRC, "crc"));
+    }
+    Ok(())
+}
+
+/// Runs the validation steps of a file. Returns the header when the
+/// library passed every step, and the detail of the verdict.
+fn validate(
+    bytes: &[u8],
+    fat_size: u32,
+    what: &What,
+) -> (Option<studio_sys::RimgHeader>, Result<String, String>) {
+    let kind = raw_subtype(bytes);
+    let (magic, slot) = match what {
+        What::Image(row) => (row.magic, row.slot),
+        What::Item(_) => match kind {
+            Some(0 | 1) => (ROBCO78, PROGRAM_SLOT),
+            _ => (ROBCO78, (0, 0)),
+        },
+    };
+    let expect = studio_sys::Expect {
+        magic: Some(magic),
+        slot_base: slot.0,
+        slot_size: slot.1,
+        // 0: the library's own major for the magic.
+        abi_major: 0,
+        file_size: fat_size,
+    };
+    let mut res: Result<Option<studio_sys::RimgHeader>, Step> =
+        studio_sys::rimg_validate(bytes, &expect)
+            .map(Some)
+            .map_err(|e| (e.code, e.text));
+    let is_data = matches!(what, What::Item(_)) && matches!(kind, Some(2..=KIND_KNOWN_MAX));
+    if is_data && matches!(&res, Err((RC_BOUNDS, _))) {
+        res = data_item_steps(bytes).map(|()| None);
+    }
+    // Steps 1 to 3 passed when validation got as far as step 4.
+    let past_step_3 = match &res {
+        Ok(_) => true,
+        Err((code, _)) => *code >= RC_BOUNDS,
+    };
+    let bounds = match what {
+        What::Image(row) if past_step_3 && kind != Some(row.subtype) => Some(format!(
+            "bounds: the subtype is {}, the row wants {}",
+            kind.map_or_else(|| "unknown".into(), |k| k.to_string()),
+            row.subtype
+        )),
+        What::Image(_) => None,
+        What::Item(folder) => {
+            let k = kind.unwrap_or(u32::MAX);
+            if (KIND_KNOWN_MAX + 1..=KIND_MAX).contains(&k) {
+                return match res {
+                    Err((RC_BOUNDS, _)) => {
+                        (None, Ok(format!("kind {k} is unknown: steps 1 to 3 alone")))
+                    }
+                    Err((_, name)) => (None, Err(name)),
+                    Ok(h) => (h, Ok(String::new())),
+                };
+            }
+            (past_step_3 && !(folder.kinds.0..=folder.kinds.1).contains(&k))
+                .then(|| format!("bounds: kind {k} is not allowed in /{}", folder.path))
+        }
+    };
+    if let Some(b) = bounds {
+        return (None, Err(b));
+    }
+    match res {
+        Ok(h) => (h, Ok(String::new())),
+        Err((_, name)) => (None, Err(name)),
     }
 }
 

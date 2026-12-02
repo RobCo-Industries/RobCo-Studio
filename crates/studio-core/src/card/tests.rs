@@ -24,6 +24,12 @@ fn boot(subtype: i64, load: i64, version: u32) -> Vec<u8> {
     .unwrap()
 }
 
+/// Sets the CRC of a test image after a change, with the library's CRC.
+fn reseal(img: &mut [u8]) {
+    let crc = rimg_crc(img).unwrap();
+    img[0x3C..0x40].copy_from_slice(&crc.to_le_bytes());
+}
+
 /// A sealed ROM, Deitrix, of `version`.
 fn rom(version: u32) -> Vec<u8> {
     rimg_pack(
@@ -84,8 +90,7 @@ fn data_item(kind: u32, title: &str, icon: bool) -> Vec<u8> {
     b[0x120..0x124].copy_from_slice(&0x140u32.to_le_bytes());
     b[0x124..0x128].copy_from_slice(&(payload.len() as u32).to_le_bytes());
     b[0x140..].copy_from_slice(payload);
-    let crc = rimg_crc(&b).unwrap();
-    b[0x3C..0x40].copy_from_slice(&crc.to_le_bytes());
+    reseal(&mut b);
     b
 }
 
@@ -316,4 +321,309 @@ fn the_card_bytes_do_not_change() {
     let before = img.clone();
     let _ = run(&img);
     assert!(img == before, "check changed the card");
+}
+
+/// The `(subject, state)` of every verdict of `check`.
+fn lines(r: &Report, check: Check) -> Vec<(String, State)> {
+    r.verdicts
+        .iter()
+        .filter(|v| v.check == check)
+        .map(|v| (v.subject.clone(), v.state))
+        .collect()
+}
+
+fn held(subjects: &[&str]) -> Vec<(String, State)> {
+    subjects
+        .iter()
+        .map(|s| (s.to_string(), State::Held))
+        .collect()
+}
+
+#[test]
+fn a_good_terminal_card_holds_every_image_and_item() {
+    let r = run(&card(&terminal_files()));
+    assert_eq!(
+        lines(&r, Check::Image),
+        held(&[
+            "/RETROS.IMG",
+            "/ROBCO/MFBOOT.SYS",
+            "/ROBCO/UOS.SYS",
+            "/UOS/HOLO/NOTE.HTP"
+        ])
+    );
+    assert_eq!(lines(&r, Check::Item), held(&["/UOS/HOLO/NOTE.HTP"]));
+    let v = find(&r, Check::Item, "/UOS/HOLO/NOTE.HTP");
+    assert_eq!(v.detail, "kind text, title \"Note\", no icon");
+}
+
+#[test]
+fn a_good_pipboy_card_holds_every_image_and_item() {
+    let r = run(&card(&pipboy_files()));
+    assert_eq!(
+        lines(&r, Check::Image),
+        held(&[
+            "/PIPOS.IMG",
+            "/PIPBOY/ROM1.ROM",
+            "/PIPBOY/HOLO/GAME.HTP",
+            "/PIPBOY/HOLO/SONG.HTP"
+        ])
+    );
+    assert_eq!(
+        find(&r, Check::Item, "/PIPBOY/HOLO/GAME.HTP").detail,
+        "kind game, title \"Game\", no icon"
+    );
+    assert_eq!(
+        find(&r, Check::Item, "/PIPBOY/HOLO/SONG.HTP").detail,
+        "kind audio, title \"Song\", icon"
+    );
+}
+
+#[test]
+fn every_optional_terminal_image_is_checked_when_present() {
+    let files = with(
+        with(
+            with(
+                terminal_files(),
+                "ROBCO/MFBOOT.BAK",
+                Some(boot(4, 0x20_0000, 0x00_02_00)),
+            ),
+            "ROBCO/MAINT.SYS",
+            Some(boot(2, 0x40_0000, 0x00_02_00)),
+        ),
+        "ROBCO/DIAG.SYS",
+        Some(boot(3, 0x40_0000, 0x00_02_00)),
+    );
+    let r = run(&card(&files));
+    assert_eq!(
+        lines(&r, Check::Image),
+        held(&[
+            "/RETROS.IMG",
+            "/ROBCO/MFBOOT.SYS",
+            "/ROBCO/MFBOOT.BAK",
+            "/ROBCO/MAINT.SYS",
+            "/ROBCO/DIAG.SYS",
+            "/ROBCO/UOS.SYS",
+            "/UOS/HOLO/NOTE.HTP"
+        ])
+    );
+}
+
+#[test]
+fn a_file_the_table_does_not_know_is_no_fault() {
+    let files = with(
+        terminal_files(),
+        "ROBCO/BOOT.CFG",
+        Some(b"[boot]\n".to_vec()),
+    );
+    let files = with(files, "UOS/HOLO/README.TXT", Some(b"hi".to_vec()));
+    let r = run(&card(&files));
+    assert!(r.verdicts.iter().all(|v| v.state == State::Held), "{r:#?}");
+}
+
+/// Runs a terminal card with one file changed and returns the `image`
+/// verdict of `subject`, after checking that every other check reports.
+fn image_fault(path: &str, data: Option<Vec<u8>>, subject: &str) -> Verdict {
+    let r = run(&card(&with(terminal_files(), path, data)));
+    for c in [Check::Layout, Check::Chain, Check::Item] {
+        assert!(r.verdicts.iter().any(|v| v.check == c), "{c} is missing");
+    }
+    let v = find(&r, Check::Image, subject).clone();
+    assert_eq!(v.state, State::Failed, "{v:?}");
+    v
+}
+
+#[test]
+fn a_required_image_the_card_lacks_fails() {
+    let v = image_fault("ROBCO/UOS.SYS", None, "/ROBCO/UOS.SYS");
+    assert!(v.detail.starts_with("nofile"), "{}", v.detail);
+}
+
+#[test]
+fn an_image_in_the_wrong_slot_fails_bounds() {
+    let uos = boot(0, 0x40_0000, 0x00_03_00);
+    let v = image_fault("ROBCO/MFBOOT.SYS", Some(uos), "/ROBCO/MFBOOT.SYS");
+    assert!(v.detail.starts_with("bounds"), "{}", v.detail);
+}
+
+#[test]
+fn an_image_of_the_wrong_subtype_in_the_same_slot_fails_bounds() {
+    let maint = boot(2, 0x40_0000, 0x00_03_00);
+    let v = image_fault("ROBCO/UOS.SYS", Some(maint), "/ROBCO/UOS.SYS");
+    assert_eq!(v.detail, "bounds: the subtype is 2, the row wants 0");
+}
+
+#[test]
+fn an_image_of_the_wrong_magic_fails_magic() {
+    let v = image_fault("RETROS.IMG", Some(rom(V123)), "/RETROS.IMG");
+    assert_eq!(v.detail, "magic");
+}
+
+#[test]
+fn an_image_with_a_bad_header_version_fails_version() {
+    let mut img = boot(5, 0x8000, 0x00_01_00);
+    img[0x28] = 2;
+    let v = image_fault("RETROS.IMG", Some(img), "/RETROS.IMG");
+    assert_eq!(v.detail, "version");
+}
+
+#[test]
+fn an_image_of_another_size_than_its_entry_fails_size() {
+    let mut img = boot(5, 0x8000, 0x00_01_00);
+    img.push(0);
+    let v = image_fault("RETROS.IMG", Some(img), "/RETROS.IMG");
+    assert_eq!(v.detail, "size");
+}
+
+#[test]
+fn an_image_of_another_abi_major_fails_abi() {
+    let mut img = boot(5, 0x8000, 0x00_01_00);
+    img[0x42] = 1;
+    reseal(&mut img);
+    let v = image_fault("RETROS.IMG", Some(img), "/RETROS.IMG");
+    assert_eq!(v.detail, "abi");
+}
+
+#[test]
+fn an_image_with_a_wrong_crc_fails_crc() {
+    let mut img = boot(5, 0x8000, 0x00_01_00);
+    let last = img.len() - 1;
+    img[last] ^= 0xFF;
+    let v = image_fault("RETROS.IMG", Some(img), "/RETROS.IMG");
+    assert_eq!(v.detail, "crc");
+}
+
+#[test]
+fn an_optional_image_that_is_present_and_broken_fails() {
+    let mut img = boot(4, 0x20_0000, 0x00_02_00);
+    let last = img.len() - 1;
+    img[last] ^= 0xFF;
+    let v = image_fault("ROBCO/MFBOOT.BAK", Some(img), "/ROBCO/MFBOOT.BAK");
+    assert_eq!(v.detail, "crc");
+}
+
+#[test]
+fn a_label_in_the_pipboy_folder_fails_bounds_and_its_item_is_not_run() {
+    let files = with(
+        pipboy_files(),
+        "PIPBOY/HOLO/TAPE.HTP",
+        Some(data_item(5, "Tape", false)),
+    );
+    let r = run(&card(&files));
+    let v = find(&r, Check::Image, "/PIPBOY/HOLO/TAPE.HTP");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(v.detail, "bounds: kind 5 is not allowed in /PIPBOY/HOLO");
+    let i = find(&r, Check::Item, "/PIPBOY/HOLO/TAPE.HTP");
+    assert_eq!(i.state, State::NotRun);
+    assert_eq!(
+        find(&r, Check::Item, "/PIPBOY/HOLO/SONG.HTP").state,
+        State::Held
+    );
+}
+
+#[test]
+fn a_kind_other_than_text_in_the_terminal_folder_fails_bounds() {
+    for kind in [0u32, 1, 2, 3, 5] {
+        let item = if kind < 2 {
+            program(i64::from(kind), "P")
+        } else {
+            data_item(kind, "D", false)
+        };
+        let v = image_fault("UOS/HOLO/NOTE.HTP", Some(item), "/UOS/HOLO/NOTE.HTP");
+        assert_eq!(
+            v.detail,
+            format!("bounds: kind {kind} is not allowed in /UOS/HOLO")
+        );
+    }
+}
+
+#[test]
+fn a_broken_item_fails_its_step_before_its_kind() {
+    let mut item = data_item(5, "Tape", false);
+    item[0x20] = b'X';
+    let v = image_fault("UOS/HOLO/NOTE.HTP", Some(item), "/UOS/HOLO/NOTE.HTP");
+    assert_eq!(v.detail, "magic");
+}
+
+#[test]
+fn an_item_of_an_unknown_kind_holds_and_is_named_by_its_number() {
+    for (files, folder) in [
+        (pipboy_files(), "PIPBOY/HOLO"),
+        (terminal_files(), "UOS/HOLO"),
+    ] {
+        let path = format!("{folder}/NEW.HTP");
+        let r = run(&card(&with(files, &path, Some(data_item(7, "New", true)))));
+        let subject = format!("/{path}");
+        let v = find(&r, Check::Image, &subject);
+        assert_eq!(v.state, State::Held, "{v:?}");
+        let i = find(&r, Check::Item, &subject);
+        assert_eq!(i.state, State::Held);
+        assert_eq!(i.detail, "kind 7, title \"New\", icon");
+    }
+}
+
+#[test]
+fn an_unknown_kind_still_runs_steps_1_to_3() {
+    let mut item = data_item(7, "New", false);
+    item.push(0);
+    let v = image_fault("UOS/HOLO/NOTE.HTP", Some(item), "/UOS/HOLO/NOTE.HTP");
+    assert_eq!(v.detail, "size");
+}
+
+#[test]
+fn items_come_sorted_by_the_bytes_of_their_names() {
+    let files = with(
+        with(
+            pipboy_files(),
+            "PIPBOY/HOLO/B.HTP",
+            Some(data_item(4, "B", false)),
+        ),
+        "PIPBOY/HOLO/A_.HTP",
+        Some(data_item(4, "A", false)),
+    );
+    let r = run(&card(&files));
+    let subjects: Vec<String> = lines(&r, Check::Item).into_iter().map(|l| l.0).collect();
+    assert_eq!(
+        subjects,
+        [
+            "/PIPBOY/HOLO/A_.HTP",
+            "/PIPBOY/HOLO/B.HTP",
+            "/PIPBOY/HOLO/GAME.HTP",
+            "/PIPBOY/HOLO/SONG.HTP"
+        ]
+    );
+}
+
+#[test]
+fn without_a_chain_image_and_item_give_one_line_not_run() {
+    let files = with(terminal_files(), "RETROS.IMG", None);
+    let r = run(&card(&files));
+    assert_eq!(lines(&r, Check::Image), [(String::new(), State::NotRun)]);
+    assert_eq!(lines(&r, Check::Item), [(String::new(), State::NotRun)]);
+}
+
+#[test]
+fn each_fault_of_a_data_item_fails_its_step() {
+    let cases: [(&str, Breaker); 5] = [
+        ("bounds", |b| b[0x124..0x128].fill(0)),
+        ("bounds", |b| b[0x30] = 1),
+        ("abi", |b| b[0x42] = 1),
+        ("crc", |b| {
+            let last = b.len() - 1;
+            b[last] ^= 0xFF;
+        }),
+        ("size", |b| {
+            b.truncate(0x130);
+            b[0x34..0x38].copy_from_slice(&0x130u32.to_le_bytes());
+            b[0x38..0x3C].copy_from_slice(&0x130u32.to_le_bytes());
+        }),
+    ];
+    for (want, break_it) in cases {
+        let mut item = data_item(4, "Note", false);
+        break_it(&mut item);
+        if want != "crc" {
+            reseal(&mut item);
+        }
+        let v = image_fault("UOS/HOLO/NOTE.HTP", Some(item), "/UOS/HOLO/NOTE.HTP");
+        assert_eq!(v.detail, want);
+    }
 }
