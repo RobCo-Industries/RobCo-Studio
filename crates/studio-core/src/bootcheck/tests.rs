@@ -78,3 +78,344 @@ fn the_events_table_is_the_one_of_the_spec() {
     let ours: Vec<&str> = EVENTS.iter().map(|r| r.event).collect();
     assert_eq!(seen, ours);
 }
+
+const TERMINAL: &str = include_str!("../../tests/fixtures/boot/terminal-raspi2b.log");
+const PIPBOY: &str = include_str!("../../tests/fixtures/boot/pipboy-raspi0.log");
+
+/// The lines of a log, each without its line end.
+fn log(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|l| l.trim_end_matches('\r').to_string())
+        .collect()
+}
+
+/// The index of the first line that holds `needle`.
+fn at(lines: &[String], needle: &str) -> usize {
+    lines
+        .iter()
+        .position(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no line holds {needle}"))
+}
+
+/// Lines with the line that holds `needle` replaced by `with`.
+fn swap(lines: &[String], needle: &str, with: &str) -> Vec<String> {
+    let mut out = lines.to_vec();
+    out[at(lines, needle)] = with.to_string();
+    out
+}
+
+/// Lines with `line` put in before the line that holds `needle`.
+fn put(lines: &[String], needle: &str, line: &str) -> Vec<String> {
+    let mut out = lines.to_vec();
+    out.insert(at(lines, needle), line.to_string());
+    out
+}
+
+/// What a judge did with a log.
+struct Fed {
+    judge: Judge,
+    /// The bytes it asked to send, with the index of the line.
+    sent: Vec<(usize, Vec<u8>)>,
+    /// The index of the line that ended the boot.
+    ended_at: Option<usize>,
+}
+
+/// Feeds lines to a judge until it says the boot ended.
+fn feed(chain: Chain, input: bool, lines: &[String]) -> Fed {
+    let mut judge = Judge::new(chain, input);
+    let mut sent = Vec::new();
+    let mut ended_at = None;
+    for (i, l) in lines.iter().enumerate() {
+        let step = judge.line(l.as_bytes());
+        if !step.send.is_empty() {
+            sent.push((i, step.send));
+        }
+        if step.ended {
+            ended_at = Some(i);
+            break;
+        }
+    }
+    Fed {
+        judge,
+        sent,
+        ended_at,
+    }
+}
+
+/// Each verdict as `check subject state`.
+fn states(j: &Judgement) -> Vec<String> {
+    j.verdicts
+        .iter()
+        .map(|v| format!("{} {} {}", v.check, v.subject, v.state))
+        .collect()
+}
+
+fn find<'a>(j: &'a Judgement, check: Check, subject: &str) -> &'a Verdict {
+    j.verdicts
+        .iter()
+        .find(|v| v.check == check && v.subject == subject)
+        .unwrap_or_else(|| panic!("no verdict {check} {subject}"))
+}
+
+fn judged(chain: Chain, lines: &[String], cut: Option<Cut>) -> Judgement {
+    feed(chain, false, lines).judge.finish(cut)
+}
+
+#[test]
+fn the_real_terminal_log_holds_every_check() {
+    let lines = log(TERMINAL);
+    let fed = feed(Chain::Terminal, false, &lines);
+    assert!(fed.sent.is_empty());
+    // The log goes on one line past the last line of the chain.
+    assert_eq!(fed.ended_at, Some(at(&lines, "stage=uos ev=ready")));
+    assert_eq!(fed.ended_at, Some(lines.len() - 2));
+    let j = fed.judge.finish(None);
+    assert_eq!(
+        states(&j),
+        [
+            "stage bios held",
+            "stage bootagent held",
+            "stage uos held",
+            "end uos held",
+            "marker  held",
+            "clean  held",
+        ]
+    );
+    assert_eq!(j.case, Case::Held);
+}
+
+#[test]
+fn the_real_pipboy_log_holds_every_check() {
+    let lines = log(PIPBOY);
+    let fed = feed(Chain::Pipboy, false, &lines);
+    assert!(fed.sent.is_empty());
+    assert_eq!(fed.ended_at, Some(lines.len() - 1));
+    let j = fed.judge.finish(None);
+    assert_eq!(
+        states(&j),
+        [
+            "stage pipos held",
+            "end deitrix held",
+            "marker  held",
+            "clean  held",
+        ]
+    );
+    assert_eq!(j.case, Case::Held);
+}
+
+#[test]
+fn a_stage_whose_first_marker_is_not_boot_fails() {
+    let lines = log(TERMINAL);
+    let mut cut = lines.clone();
+    cut.remove(at(&lines, "stage=bootagent ev=boot"));
+    let j = judged(Chain::Terminal, &cut, None);
+    let v = find(&j, Check::Stage, "bootagent");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(v.detail, "the first marker is handoff, not boot");
+    assert_eq!(find(&j, Check::Stage, "uos").state, State::Held);
+    assert_eq!(j.case, Case::Failed);
+}
+
+#[test]
+fn a_stage_that_never_printed_fails_once_the_last_line_came() {
+    let lines: Vec<String> = log(TERMINAL)
+        .into_iter()
+        .filter(|l| !l.contains("stage=bootagent"))
+        .collect();
+    let j = judged(Chain::Terminal, &lines, None);
+    let v = find(&j, Check::Stage, "bootagent");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(v.detail, "no boot");
+    assert_eq!(find(&j, Check::End, "uos").state, State::Held);
+}
+
+#[test]
+fn a_handoff_that_is_not_trusted_fails() {
+    let lines = log(TERMINAL);
+    let a = swap(
+        &lines,
+        "stage=bootagent ev=handoff",
+        "@RC stage=bootagent ev=handoff trusted=0",
+    );
+    let j = judged(Chain::Terminal, &a, None);
+    let v = find(&j, Check::Stage, "bootagent");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(v.detail, "handoff trusted=0");
+    let u = swap(
+        &lines,
+        "stage=uos ev=handoff",
+        "@RC stage=uos ev=handoff trusted=0 prev=0 flags=0",
+    );
+    let j = judged(Chain::Terminal, &u, None);
+    assert_eq!(find(&j, Check::Stage, "uos").state, State::Failed);
+    assert_eq!(find(&j, Check::Stage, "bootagent").state, State::Held);
+}
+
+#[test]
+fn a_missing_handoff_fails() {
+    let lines = log(TERMINAL);
+    let mut cut = lines.clone();
+    cut.remove(at(&lines, "stage=uos ev=handoff"));
+    let j = judged(Chain::Terminal, &cut, None);
+    let v = find(&j, Check::Stage, "uos");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(v.detail, "no handoff trusted=1");
+}
+
+#[test]
+fn a_line_of_the_stage_before_after_a_boot_fails() {
+    let lines = log(TERMINAL);
+    let late = put(
+        &lines,
+        "stage=bootagent ev=handoff",
+        "@RC stage=bios ev=idle",
+    );
+    let j = judged(Chain::Terminal, &late, None);
+    let v = find(&j, Check::Stage, "bootagent");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(
+        v.detail,
+        "bios printed after the boot: @RC stage=bios ev=idle"
+    );
+    assert_eq!(find(&j, Check::Stage, "bios").state, State::Held);
+}
+
+#[test]
+fn a_ready_with_another_screen_fails_end_at_that_line() {
+    let lines = log(TERMINAL);
+    for with in [
+        "@RC stage=uos ev=ready screen=first card=ok rtc=0 banner=51",
+        "@RC stage=uos ev=ready card=ok",
+    ] {
+        let first = swap(&lines, "stage=uos ev=ready", with);
+        let fed = feed(Chain::Terminal, false, &first);
+        assert_eq!(fed.ended_at, Some(at(&first, "stage=uos ev=ready")));
+        let j = fed.judge.finish(None);
+        let v = find(&j, Check::End, "uos");
+        assert_eq!(v.state, State::Failed);
+        assert_eq!(v.detail, with);
+        assert_eq!(find(&j, Check::Stage, "uos").state, State::Held);
+        assert_eq!(j.case, Case::Failed);
+    }
+}
+
+#[test]
+fn a_log_cut_before_its_last_line_ends_by_the_cut() {
+    let lines = log(TERMINAL);
+    let cut = &lines[..at(&lines, "stage=uos ev=boot")];
+    for (by, case, why) in [
+        (
+            Cut::TimeLimit,
+            Case::TimeLimit,
+            "the time limit passed first",
+        ),
+        (Cut::Machine, Case::Machine, "QEMU failed first"),
+    ] {
+        let fed = feed(Chain::Terminal, false, cut);
+        assert_eq!(fed.ended_at, None);
+        let j = fed.judge.finish(Some(by));
+        assert_eq!(
+            states(&j),
+            [
+                "stage bios held",
+                "stage bootagent held",
+                "stage uos not run",
+                "end uos not run",
+                "marker  held",
+                "clean  held",
+            ]
+        );
+        assert_eq!(find(&j, Check::Stage, "uos").detail, why);
+        assert_eq!(find(&j, Check::End, "uos").detail, why);
+        assert_eq!(j.case, case);
+    }
+}
+
+#[test]
+fn a_cut_after_a_boot_and_before_the_handoff_fails_the_stage() {
+    let lines = log(TERMINAL);
+    let cut = &lines[..=at(&lines, "stage=uos ev=boot")];
+    let j = judged(Chain::Terminal, cut, Some(Cut::Machine));
+    assert_eq!(find(&j, Check::Stage, "uos").state, State::Failed);
+    assert_eq!(j.case, Case::Failed);
+}
+
+#[test]
+fn a_failed_check_wins_over_the_time_limit_and_the_machine() {
+    let lines = swap(
+        &log(TERMINAL),
+        "stage=bootagent ev=handoff",
+        "@RC stage=bootagent ev=handoff trusted=0",
+    );
+    let cut = &lines[..at(&lines, "stage=uos ev=boot")];
+    for by in [Cut::TimeLimit, Cut::Machine] {
+        let j = judged(Chain::Terminal, cut, Some(by));
+        assert_eq!(j.case, Case::Failed);
+    }
+}
+
+#[test]
+fn a_pipboy_log_cut_before_its_last_line() {
+    let lines = log(PIPBOY);
+    let cut = &lines[..lines.len() - 1];
+    let j = judged(Chain::Pipboy, cut, Some(Cut::TimeLimit));
+    assert_eq!(
+        states(&j),
+        [
+            "stage pipos held",
+            "end deitrix not run",
+            "marker  held",
+            "clean  held",
+        ]
+    );
+    assert_eq!(j.case, Case::TimeLimit);
+    let j = judged(Chain::Pipboy, &[], Some(Cut::Machine));
+    assert_eq!(find(&j, Check::Stage, "pipos").state, State::NotRun);
+    assert_eq!(j.case, Case::Machine);
+}
+
+#[test]
+fn a_check_before_the_boot_that_failed_runs_no_check_of_the_boot() {
+    let j = not_started(Some(Chain::Terminal), false);
+    assert_eq!(
+        states(&j),
+        [
+            "stage bios not run",
+            "stage bootagent not run",
+            "stage uos not run",
+            "end uos not run",
+            "marker  not run",
+            "clean  not run",
+        ]
+    );
+    assert_eq!(j.case, Case::Failed);
+    let j = not_started(Some(Chain::Pipboy), true);
+    assert_eq!(
+        states(&j),
+        [
+            "stage pipos not run",
+            "end deitrix not run",
+            "marker  not run",
+            "clean  not run",
+            "input pipos not run",
+        ]
+    );
+    let j = not_started(None, true);
+    assert_eq!(
+        states(&j),
+        [
+            "stage  not run",
+            "end  not run",
+            "marker  not run",
+            "clean  not run",
+            "input  not run",
+        ]
+    );
+    let j = not_started(None, false);
+    assert_eq!(j.verdicts.len(), 4);
+    assert!(
+        j.verdicts
+            .iter()
+            .all(|v| v.detail == "a check before the boot failed")
+    );
+}
