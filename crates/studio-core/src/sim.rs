@@ -182,6 +182,8 @@ struct Qmp {
     buf: Vec<u8>,
     next_id: u64,
     answer: Duration,
+    /// The longest one request may take to go out.
+    write: Duration,
 }
 
 impl Qmp {
@@ -204,6 +206,7 @@ impl Qmp {
             buf: Vec::new(),
             next_id: 1,
             answer,
+            write,
         };
         let greeting = match qmp.message(deadline) {
             Ok(g) => g,
@@ -267,12 +270,12 @@ impl Qmp {
         let id = self.next_id;
         self.next_id += 1;
         let request = format!("{{\"execute\": \"{name}\", \"id\": {id}}}\r\n");
-        match self.stream.write_all(request.as_bytes()) {
+        let deadline = Instant::now() + self.write;
+        match write_by(&mut self.stream, request.as_bytes(), deadline) {
             Ok(()) => Ok(id),
-            Err(e) if is_wait(e.kind()) => {
-                Err(Fail::Late(format!("QMP did not take `{name}` in time")))
-            }
-            Err(e) => Err(Fail::Closed(format!("QMP connection: {e}"))),
+            Err(WriteFail::Late) => Err(Fail::Late(format!("QMP did not take `{name}` in time"))),
+            Err(WriteFail::Zero) => Err(Fail::Closed("QMP connection closed".into())),
+            Err(WriteFail::Broke(e)) => Err(Fail::Closed(format!("QMP connection: {e}"))),
         }
     }
 
@@ -517,9 +520,45 @@ fn keep_alive(
 /// `sim: died`, since the machine cannot go on.
 const SERIAL_CAP: usize = 16 << 20;
 
-/// The most bytes one write to the PL011 takes: 1 KiB, below the room a
-/// blocked write waits for, so it waits once at most.
-const PL011_PIECE: usize = 1 << 10;
+/// The most bytes one write of [`write_by`] takes: 1 KiB, below the room
+/// a blocked write waits for, so it waits once at most.
+const PIECE: usize = 1 << 10;
+
+/// Why [`write_by`] stopped short.
+#[derive(Debug)]
+enum WriteFail {
+    /// The deadline passed before every byte went out.
+    Late,
+    /// The socket took no byte: the connection closed.
+    Zero,
+    /// The connection broke.
+    Broke(std::io::Error),
+}
+
+/// Writes all of `bytes` to `stream` before `deadline`. The write
+/// timeout of a socket restarts on each wait for room inside one write,
+/// so a peer that takes bytes slowly can stretch a large write far past
+/// it. Each write here is small enough to need one wait at most, and
+/// that wait gets only the time left.
+fn write_by(stream: &mut TcpStream, bytes: &[u8], deadline: Instant) -> Result<(), WriteFail> {
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        if Instant::now() >= deadline {
+            return Err(WriteFail::Late);
+        }
+        stream
+            .set_write_timeout(Some(left(deadline)))
+            .map_err(WriteFail::Broke)?;
+        let piece = rest.get(..rest.len().min(PIECE)).unwrap_or(rest);
+        match stream.write(piece) {
+            Ok(0) => return Err(WriteFail::Zero),
+            Ok(n) => rest = rest.get(n..).unwrap_or_default(),
+            Err(e) if is_wait(e.kind()) || e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(WriteFail::Broke(e)),
+        }
+    }
+    stream.flush().map_err(WriteFail::Broke)
+}
 
 /// What the reader hands to the session.
 #[derive(Debug)]
@@ -747,31 +786,18 @@ impl Machine {
         result.map_err(|f| f.into_sim(self.running))
     }
 
-    /// Writes all of `bytes` to the PL011 before `deadline`. The write
-    /// timeout of a socket restarts on each wait for room inside one
-    /// write, so a peer that takes bytes slowly can stretch a large write
-    /// far past it. Each write here is small enough to need one wait at
-    /// most, and that wait gets only the time left.
+    /// Writes all of `bytes` to the PL011 before `deadline`, by
+    /// [`write_by`].
     fn write_pl011(&mut self, bytes: &[u8], deadline: Instant) -> Result<(), Fail> {
-        let late = || Fail::Closed("the PL011 serial port did not take the bytes in time".into());
         let broke = |e: std::io::Error| Fail::Closed(format!("the PL011 serial port: {e}"));
-        let mut rest = bytes;
-        while !rest.is_empty() {
-            if Instant::now() >= deadline {
-                return Err(late());
-            }
-            self.pl011
-                .set_write_timeout(Some(left(deadline)))
-                .map_err(broke)?;
-            let piece = rest.get(..rest.len().min(PL011_PIECE)).unwrap_or(rest);
-            match self.pl011.write(piece) {
-                Ok(0) => return Err(Fail::Closed("the PL011 serial port closed".into())),
-                Ok(n) => rest = rest.get(n..).unwrap_or_default(),
-                Err(e) if is_wait(e.kind()) || e.kind() == ErrorKind::Interrupted => {}
-                Err(e) => return Err(broke(e)),
-            }
+        match write_by(&mut self.pl011, bytes, deadline) {
+            Ok(()) => Ok(()),
+            Err(WriteFail::Late) => Err(Fail::Closed(
+                "the PL011 serial port did not take the bytes in time".into(),
+            )),
+            Err(WriteFail::Zero) => Err(Fail::Closed("the PL011 serial port closed".into())),
+            Err(WriteFail::Broke(e)) => Err(broke(e)),
         }
-        self.pl011.flush().map_err(broke)
     }
 
     /// Takes the PL011 bytes from the reader until a line ends the run or

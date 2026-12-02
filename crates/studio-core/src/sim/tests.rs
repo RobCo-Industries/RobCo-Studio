@@ -1519,3 +1519,29 @@ fn run_two_failures_the_earlier_decides() {
     let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
     assert!(matches!(stop, Err(SimError::Died(_))), "{stop:?}");
 }
+
+#[test]
+fn qmp_request_to_a_slow_monitor_ends_at_the_write_limit() {
+    // The monitor takes a few bytes, pauses, and again, so every partial
+    // write goes through. The write limit bounds the whole request. Once
+    // `request` returned, the stand-in reads all, so nothing hangs.
+    let mut script = ready();
+    script.push(Step::Trickle("request returned"));
+    let stand = Stand::new(Some(script), None, None);
+    let t = Timing {
+        write: ms(300),
+        ..timing()
+    };
+    let mut qmp = connect_qmp(&stand, t).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let sent = qmp.request(&"x".repeat(64 << 20));
+        let _ = tx.send(format!("{sent:?}"));
+    });
+    let got = rx.recv_timeout(LIMIT);
+    stand.shared.update(|s| s.marks.push("request returned"));
+    worker.join().unwrap();
+    stand.finish();
+    let got = got.expect("request did not return");
+    assert!(got.starts_with("Err(Late("), "{got}");
+}
