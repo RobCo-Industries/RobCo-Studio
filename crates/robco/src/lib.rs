@@ -3,7 +3,7 @@
 //! The `robco` command. `main.rs` only calls [`run`]; the program's tests
 //! call it too, with a transport that trusts a test certificate.
 //!
-//! It implements `robco build`, `robco new`, `robco sdk list` and `robco sdk install` of RobCo-Core
+//! It implements `robco build`, `robco new`, `robco sdk list`, `robco sdk install` and `robco card check` of RobCo-Core
 //! `docs/spec/STUDIO_CLI.md`, and prints the version for `robco --version`
 //! and `robco version`, with the RobCo-Core commit it was built with. Every action is delegated to `studio-core`. It must
 //! never depend on the window program or any window or toolkit crate. It
@@ -13,6 +13,7 @@
 mod args;
 mod build;
 mod cache;
+mod card;
 mod index;
 mod install;
 mod lines;
@@ -67,6 +68,7 @@ pub use net::Net;
 /// had no git files.
 pub const ROBCO_CORE_COMMIT: &str = env!("ROBCO_CORE_COMMIT");
 
+use studio_core::card::State;
 use studio_core::codes::{self, ErrorCode};
 
 use crate::args::Command;
@@ -140,8 +142,28 @@ pub fn run(
         _ => "sdk list",
     };
     // `card check` checks no cache, by "Options" of the spec.
-    if let Command::CardCheck { .. } = &command {
-        return out.fail(name, "internal", "card check is not built yet", 10);
+    if let Command::CardCheck {
+        card,
+        manifest,
+        sums,
+    } = &command
+    {
+        let req = card::Request {
+            card,
+            manifest: manifest.as_deref(),
+            sums: sums.as_deref(),
+        };
+        return match card::run(&mut out, &req) {
+            Ok(report) if report.verdicts.iter().all(|v| v.state == State::Held) => {
+                out.ok(name, vec![]);
+                0
+            }
+            Ok(report) => out.fail(name, "card: failed", &card::failed_detail(&report), 1),
+            Err(f) => {
+                let exit = f.exit();
+                out.fail(name, f.code, &f.detail, exit)
+            }
+        };
     }
     let cache = match cache::folder(var) {
         Ok(c) => c,
