@@ -47,6 +47,10 @@ enum Step {
     /// Reads a few bytes, pauses, and again, until the mark is set or
     /// three times [`LIMIT`] passed. Then reads every byte until closed.
     Trickle(&'static str),
+    /// Writes this many bytes as lines of 1 KiB, 64 KiB per write, and
+    /// counts each write that went through. Stops at the first write
+    /// that fails.
+    Flood(usize),
 }
 
 /// How [`Step::Serve`] answers.
@@ -74,6 +78,8 @@ struct Seen {
     closed: Vec<&'static str>,
     /// Writes that failed, by port name.
     write_failed: Vec<&'static str>,
+    /// The bytes [`Step::Flood`] could write.
+    written: usize,
 }
 
 #[derive(Default)]
@@ -289,6 +295,20 @@ fn play(name: &'static str, listener: TcpListener, script: Vec<Step>, shared: &S
                 let _ = std::io::copy(&mut input, &mut std::io::sink());
                 shared.update(|s| s.closed.push(name));
                 return;
+            }
+            Step::Flood(total) => {
+                let mut line = vec![b'p'; 1023];
+                line.push(b'\n');
+                let piece = line.repeat(64);
+                let mut sent = 0;
+                while sent < total {
+                    if out.write_all(&piece).is_err() {
+                        shared.update(|s| s.write_failed.push(name));
+                        break;
+                    }
+                    sent += piece.len();
+                    shared.update(|s| s.written += piece.len());
+                }
             }
             Step::Drain => {
                 let mut chunk = [0u8; 65536];
@@ -829,7 +849,7 @@ fn run_limit_counts_from_cont() {
     let mut m = started(&stand, timing());
     let waited = Instant::now() + LIMIT;
     // `cont` may have read the line itself, before the reader started.
-    while m.pending.is_empty() && m.reader.as_ref().unwrap().queued.load(Ordering::SeqCst) < 5 {
+    while m.held.load(Ordering::SeqCst) < 4 {
         assert!(Instant::now() < waited, "the line never came");
         std::thread::sleep(ms(5));
     }
@@ -1320,7 +1340,7 @@ fn serial_bytes_past_the_cap_are_died() {
     );
     let mut m = started(&stand, timing());
     let waited = Instant::now() + LIMIT;
-    while m.reader.as_ref().unwrap().queued.load(Ordering::SeqCst) <= SERIAL_CAP {
+    while m.held.load(Ordering::SeqCst) <= SERIAL_CAP {
         assert!(Instant::now() < waited, "the cap never passed");
         std::thread::sleep(ms(5));
     }
@@ -1712,7 +1732,7 @@ fn cont_again_keeps_what_the_reader_holds() {
     );
     let mut m = started(&stand, timing());
     let waited = Instant::now() + LIMIT;
-    while m.pending.is_empty() && m.reader.as_ref().unwrap().queued.load(Ordering::SeqCst) < 5 {
+    while m.held.load(Ordering::SeqCst) < 4 {
         assert!(Instant::now() < waited, "the line never came");
         std::thread::sleep(ms(5));
     }
@@ -1721,4 +1741,72 @@ fn cont_again_keeps_what_the_reader_holds() {
     let (stop, got) = run_lines(&mut m, &mut run, LIMIT);
     assert_eq!(ended(&stop).outcome, crate::serial::Outcome::Matched);
     assert_eq!(got, [b"held".to_vec()]);
+}
+
+/// The PL011 bytes the session holds and has not handed to `line`.
+fn held(m: &Machine) -> usize {
+    m.held.load(Ordering::SeqCst)
+}
+
+#[test]
+fn serial_cap_counts_the_lines_a_slow_caller_holds() {
+    // The PL011 sends a little less than the cap, and the test waits
+    // until the session holds it. A run takes those bytes into lines and
+    // blocks in `line` on the first one. Only then does the PL011 send
+    // twice the cap. The session must fail at the cap and stop reading,
+    // so the stand-in cannot write much more than the cap in all. Its
+    // write fails after `LIMIT` once nobody reads.
+    let first = SERIAL_CAP - (1 << 20);
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(vec![
+            Step::WaitCmd("cont", 1),
+            Step::Flood(first),
+            Step::Mark("part one"),
+            Step::WaitMark("line blocked"),
+            Step::Flood(2 * SERIAL_CAP),
+            Step::Mark("flood over"),
+            Step::Drain,
+        ]),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    stand.wait_mark("part one");
+    let waited = Instant::now() + LIMIT;
+    while held(&m) < first {
+        assert!(Instant::now() < waited, "the first part never came");
+        std::thread::sleep(ms(5));
+    }
+    let shared = Arc::clone(&stand.shared);
+    let count = Arc::clone(&m.held);
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let worker = std::thread::spawn(move || {
+        let mut run = crate::serial::Run::new(None);
+        let mut blocked = false;
+        let stop = m.run(&mut run, LIMIT * 12, &mut |_| {
+            if !blocked {
+                blocked = true;
+                shared.update(|s| s.marks.push("line blocked"));
+                let _ = released.recv_timeout(LIMIT * 6);
+            }
+        });
+        (m, stop)
+    });
+    let over = (0..4).any(|_| stand.shared.wait(|s| s.marks.contains(&"flood over")));
+    // The reader stopped at the cap, so this is the most it held, past
+    // the cap by one read at most.
+    let most = count.load(Ordering::SeqCst);
+    let _ = release.send(());
+    let (m, stop) = worker.join().unwrap();
+    assert!(over, "the flood never ended");
+    assert!(most <= SERIAL_CAP + (64 << 10), "held {most} bytes");
+    assert!(matches!(stop, Err(SimError::Died(_))), "{stop:?}");
+    m.quit(&mut |_| {});
+    let seen = stand.finish();
+    assert!(seen.write_failed.contains(&"pl011"), "the session read on");
+    assert!(
+        seen.written <= 2 * SERIAL_CAP,
+        "the stand-in wrote {} MiB",
+        seen.written >> 20
+    );
 }

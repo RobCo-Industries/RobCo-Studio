@@ -97,13 +97,17 @@ enum Fail {
     Bad(String),
     /// QMP answered with `error`.
     Error(String),
+    /// More PL011 bytes than [`SERIAL_CAP`] were held.
+    Full(String),
 }
 
 impl Fail {
     /// The error of the spec's table. A closed connection is `sim: start`
-    /// before `cont` was answered and `sim: died` after.
+    /// before `cont` was answered and `sim: died` after. Too many held
+    /// bytes are `sim: died` at any time.
     fn into_sim(self, running: bool) -> SimError {
         match self {
+            Fail::Full(d) => SimError::Died(d),
             Fail::Closed(d) if running => SimError::Died(d),
             Fail::Closed(d) => SimError::Start(d),
             Fail::Late(d) | Fail::Bad(d) | Fail::Error(d) => SimError::Qmp(d),
@@ -176,36 +180,42 @@ fn peer_left(stream: &TcpStream) -> bool {
 
 /// Reads what waits on `stream`, without blocking, until it would block
 /// or ends, and hands each piece to `keep`. It stops after [`SERIAL_CAP`]
-/// bytes. An end or a broken read fails with what happened. It leaves
-/// the stream blocking when `blocking` says it was.
+/// bytes, or when `keep` fails. An end or a broken read fails as a
+/// closed `what`, which `when` ends. It leaves the stream blocking when
+/// `blocking` says it was.
 fn read_now(
     stream: &mut TcpStream,
     blocking: bool,
     chunk: &mut [u8],
-    keep: &mut dyn FnMut(&[u8]),
-) -> Result<(), String> {
+    what: &str,
+    when: &str,
+    keep: &mut dyn FnMut(&[u8]) -> Result<(), Fail>,
+) -> Result<(), Fail> {
+    let closed = |e: String| Fail::Closed(format!("{what} {e} {when}"));
     stream
         .set_nonblocking(true)
-        .map_err(|e| format!("broke: {e}"))?;
+        .map_err(|e| closed(format!("broke: {e}")))?;
     let mut taken = 0;
     let read = loop {
         if taken > SERIAL_CAP {
             break Ok(());
         }
         match stream.read(chunk) {
-            Ok(0) => break Err("closed".to_string()),
+            Ok(0) => break Err(closed("closed".into())),
             Ok(n) => {
                 taken += n;
-                keep(chunk.get(..n).unwrap_or_default());
+                if let Err(f) = keep(chunk.get(..n).unwrap_or_default()) {
+                    break Err(f);
+                }
             }
             Err(e) if is_wait(e.kind()) => break Ok(()),
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
-            Err(e) => break Err(format!("broke: {e}")),
+            Err(e) => break Err(closed(format!("broke: {e}"))),
         }
     };
     stream
         .set_nonblocking(!blocking)
-        .map_err(|e| format!("broke: {e}"))?;
+        .map_err(|e| closed(format!("broke: {e}")))?;
     read
 }
 
@@ -432,6 +442,12 @@ pub struct Machine {
     lines: Lines,
     /// Whole lines read and not judged yet.
     pending: VecDeque<Vec<u8>>,
+    /// The bytes of the lines in `pending`.
+    pending_bytes: usize,
+    /// The PL011 bytes the session holds and has not handed to `line`:
+    /// in the reader's channel, in `pending` and in the unfinished line.
+    /// Shared with the reader. [`hold`] alone decides the cap on it.
+    held: Arc<AtomicUsize>,
     /// The instant the limit of the next run counts from: the answer to
     /// `cont`, then the return of the last run.
     since: Instant,
@@ -551,10 +567,22 @@ fn keep_alive(
     }
 }
 
-/// The most PL011 bytes that may wait for a run: 16 MiB. A guest that
-/// prints more while no run takes its bytes fails the session with
-/// `sim: died`, since the machine cannot go on.
+/// The most PL011 bytes the session may hold before it hands them to
+/// `line`: 16 MiB. A guest that prints more while no run takes its lines
+/// fails the session with `sim: died`, since the machine cannot go on.
 const SERIAL_CAP: usize = 16 << 20;
+
+/// Counts `n` more PL011 bytes on `held`, and fails once more than
+/// [`SERIAL_CAP`] are held. This is the one place that decides the cap.
+fn hold(held: &AtomicUsize, n: usize) -> Result<(), Fail> {
+    if held.fetch_add(n, Ordering::SeqCst) + n > SERIAL_CAP {
+        return Err(Fail::Full(format!(
+            "more than {} MiB of the PL011 waited for a run",
+            SERIAL_CAP >> 20
+        )));
+    }
+    Ok(())
+}
 
 /// The most bytes one write of [`write_by`] takes: 1 KiB, below the room
 /// a blocked write waits for, so it waits once at most.
@@ -615,14 +643,18 @@ struct Reader {
     thread: Option<JoinHandle<()>>,
     /// The PL011 bytes and the failure, in the order they came.
     bytes: mpsc::Receiver<Serial>,
-    /// The PL011 bytes sent on `bytes` and not taken yet.
-    queued: Arc<AtomicUsize>,
 }
 
 impl Reader {
     /// Starts the thread on clones of the read side of both ports. Each
     /// read of the PL011 waits at most `poll`, so the thread sees its stop.
-    fn start(pl011: &TcpStream, mini: Option<&TcpStream>, poll: Duration) -> Result<Reader, Fail> {
+    /// It counts each PL011 byte it reads on `held`.
+    fn start(
+        pl011: &TcpStream,
+        mini: Option<&TcpStream>,
+        poll: Duration,
+        held: &Arc<AtomicUsize>,
+    ) -> Result<Reader, Fail> {
         let pl011 = pl011
             .try_clone()
             .and_then(|s| {
@@ -639,8 +671,7 @@ impl Reader {
         };
         let (stop, stopped) = mpsc::channel();
         let (out, bytes) = mpsc::channel();
-        let queued = Arc::new(AtomicUsize::new(0));
-        let count = Arc::clone(&queued);
+        let count = Arc::clone(held);
         let thread = std::thread::Builder::new()
             .name("serial reader".into())
             .spawn(move || {
@@ -655,7 +686,6 @@ impl Reader {
             stop: Some(stop),
             thread: Some(thread),
             bytes,
-            queued,
         })
     }
 
@@ -694,7 +724,7 @@ fn read_serial(
     mut mini: Option<&mut TcpStream>,
     stopped: &mpsc::Receiver<()>,
     out: &mpsc::Sender<Serial>,
-    queued: &AtomicUsize,
+    held: &AtomicUsize,
 ) -> Result<(), Fail> {
     let mut chunk = vec![0u8; 65536];
     loop {
@@ -708,12 +738,7 @@ fn read_serial(
         match pl011.read(&mut chunk) {
             Ok(0) => return Err(Fail::Closed("the PL011 serial port closed".into())),
             Ok(n) => {
-                if queued.fetch_add(n, Ordering::SeqCst) + n > SERIAL_CAP {
-                    return Err(Fail::Closed(format!(
-                        "more than {} MiB of the PL011 waited for a run",
-                        SERIAL_CAP >> 20
-                    )));
-                }
+                hold(held, n)?;
                 if out.send(Serial::Bytes(chunk[..n].to_vec())).is_err() {
                     return Ok(());
                 }
@@ -775,6 +800,8 @@ impl Machine {
             timing,
             lines: Lines::new(),
             pending: VecDeque::new(),
+            pending_bytes: 0,
+            held: Arc::new(AtomicUsize::new(0)),
             since: Instant::now(),
             keeper: None,
             reader: None,
@@ -816,8 +843,13 @@ impl Machine {
             self.keeper = Some(keeper);
         }
         if self.reader.is_none() {
-            let reader = Reader::start(&self.pl011, self.mini_uart.as_ref(), self.timing.poll)
-                .map_err(|f| f.into_sim(self.running))?;
+            let reader = Reader::start(
+                &self.pl011,
+                self.mini_uart.as_ref(),
+                self.timing.poll,
+                &self.held,
+            )
+            .map_err(|f| f.into_sim(self.running))?;
             self.reader = Some(reader);
         }
         Ok(())
@@ -828,28 +860,68 @@ impl Machine {
     /// answered. The PL011 bytes become held lines, in order, ahead of
     /// what the reader sends later. The mini UART bytes are thrown away.
     /// It reads at most [`SERIAL_CAP`] bytes of each port, so a fast
-    /// writer cannot hold it: the reader takes the rest.
+    /// writer cannot hold it: the reader takes the rest. The PL011 bytes
+    /// count toward the cap.
     fn read_before_running(&mut self) -> Result<(), Fail> {
+        const WHEN: &str = "before `cont` was answered";
         let mut chunk = vec![0u8; 65536];
-        let mut held = Vec::new();
-        let pl011 = read_now(&mut self.pl011, true, &mut chunk, &mut |b| {
-            held.extend_from_slice(b)
-        });
-        let whole = self.lines.push(&held);
-        self.pending.extend(whole);
-        if let Err(e) = pl011 {
-            return Err(Fail::Closed(format!(
-                "the PL011 serial port {e} before `cont` was answered"
-            )));
-        }
-        if let Some(m) = self.mini_uart.as_mut()
-            && let Err(e) = read_now(m, false, &mut chunk, &mut |_| {})
-        {
-            return Err(Fail::Closed(format!(
-                "the mini UART {e} before `cont` was answered"
-            )));
+        let mut bytes = Vec::new();
+        let held = Arc::clone(&self.held);
+        let pl011 = read_now(
+            &mut self.pl011,
+            true,
+            &mut chunk,
+            "the PL011 serial port",
+            WHEN,
+            &mut |b| {
+                bytes.extend_from_slice(b);
+                hold(&held, b.len())
+            },
+        );
+        self.split(&bytes);
+        pl011?;
+        if let Some(m) = self.mini_uart.as_mut() {
+            read_now(m, false, &mut chunk, "the mini UART", WHEN, &mut |_| Ok(()))?;
         }
         Ok(())
+    }
+
+    /// Splits PL011 bytes already counted on `held` into held lines, in
+    /// order. The line ends dropped on the way are no longer held.
+    fn split(&mut self, bytes: &[u8]) {
+        let before = self.pending_bytes + self.tail_len();
+        let whole = self.lines.push(bytes);
+        self.pending_bytes += whole.iter().map(Vec::len).sum::<usize>();
+        self.pending.extend(whole);
+        let after = self.pending_bytes + self.tail_len();
+        let dropped = (before + bytes.len()).saturating_sub(after);
+        self.held.fetch_sub(dropped, Ordering::SeqCst);
+    }
+
+    /// The bytes of the unfinished line. It takes them out of the
+    /// splitter and puts them back: they hold no line feed and fit in one
+    /// line, so the splitter ends as it was.
+    fn tail_len(&mut self) -> usize {
+        let tail = std::mem::take(&mut self.lines).finish().unwrap_or_default();
+        let _ = self.lines.push(&tail);
+        tail.len()
+    }
+
+    /// Takes the next held line, which is no longer held once the caller
+    /// hands it to `line`.
+    fn next_line(&mut self) -> Option<Vec<u8>> {
+        let whole = self.pending.pop_front()?;
+        self.pending_bytes -= whole.len();
+        self.held.fetch_sub(whole.len(), Ordering::SeqCst);
+        Some(whole)
+    }
+
+    /// Takes the unfinished line, which is no longer held once the caller
+    /// hands it to `line`.
+    fn rest(&mut self) -> Option<Vec<u8>> {
+        let rest = std::mem::take(&mut self.lines).finish()?;
+        self.held.fetch_sub(rest.len(), Ordering::SeqCst);
+        Some(rest)
     }
 
     /// Writes bytes to the PL011, as a key or a line typed on the console.
@@ -885,7 +957,8 @@ impl Machine {
     /// `run`. The reader that `cont` started reads both ports for the whole
     /// time the machine runs, throws the bytes of the mini UART away, and
     /// keeps the PL011 bytes for the next run, so QEMU never waits on a
-    /// port. At most 16 MiB of them may wait: past that the session fails
+    /// port. At most 16 MiB of them may be held, in the reader's channel
+    /// and in lines not handed to `line` yet: past that the session fails
     /// with `sim: died`. A port that closes is `sim: died` too. The keeper
     /// that `cont` started sends the keep-alive, and the run fails as soon
     /// as that thread failed.
@@ -932,10 +1005,10 @@ impl Machine {
         let deadline = self.since + limit;
         let stop = self.read_run(run, deadline, line);
         if !matches!(stop, Ok(Stop::Ended(_))) {
-            for whole in std::mem::take(&mut self.pending) {
+            while let Some(whole) = self.next_line() {
                 line(&whole);
             }
-            if let Some(rest) = std::mem::take(&mut self.lines).finish() {
+            if let Some(rest) = self.rest() {
                 line(&rest);
             }
         }
@@ -954,7 +1027,7 @@ impl Machine {
             if let Some(stop) = self.verdict(deadline) {
                 return stop;
             }
-            if let Some(whole) = self.pending.pop_front() {
+            if let Some(whole) = self.next_line() {
                 line(&whole);
                 // `line` may be slow: look again before the line is judged.
                 if let Some(stop) = self.verdict(deadline) {
@@ -983,13 +1056,7 @@ impl Machine {
     /// a failure is kept with its instant.
     fn take(&mut self, message: Serial) {
         match message {
-            Serial::Bytes(b) => {
-                if let Some(reader) = &self.reader {
-                    reader.queued.fetch_sub(b.len(), Ordering::SeqCst);
-                }
-                let whole = self.lines.push(&b);
-                self.pending.extend(whole);
-            }
+            Serial::Bytes(b) => self.split(&b),
             Serial::Failed(f, at) => self.serial_failure = Some((f, at)),
         }
     }
@@ -1065,13 +1132,11 @@ impl Machine {
             .take()
             .map(|mut r| r.finish())
             .unwrap_or_default();
-        for whole in std::mem::take(&mut self.pending) {
+        self.split(&held);
+        while let Some(whole) = self.next_line() {
             line(&whole);
         }
-        for whole in self.lines.push(&held) {
-            line(&whole);
-        }
-        if let Some(rest) = std::mem::take(&mut self.lines).finish() {
+        if let Some(rest) = self.rest() {
             line(&rest);
         }
         if let Ok(mut q) = lock(&self.qmp) {
