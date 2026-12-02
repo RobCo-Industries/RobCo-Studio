@@ -528,7 +528,9 @@ pub fn drive(
             end: step.ended,
         }
     });
-    let end = ms(Instant::now());
+    // The boot ends where the drive stopped, before the held lines went to
+    // a slow report.
+    let end = ms(machine.stopped());
     machine.quit(&mut serial);
     let (cut, sim) = match driven {
         Ok(Driven::Ended) => (None, None),

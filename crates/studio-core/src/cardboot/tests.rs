@@ -243,6 +243,46 @@ fn the_times_count_from_the_sending_of_cont() {
     assert!(drove.ms >= floor, "{}", drove.ms);
 }
 
+/// A report whose serial output is slow, as a full pipe makes it.
+struct SlowSerial;
+
+const SLOW_LINE: Duration = Duration::from_millis(200);
+
+impl Report for SlowSerial {
+    fn step(&mut self, _: &str, _: &str, _: &str) {}
+    fn serial(&mut self, _: u64, _: &[u8]) {
+        std::thread::sleep(SLOW_LINE);
+    }
+    fn verdict(&mut self, _: &Verdict) {}
+    fn diagnostic(&mut self, _: &str) {}
+}
+
+#[test]
+fn the_boot_time_stops_before_the_held_lines_go_out() {
+    // Twenty lines come at once and none ends the boot. The slow report
+    // takes four seconds for all of them, far past the limit.
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![Step::Bytes(b"noise\n".repeat(20))])),
+        Some(vec![Step::Drain]),
+    );
+    let m = started(&stand, Timing::default());
+    let limit = Duration::from_millis(500);
+    let judge = Judge::new(Chain::Pipboy, None).unwrap();
+    let drove = drive(m, judge, limit, &mut SlowSerial);
+    assert_eq!(
+        drove.judgement.case,
+        Case::TimeLimit,
+        "{:?}",
+        drove.judgement.case
+    );
+    // The boot stops at the limit, give or take one slow line and a slow
+    // host, far below the time the held lines take.
+    let most =
+        u64::try_from((limit + SLOW_LINE + Duration::from_millis(1500)).as_millis()).unwrap();
+    assert!(drove.ms < most, "{}", drove.ms);
+}
+
 /// A reader that gives `left` bytes of `fill`, a newline every `every`
 /// bytes when set, then the end.
 struct Endless {

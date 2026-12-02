@@ -490,6 +490,9 @@ pub struct Machine {
     /// The instant the limit of the next run counts from: the sending of
     /// `cont`, then the return of the last run.
     since: Instant,
+    /// The instant the last run or drive stopped, before it handed the
+    /// held lines to `line`.
+    stopped: Instant,
     /// The keep-alive thread, from the answer to `cont` until `quit` or
     /// the drop of the machine.
     keeper: Option<Keeper>,
@@ -842,6 +845,7 @@ impl Machine {
             pending_bytes: 0,
             held: Arc::new(AtomicUsize::new(0)),
             since: Instant::now(),
+            stopped: Instant::now(),
             keeper: None,
             reader: None,
             serial_failure: None,
@@ -1070,6 +1074,13 @@ impl Machine {
         self.since
     }
 
+    /// The instant the last run or drive stopped: at the line that ended
+    /// it, at the limit, or at the failure. It comes before the held lines
+    /// go to `line`, so a slow `line` does not stretch the boot.
+    pub fn stopped(&self) -> Instant {
+        self.stopped
+    }
+
     /// Takes the PL011 lines as [`Machine::run`] does, by the same rules
     /// and in the same order, but hands each whole line to `judge` in
     /// place of a `serial::Run`. The bytes of the [`Reply`] go to the
@@ -1105,6 +1116,7 @@ impl Machine {
     ) -> Result<Got<T>, SimError> {
         let deadline = self.since + limit;
         let stop = self.read_run(deadline, line, judge);
+        self.stopped = Instant::now();
         if !matches!(stop, Ok(Got::Ended(_))) {
             while let Some(whole) = self.next_line() {
                 line(&whole);
