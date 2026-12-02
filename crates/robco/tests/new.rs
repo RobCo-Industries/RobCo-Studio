@@ -44,7 +44,7 @@ icon = "icon.pbm"
 
 [target]
 platform = "pipos"
-abi = "1.4"
+abi = "1.0"
 
 [build]
 backend = "robco"
@@ -60,7 +60,7 @@ expect = "tape: ready"
 screen = "ready"
 
 [[step]]
-tap = "select"
+tap = "dial_push"
 
 [[step]]
 exit = 0
@@ -96,7 +96,7 @@ const TEMPLATES_JSON: &str = r#"{
     {
       "id": "holotape-c",
       "title": "Holotape in C",
-      "description": "A holotape in C that draws one screen and waits for SELECT.",
+      "description": "A holotape in C that draws one screen and ends when you push the list knob.",
       "kind": "holotape",
       "files": [
         {"path": "icon.pbm", "substitute": false},

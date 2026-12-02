@@ -10,7 +10,7 @@ icon = "icon.pbm"
 
 [target]
 platform = "pipos"
-abi = "1.4"
+abi = "1.0"
 
 [build]
 backend = "robco"

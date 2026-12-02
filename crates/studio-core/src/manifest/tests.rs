@@ -482,7 +482,7 @@ fn pattern_star_matches_runs() {
 fn culvert_example_keeps_its_makefile_order() {
     let m = parse(include_bytes!("../../tests/manifest/culvert.toml")).unwrap();
     assert_eq!(m.project.name, "CULVERT");
-    assert_eq!(m.target.abi.abi_version(), 0x0001_0004);
+    assert_eq!(m.target.abi.abi_version(), 0x0001_0000);
     assert_eq!(
         expand_sources(&m.build.sources, CULVERT_FILES).unwrap(),
         ["main.c", "game.c", "logic.c", "draw.c"]

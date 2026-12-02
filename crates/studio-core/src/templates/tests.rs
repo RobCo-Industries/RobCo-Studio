@@ -19,7 +19,7 @@ const SPEC_JSON: &str = r#"{
     {
       "id": "holotape-c",
       "title": "Holotape in C",
-      "description": "A holotape in C that draws one screen and waits for SELECT.",
+      "description": "A holotape in C that draws one screen and ends when you push the list knob.",
       "kind": "holotape",
       "files": [
         {"path": "icon.pbm", "substitute": false},
@@ -443,10 +443,10 @@ fn tokens_are_read_from_the_left() {
 }
 
 /// The `robco.toml` of `holotape-c`, as RobCo-Reel's template holds it.
-const REEL_TOML: &str = "format = 1\n\n[project]\nname = \"@NAME@\"\ntitle = \"@NAME@\"\nversion = \"0.1.0\"\nkind = \"holotape\"\nsubtype = \"utility\"\nicon = \"icon.pbm\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.4\"\n\n[build]\nbackend = \"robco\"\nsources = [\"src/*.c\"]\n";
+const REEL_TOML: &str = "format = 1\n\n[project]\nname = \"@NAME@\"\ntitle = \"@NAME@\"\nversion = \"0.1.0\"\nkind = \"holotape\"\nsubtype = \"utility\"\nicon = \"icon.pbm\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.0\"\n\n[build]\nbackend = \"robco\"\nsources = [\"src/*.c\"]\n";
 
 /// The scenario of `holotape-c`, as RobCo-Reel's template holds it.
-const REEL_START: &str = "format = 1\n\n[[step]]\nexpect = \"tape: ready\"\n\n[[step]]\nscreen = \"ready\"\n\n[[step]]\ntap = \"select\"\n\n[[step]]\nexit = 0\n";
+const REEL_START: &str = "format = 1\n\n[[step]]\nexpect = \"tape: ready\"\n\n[[step]]\nscreen = \"ready\"\n\n[[step]]\ntap = \"dial_push\"\n\n[[step]]\nexit = 0\n";
 
 /// A 32x32 `P1` icon in the shape of RobCo-Reel's: comment lines, then
 /// one row of pixels per line.
@@ -621,4 +621,38 @@ fn a_package_of_many_templates_checks_fast() {
     })
     .unwrap();
     assert_eq!(t.len(), n);
+}
+
+/// The fenced blocks of `lang` in `part`, in order.
+fn fenced<'a>(part: &'a str, lang: &str) -> Vec<&'a str> {
+    let open = format!("```{lang}\n");
+    part.split(open.as_str())
+        .skip(1)
+        .map(|b| b.split("```").next().unwrap())
+        .collect()
+}
+
+/// "The holotape-c template" of SDK_PACKAGE.md gives `templates.json`,
+/// `robco.toml` and `tests/start.toml` byte for byte, for ABI 1.0 and a
+/// push of the list knob. The fixtures here hold the same bytes.
+#[test]
+fn fixtures_hold_the_template_bytes_of_the_spec() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../external/robco-core/docs/spec/SDK_PACKAGE.md"
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let part = text
+        .split("### The holotape-c template")
+        .nth(1)
+        .unwrap()
+        .split("\n### ")
+        .next()
+        .unwrap();
+    assert_eq!(fenced(part, "toml"), [REEL_TOML, REEL_START]);
+    let spec: serde_json::Value = serde_json::from_str(fenced(part, "json")[0]).unwrap();
+    let ours: serde_json::Value = serde_json::from_str(SPEC_JSON).unwrap();
+    assert_eq!(spec, ours);
+    assert!(REEL_START.contains("\ntap = \"dial_push\"\n"));
+    assert!(REEL_TOML.contains("\nabi = \"1.0\"\n"));
 }
