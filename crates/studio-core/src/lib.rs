@@ -14,6 +14,7 @@
 //! and [`sim`], which talks to a waiting QEMU over QMP and its serial ports.
 //! [`suite`] reads the manifest of a suite release.
 //! [`card`] judges the image of a released card.
+//! [`bootcheck`] judges the boot of a card from the lines of its PL011.
 //! [`untrusted`] is the one way to read a file that Studio did not write.
 //! It must never depend on a window or toolkit crate, nor on the two
 //! programs. It holds no `unsafe` code.
