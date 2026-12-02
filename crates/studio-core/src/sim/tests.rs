@@ -44,6 +44,9 @@ enum Step {
     Serve(Serve),
     /// Reads every byte until the peer closes.
     Drain,
+    /// Reads a few bytes, pauses, and again, until the mark is set or
+    /// three times [`LIMIT`] passed. Then reads every byte until closed.
+    Trickle(&'static str),
 }
 
 /// How [`Step::Serve`] answers.
@@ -273,6 +276,19 @@ fn play(name: &'static str, listener: TcpListener, script: Vec<Step>, shared: &S
                 if !serve.until_quit {
                     return;
                 }
+            }
+            Step::Trickle(mark) => {
+                let until = Instant::now() + LIMIT * 3;
+                let mut chunk = [0u8; 8192];
+                while Instant::now() < until && !shared.seen.lock().unwrap().marks.contains(&mark) {
+                    match input.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => std::thread::sleep(ms(5)),
+                    }
+                }
+                let _ = std::io::copy(&mut input, &mut std::io::sink());
+                shared.update(|s| s.closed.push(name));
+                return;
             }
             Step::Drain => {
                 let mut chunk = [0u8; 65536];
@@ -1390,4 +1406,34 @@ fn run_next_limit_counts_after_the_flush() {
     let mut next = crate::serial::Run::new(Some(b"next"));
     let (stop, _) = run_lines(&mut m, &mut next, next_limit);
     assert_eq!(ended(&stop).outcome, crate::serial::Outcome::Matched);
+}
+
+#[test]
+fn send_to_a_slow_pl011_ends_at_the_write_limit() {
+    // The PL011 takes a few bytes, pauses, and again, so every partial
+    // write goes through. The write limit bounds the whole send. Once
+    // `send` returned, the stand-in reads all, so nothing hangs.
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(vec![Step::Trickle("send returned")]),
+        Some(vec![Step::Drain]),
+    );
+    let t = Timing {
+        write: ms(300),
+        ..timing()
+    };
+    let ports = stand.ports;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut m = Machine::connect(&ports, t).unwrap();
+        m.cont().unwrap();
+        let sent = m.send(&vec![b'k'; 64 << 20]);
+        let _ = tx.send(format!("{sent:?}"));
+    });
+    let got = rx.recv_timeout(LIMIT);
+    stand.shared.update(|s| s.marks.push("send returned"));
+    worker.join().unwrap();
+    stand.finish();
+    let got = got.expect("send did not return");
+    assert!(got.starts_with("Err(Died("), "{got}");
 }

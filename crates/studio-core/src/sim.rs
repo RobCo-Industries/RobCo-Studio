@@ -517,6 +517,10 @@ fn keep_alive(
 /// `sim: died`, since the machine cannot go on.
 const SERIAL_CAP: usize = 16 << 20;
 
+/// The most bytes one write to the PL011 takes: 1 KiB, below the room a
+/// blocked write waits for, so it waits once at most.
+const PL011_PIECE: usize = 1 << 10;
+
 /// What the reader hands to the session.
 #[derive(Debug)]
 enum Serial {
@@ -731,24 +735,43 @@ impl Machine {
 
     /// Writes bytes to the PL011, as a key or a line typed on the console.
     /// A closed connection is `sim: died` once `cont` was answered, and
-    /// `sim: start` before. So is a write that cannot go out within
-    /// `timing.write`: a serial port that stopped taking bytes is a
-    /// connection that broke.
+    /// `sim: start` before. So is a send that cannot go out whole within
+    /// `timing.write`, counted once for all its bytes: a serial port that
+    /// stopped taking bytes, or takes them too slowly, is a connection
+    /// that broke.
     pub fn send(&mut self, bytes: &[u8]) -> Result<(), SimError> {
         let result = match peer_left(&self.pl011) {
             true => Err(Fail::Closed("the PL011 serial port closed".into())),
-            false => self
-                .pl011
-                .write_all(bytes)
-                .and_then(|()| self.pl011.flush())
-                .map_err(|e| match is_wait(e.kind()) {
-                    true => {
-                        Fail::Closed("the PL011 serial port did not take the bytes in time".into())
-                    }
-                    false => Fail::Closed(format!("the PL011 serial port: {e}")),
-                }),
+            false => self.write_pl011(bytes, Instant::now() + self.timing.write),
         };
         result.map_err(|f| f.into_sim(self.running))
+    }
+
+    /// Writes all of `bytes` to the PL011 before `deadline`. The write
+    /// timeout of a socket restarts on each wait for room inside one
+    /// write, so a peer that takes bytes slowly can stretch a large write
+    /// far past it. Each write here is small enough to need one wait at
+    /// most, and that wait gets only the time left.
+    fn write_pl011(&mut self, bytes: &[u8], deadline: Instant) -> Result<(), Fail> {
+        let late = || Fail::Closed("the PL011 serial port did not take the bytes in time".into());
+        let broke = |e: std::io::Error| Fail::Closed(format!("the PL011 serial port: {e}"));
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            if Instant::now() >= deadline {
+                return Err(late());
+            }
+            self.pl011
+                .set_write_timeout(Some(left(deadline)))
+                .map_err(broke)?;
+            let piece = rest.get(..rest.len().min(PL011_PIECE)).unwrap_or(rest);
+            match self.pl011.write(piece) {
+                Ok(0) => return Err(Fail::Closed("the PL011 serial port closed".into())),
+                Ok(n) => rest = rest.get(n..).unwrap_or_default(),
+                Err(e) if is_wait(e.kind()) || e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(broke(e)),
+            }
+        }
+        self.pl011.flush().map_err(broke)
     }
 
     /// Takes the PL011 bytes from the reader until a line ends the run or
