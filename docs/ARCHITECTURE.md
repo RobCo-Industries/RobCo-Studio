@@ -35,6 +35,11 @@ flowchart LR
     SIM --> BOOT
     SIM --> CODES
     CODES["codes<br/>error and exit codes"]
+    CB["cardboot<br/>robco card boot"] --> SIM
+    CB --> BOOT
+    CB --> INS
+    CB --> CHK["bootcheck<br/>judge a boot"]
+    CB --> CARD["card<br/>judge a card"]
 ```
 
 ### studio-sys
@@ -131,7 +136,9 @@ The specs leave three points open. The module reads them so:
 
 A read that waits on a silent machine is not a closed connection. From the answer to `cont` until `quit` or the drop of the machine, a second thread sends `query-status` every 20 ms, between runs too. Without monitor traffic, QEMU 10.1 at times leaves a `raspi0` or `raspi1ap` machine halted, as [QEMU keep-alive](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/TESTING.md#qemu-keep-alive) says. The monitor connection sits behind a lock. The thread never waits for an answer to `query-status`: the next one goes out on time. When the monitor closes, or an answer is an error or late, even one that came in after its limit, the thread stops and the next `run` fails with that error. A run whose own limit passes first ends as a timeout. When the run sees both, the one that came first in time decides, so a long silent read cannot turn a failure into a timeout. Every write to the monitor waits at most 10 s. A write that cannot go out in that time, as when QEMU stops reading, counts as a late answer, `sim: qmp`, so the thread always comes back. For the same time a third thread, the reader, owns the read side of both serial ports. It throws away what the mini UART prints and hands the PL011 bytes to the session through a channel, in order, so QEMU never waits on a full socket, between runs too. `run` takes its lines from that channel, and the bytes that came between two runs wait there for the next run or for `quit`. At most 16 MiB of PL011 bytes may be held, in that channel or in lines not handed to the caller yet: past that the session fails with `sim: died`. A port that closes is `sim: died` too. `quit` and the drop stop both threads and join them, so no thread outlives the session.
 
-It starts no process. `guard` starts QEMU and `boot` builds its command line, and nothing joins the three yet. Its tests talk to a stand-in written from the protocol's description: it has met no QEMU.
+`drive` reads the PL011 by the same rules and in the same order as `run`, but hands each whole line to a judge in place of a `serial::Run`. The judge answers with bytes, which go to the PL011 before the next line is judged, and with whether the drive ends there. `cardboot` drives a boot this way.
+
+It starts no process. `cardboot` joins it with `guard` and `boot`. Its tests talk to a stand-in written from the protocol's description: it has met no QEMU.
 
 #### suite
 
@@ -201,6 +208,31 @@ The spec leaves some points open. The module reads them so:
 | A screen dump of any image | A `screen` marker with a `cx` key |
 | A `ready` of `uos` after the first | Ignored |
 
+#### cardboot
+
+`cardboot` runs the six steps of "robco card boot" of [STUDIO_CLI.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/STUDIO_CLI.md#robco-card-boot). `boot` takes a `Request` and a `Report`, hands each line to the `Report` as the boot goes, and returns a `Boot`: the chain, the board, every verdict, the time from `cont` and the one failure. It splits by what each part needs:
+
+- `prepare` runs steps 2 to 5. It reads `FILE` and `CARD` through `untrusted`, runs `card::first_stage`, chooses the board, and finds the one `qemu` tool of the cache for the host, its program and the stub `boot/fwstub.bin` beside `FILE`. It starts nothing.
+- The start makes a new folder in the system's temporary folder, writes `sd.img` and the first-stage image there in a `card` step, then in a `boot` step picks three free ports, builds the command line with `boot::command`, starts QEMU with `guard::spawn_closed` and the environment of `child_env`, connects with `sim` and sends `cont`.
+- `drive` takes a connected `sim::Machine` and a `bootcheck::Judge`, and knows nothing of processes. It runs `Machine::drive` to the end of the boot, sends `quit`, and gives the judgement. Its tests drive the stand-in of the tests of `sim`.
+
+After the boot, `boot` stops QEMU, hands the lines QEMU printed on standard error to the `Report`, removes the run's folder, and writes the verdicts of the boot. The table of "What ends a boot" gives the failure. The UOS login of `--input` comes from `bootcheck::random_login`, new for each run.
+
+```mermaid
+flowchart TB
+    P["prepare: FILE, CARD, card checks,<br/>board, qemu tool, stub"] --> S["card step: run folder, sd.img, image"]
+    S --> Q["boot step: ports, command line,<br/>guard, sim connect, cont"]
+    Q --> D["drive: each line to the report,<br/>then to the judge, bytes out at once"]
+    D --> E["quit, stop QEMU, remove the folder,<br/>verdicts of the boot"]
+```
+
+| Point | Reading |
+|---|---|
+| A failure before QEMU after the card checks held | The `error` line follows the card verdicts. No verdict of the boot is written. |
+| QEMU does not start or does not answer | Every check of the boot is `not run`, and the command ends with the `sim:` code |
+| What QEMU prints | Standard error becomes `diagnostic` lines with `program` `qemu`, after the boot ended. Standard output goes nowhere. |
+| The ports | The tool binds three ports on `127.0.0.1`, reads them and frees them before QEMU starts, so another program could take one in between. QEMU then fails to start, with `sim: start`. |
+
 ### studio-net
 
 The `https` transport. It implements `studio-core`'s `Transport` trait, so the installer still counts, hashes and bounds every byte and decides every error code. It is a crate of its own so that the TLS stack stays out of `studio-core`, and out of any program that downloads nothing. It is a small HTTP/1.1 client over `rustls`, so each rule below is in one file, `crates/studio-net/src/lib.rs`:
@@ -223,7 +255,7 @@ The `test-trust` feature adds a constructor that trusts one certificate, and a T
 
 ### robco
 
-The command. `main.rs` calls the library's `run`, which the program's tests also call with a transport that trusts a test certificate. It reads the command line, writes the two output streams and leaves all work to the core. It answers `robco --version`, `robco version`, `robco build`, `robco sdk list`, `robco sdk install` and `robco card check`, by [STUDIO_CLI.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/STUDIO_CLI.md). `unsafe` is forbidden.
+The command. `main.rs` calls the library's `run`, which the program's tests also call with a transport that trusts a test certificate. It reads the command line, writes the two output streams and leaves all work to the core. It answers `robco --version`, `robco version`, `robco build`, `robco sdk list`, `robco sdk install`, `robco card check` and `robco card boot`, by [STUDIO_CLI.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/STUDIO_CLI.md). `unsafe` is forbidden.
 
 Each part is a module of its own:
 
@@ -231,12 +263,14 @@ Each part is a module of its own:
 - `cache` finds the cache folder, with `ROBCO_CACHE` first.
 - `index` sorts a `--index` location and reads the index, from a local file or from an `https://` URL through `studio-net`. A download that fails, or an index longer than 8 MiB, gives `index: read`.
 - `net` starts TLS on the first download only, and sends each archive `url` to `studio-net` or, for a relative path in a local index, to the index folder.
-- `list`, `install`, `build`, `new` and `card` are the commands.
+- `list`, `install`, `build`, `new`, `card` and `boot` are the commands.
 - `lines` writes JSON lines with `--json`, and text and the one error line without it.
 
 `robco build` takes steps 1 to 11 of "The steps of update, build, run and test" in order. It deletes an older tape right after the manifest, so a later failure leaves none. With a lock and a full cache it reads no index. It writes the lock only after a resolution and once every install passed. It runs each compiler command with no shell, in an environment it builds from nothing, and turns each line the program prints into a `diagnostic` line. It seals and validates with `studio-sys`, then checks that the startup code wrote the `abi_version` and `subtype` that `robco.toml` asks for.
 
 `robco card check` reads the card, then the manifest and the sums file of its options, through `studio_core::untrusted`: no link at the last component, a regular file, at most 1 GiB for the card and 1 MiB for each other file. A file it cannot read ends the command with `io: read` before any check. It then calls `studio_core::card::check` and writes one `verdict` line per verdict, in the library's order. Without `--json` each verdict is one line of text, and a last line gives the three counts. It checks no cache and needs no project. When a check failed or did not run it ends with `card: failed` and exit code 1. Its `result` line always holds the chain and the three counts, also after `usage` and `io: read`.
+
+`robco card boot` checks the cache folder, then calls `studio_core::cardboot::boot` and writes each line as it comes. It writes the verdicts as `card check` does, with the same code. Without `--json` it prints the serial lines as they come, the verdicts, and the three counts: the spec makes only `robco run --headless` print the serial lines alone. Its `result` line always holds the chain, the board, the three counts and `ms`.
 
 `studio_core::child_env` builds that environment, and every program the tool starts goes through it. It clears the person's environment, so a variable GCC reads itself, such as `CPATH`, `LIBRARY_PATH` or `GCC_EXEC_PREFIX`, cannot change the tape. `PATH` names only the program's own `bin` folder, and `LC_ALL` and `LANG` are `C`. It copies the temporary folder when it is an absolute path: `TMPDIR` on Linux and macOS, `TEMP` and `TMP` on Windows. On Windows it also copies `SystemRoot` and `windir`, without which programs fail to start. It copies nothing else, `SOURCE_DATE_EPOCH` included.
 
