@@ -284,6 +284,16 @@ fn stderr_one_endless_line_is_cut() {
     assert!(got.last().unwrap().contains("cut"), "{:?}", got.last());
 }
 
+#[test]
+fn stderr_blank_lines_count_against_the_cap() {
+    // A line end costs one byte of the cap, so blank lines without end
+    // cannot grow the list without a bound.
+    let blank = vec![b'\n'; STDERR_CAP * 3];
+    let got = collect_stderr(&blank[..]);
+    assert!(got.len() <= STDERR_CAP + 1, "{} lines", got.len());
+    assert!(got.last().unwrap().contains("cut"), "{:?}", got.last());
+}
+
 // The steps before QEMU.
 
 /// A folder of the test's own, removed on drop.

@@ -648,8 +648,8 @@ fn start(req: &Request<'_>, ready: &Ready, report: &mut dyn Report) -> Result<St
     })
 }
 
-/// The most bytes of QEMU's standard error kept, line ends left out.
-/// The rest is read and dropped, so QEMU never blocks on a full pipe.
+/// The most bytes of QEMU's standard error kept. A line end counts as one
+/// byte. The rest is read and dropped, so QEMU never blocks on a full pipe.
 const STDERR_CAP: usize = 1 << 20;
 
 /// The most bytes kept of one line of QEMU's standard error. The rest of
@@ -679,8 +679,16 @@ fn collect_stderr(mut s: impl std::io::Read) -> Vec<String> {
         };
         for &b in &chunk[..n] {
             if b == b'\n' {
-                if !line.is_empty() || kept < STDERR_CAP {
+                // A line end costs one byte of the cap, so blank lines
+                // cannot grow the list without a bound.
+                if kept < STDERR_CAP {
                     finish(&mut line, &mut lines);
+                    kept += 1;
+                } else {
+                    if !line.is_empty() {
+                        finish(&mut line, &mut lines);
+                    }
+                    cut = true;
                 }
             } else if kept < STDERR_CAP && line.len() < STDERR_LINE {
                 line.push(b);
