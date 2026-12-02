@@ -136,8 +136,13 @@ pub fn run(
         Command::SdkInstall { .. } => "sdk install",
         Command::Build { .. } => "build",
         Command::New { .. } => "new",
+        Command::CardCheck { .. } => "card check",
         _ => "sdk list",
     };
+    // `card check` checks no cache, by "Options" of the spec.
+    if let Command::CardCheck { .. } = &command {
+        return out.fail(name, "internal", "card check is not built yet", 10);
+    }
     let cache = match cache::folder(var) {
         Ok(c) => c,
         Err(d) => return out.fail(name, "cache: path", &d, 4),
@@ -192,7 +197,7 @@ pub fn run(
                 format!("the current folder: {}", e.kind()),
             )),
         },
-        Command::Version => Ok(()),
+        Command::Version | Command::CardCheck { .. } => Ok(()),
     };
     match result {
         Ok(()) => 0,

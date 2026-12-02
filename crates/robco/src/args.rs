@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Reads the command line, by "Options" of RobCo-Core
-//! `docs/spec/STUDIO_CLI.md`. A few commands with two options need no parser
-//! crate. Every wrong form gives `usage`. The spec says nothing of `--`;
+//! `docs/spec/STUDIO_CLI.md`. A few commands with a few options need no
+//! parser crate. Every wrong form gives `usage`. The spec says nothing of `--`;
 //! here it ends the options, as in most tools, so a positional argument
 //! may start with `-`.
 //!
@@ -47,6 +47,15 @@ pub enum Command {
         /// The location of the index, when given.
         index: Option<String>,
     },
+    /// `robco card check CARD [--manifest FILE] [--sums FILE]`.
+    CardCheck {
+        /// The path of the card image, as given.
+        card: String,
+        /// The path of the suite manifest, when given.
+        manifest: Option<String>,
+        /// The path of the sums file, when given.
+        sums: Option<String>,
+    },
 }
 
 /// A wrong command line: the `usage` error.
@@ -89,35 +98,45 @@ pub fn parse(args: &[String]) -> Result<Command, Usage> {
         ["sdk", "install", rest @ ..] => ("sdk install", rest),
         ["build", rest @ ..] => ("build", rest),
         ["new", rest @ ..] => ("new", rest),
+        ["card", "check", rest @ ..] => ("card check", rest),
         [] => {
             return Err(usage(
                 "",
-                "no command: robco build, new, sdk list or sdk install",
+                "no command: robco build, new, sdk list, sdk install or card check",
             ));
         }
         _ => {
             return Err(usage(
                 "",
-                "unknown command: robco build, new, sdk list or sdk install",
+                "unknown command: robco build, new, sdk list, sdk install or card check",
             ));
         }
     };
+    // The options with a value that this command line shows.
+    let shown: &[&str] = match command {
+        "card check" => &["--manifest", "--sums"],
+        "new" => &[],
+        _ => &["--index"],
+    };
 
-    let mut index = None;
+    let mut values: Vec<(&str, String)> = Vec::new();
     let mut json = false;
     let mut positional = Vec::new();
     let mut it = rest.iter();
     while let Some(&a) = it.next() {
+        let named = shown
+            .iter()
+            .find(|o| a == **o || a.strip_prefix(**o).is_some_and(|r| r.starts_with('=')));
         if a == "--json" {
             if json {
                 return Err(usage(command, "--json is given twice"));
             }
             json = true;
-        } else if a == "--index" || a.starts_with("--index=") {
-            if index.is_some() {
-                return Err(usage(command, "--index is given twice"));
+        } else if let Some(&option) = named {
+            if values.iter().any(|(o, _)| *o == option) {
+                return Err(usage(command, &format!("{option} is given twice")));
             }
-            let value = match a.strip_prefix("--index=") {
+            let value = match a.strip_prefix(option).and_then(|r| r.strip_prefix('=')) {
                 Some(v) => v,
                 // A next argument that is an option, `--json` included, is
                 // no value: `--index --json` misses its value.
@@ -128,9 +147,12 @@ pub fn parse(args: &[String]) -> Result<Command, Usage> {
                     .unwrap_or(""),
             };
             if value.is_empty() {
-                return Err(usage(command, "--index needs a location"));
+                return Err(usage(command, &format!("{option} needs a value")));
             }
-            index = Some(value.to_owned());
+            values.push((option, value.to_owned()));
+        } else if command == "new" && (a == "--index" || a.starts_with("--index=")) {
+            // `robco new` shows no `--index`: it reads no index.
+            return Err(usage(command, "unknown option --index"));
         } else if a.len() > 1 && a.starts_with('-') {
             return Err(usage(
                 command,
@@ -143,14 +165,19 @@ pub fn parse(args: &[String]) -> Result<Command, Usage> {
     // `--` ends the options: every later argument is positional, whatever
     // it starts with. So a name such as `-P` can be given.
     positional.extend(after.iter().copied());
+    let value = |option: &str| {
+        values
+            .iter()
+            .find(|(o, _)| *o == option)
+            .map(|(_, v)| v.clone())
+    };
+    let index = value("--index");
 
     match command {
         "sdk list" => match positional.as_slice() {
             [] => Ok(Command::SdkList { index }),
             [extra, ..] => Err(usage(command, &format!("extra argument {extra}"))),
         },
-        // `robco new` shows no `--index`: it reads no index.
-        "new" if index.is_some() => Err(usage(command, "unknown option --index")),
         "new" => match positional.as_slice() {
             [] | [_] => Err(usage(command, "missing argument: robco new TEMPLATE NAME")),
             [template, name] => Ok(Command::New {
@@ -158,6 +185,15 @@ pub fn parse(args: &[String]) -> Result<Command, Usage> {
                 name: (*name).to_owned(),
             }),
             [_, _, extra, ..] => Err(usage(command, &format!("extra argument {extra}"))),
+        },
+        "card check" => match positional.as_slice() {
+            [] => Err(usage(command, "missing argument CARD")),
+            [card] => Ok(Command::CardCheck {
+                card: (*card).to_owned(),
+                manifest: value("--manifest"),
+                sums: value("--sums"),
+            }),
+            [_, extra, ..] => Err(usage(command, &format!("extra argument {extra}"))),
         },
         "build" => match positional.as_slice() {
             [] => Ok(Command::Build { index }),
@@ -307,6 +343,32 @@ mod tests {
     }
 
     #[test]
+    fn card_check_takes_a_card_and_two_options_in_any_place() {
+        let want = |manifest: Option<&str>, sums: Option<&str>| Command::CardCheck {
+            card: "c.img".to_owned(),
+            manifest: manifest.map(str::to_owned),
+            sums: sums.map(str::to_owned),
+        };
+        assert_eq!(p(&["card", "check", "c.img"]).unwrap(), want(None, None));
+        assert_eq!(
+            p(&["card", "check", "--sums=S", "c.img", "--manifest", "m.json"]).unwrap(),
+            want(Some("m.json"), Some("S"))
+        );
+        assert_eq!(
+            p(&["card", "check", "--json", "--manifest=-odd", "c.img"]).unwrap(),
+            want(Some("-odd"), None)
+        );
+        assert_eq!(
+            p(&["card", "check", "--", "-c.img"]).unwrap(),
+            Command::CardCheck {
+                card: "-c.img".to_owned(),
+                manifest: None,
+                sums: None,
+            }
+        );
+    }
+
+    #[test]
     fn the_three_install_forms() {
         let pick = |a: &str| match p(&["sdk", "install", a]).unwrap() {
             Command::SdkInstall { pick, name, .. } => (name, pick),
@@ -369,6 +431,24 @@ mod tests {
             (&["sdk", "install", "pipos@1.04"], "sdk install"),
             (&["sdk", "install", "pipos@1.4.0.1"], "sdk install"),
             (&["sdk", "install", "pipos@latest"], "sdk install"),
+            (&["card"], ""),
+            (&["card", "boot", "c.img"], ""),
+            (&["card", "check"], "card check"),
+            (&["card", "check", "a", "b"], "card check"),
+            (&["card", "check", "a", "--index", "i.json"], "card check"),
+            (&["card", "check", "a", "--manifest"], "card check"),
+            (&["card", "check", "a", "--manifest="], "card check"),
+            (
+                &["card", "check", "a", "--manifest", "--json"],
+                "card check",
+            ),
+            (
+                &["card", "check", "a", "--sums=x", "--sums=y"],
+                "card check",
+            ),
+            (&["card", "check", "a", "--manifestx=y"], "card check"),
+            (&["card", "check", "a", "--json", "--json"], "card check"),
+            (&["build", "--manifest", "m"], "build"),
         ];
         for (args, command) in cases {
             let e = p(args).unwrap_err();
