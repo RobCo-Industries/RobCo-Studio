@@ -30,12 +30,18 @@ flowchart LR
     INS --> CODES
     BOOT["boot<br/>boot.json"] --> CODES
     PLAN["plan<br/>flags.json"]
+    SER["serial<br/>lines, markers, end of a run"] --> CODES
+    SIM["sim<br/>QMP and the serial ports"] --> SER
+    SIM --> BOOT
+    SIM --> CODES
     CODES["codes<br/>error and exit codes"]
 ```
 
 ### studio-sys
 
 A library that compiles a fixed list of RobCo-Core's C files from the submodule at `external/robco-core` and exposes them through hand-written declarations and safe wrappers: image checks, image sealing and packing, CRC-32, INI and FAT card images through FatFs. Sealing and packing run RobCo-Core's C `rimg_seal` and `rimg_pack`, as [IMAGE_FORMAT.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/IMAGE_FORMAT.md#sealing-and-packing) defines them; Rust has no second sealer. See [crates/studio-sys/README.md](../crates/studio-sys/README.md). It depends on no other crate of the workspace. `unsafe` is allowed here, because calling C needs it.
+
+The crate also lists and reads a card image it did not build, through a read only mount.
 
 ### studio-disk
 
@@ -93,6 +99,87 @@ How it keeps the cache whole:
 #### codes
 
 `codes` holds the table of error codes and the exit code of each, from the "Exit codes" and "Error codes" sections of [STUDIO_CLI.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/STUDIO_CLI.md). Every error of `manifest`, `resolve`, `install` and `boot` gives its code through the `ErrorCode` trait, and `exit_code` maps a code to the number the command ends with. It reads no file and prints nothing.
+
+#### serial
+
+`serial` takes the bytes of a machine's serial port and gives lines, the kind of each line, and the end of a run. It follows "Serial lines" and "What ends a run" of [STUDIO_CLI.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/STUDIO_CLI.md), and "When a run is over" of [SDK_PACKAGE.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/SDK_PACKAGE.md).
+
+- `Lines` splits bytes at line feeds, drops one carriage return before each, and cuts a line at 4096 bytes. `text` shows a line as UTF-8.
+- `kind` sorts a line into a runner line, a kernel marker or text.
+- `Run` keeps the key of the run and says when a line ends the run, with the outcome, the exit code and a code of `codes`.
+
+It opens no port and has no clock. The time limit and a dead simulator are the caller's ends. It knows the result `mode`. A `done` line with the key of the run and a result word it does not know, 1 to 16 bytes from `a` to `z`, ends the run as any result but `exit` does, and the word goes to `tape_result`. It ran on made-up bytes and on the spec's four example logs, never on a real boot.
+
+The spec after the pin of this repository settles two more rules, and the module follows them: one U+FFFD per byte that is not part of a valid UTF-8 sequence, and a marker whose `stage` is `runner` is never a kernel marker, wherever its `@RC ` starts.
+
+The specs leave three points open. The module reads them so:
+
+| Point | Reading |
+|---|---|
+| A line of exactly 4096 bytes, then a line feed | One line. Nothing is cut and no empty line follows. |
+| Two carriage returns before a line feed | Only the last one goes. `a\r\r\n` is the line `a\r`. |
+| `result=config` with a key | No runner line, so text |
+#### sim
+
+`sim` talks to a QEMU that waits to be started, by steps 5 to 7 of "Starting QEMU" of [STUDIO_CLI.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/STUDIO_CLI.md#starting-qemu). `Machine::connect` takes the `Ports` of `boot` and the time limits, and connects to QMP, the PL011 and the mini UART on `127.0.0.1`. It reads the QMP greeting and sends `qmp_capabilities`. `cont` starts the machine. `send` writes bytes to the PL011, and fails with `sim: died` when they cannot go out within 10 s, as when QEMU stops reading. `run` reads the PL011 into lines for `serial`, until a line ends the run or the time limit passes, and says how it stopped. `quit` hands over the lines still held, then the unfinished line, stops the keep-alive thread, sends `quit` without waiting for its answer, and closes every connection. The time limit of the first run counts from the answer to `cont`, and that of a later run from the return of the run before it.
+
+| Failure | When | Code |
+|---|---|---|
+| A connection is not made, or the greeting does not come, within 10 s, or a connection closes | Before `cont` is answered | `sim: start` |
+| A connection closes | After `cont` is answered | `sim: died` |
+| QMP answers with an error, or does not answer within 10 s | At any time | `sim: qmp` |
+
+A read that waits on a silent machine is not a closed connection. From the answer to `cont` until `quit` or the drop of the machine, a second thread sends `query-status` every 20 ms, between runs too. Without monitor traffic, QEMU 10.1 at times leaves a `raspi0` or `raspi1ap` machine halted, as [QEMU keep-alive](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/TESTING.md#qemu-keep-alive) says. The monitor connection sits behind a lock. The thread never waits for an answer to `query-status`: the next one goes out on time. When the monitor closes, or an answer is an error or late, even one that came in after its limit, the thread stops and the next `run` fails with that error. A run whose own limit passes first ends as a timeout. When the run sees both, the one that came first in time decides, so a long silent read cannot turn a failure into a timeout. Every write to the monitor waits at most 10 s. A write that cannot go out in that time, as when QEMU stops reading, counts as a late answer, `sim: qmp`, so the thread always comes back. For the same time a third thread, the reader, owns the read side of both serial ports. It throws away what the mini UART prints and hands the PL011 bytes to the session through a channel, in order, so QEMU never waits on a full socket, between runs too. `run` takes its lines from that channel, and the bytes that came between two runs wait there for the next run or for `quit`. At most 16 MiB of PL011 bytes may be held, in that channel or in lines not handed to the caller yet: past that the session fails with `sim: died`. A port that closes is `sim: died` too. `quit` and the drop stop both threads and join them, so no thread outlives the session.
+
+It starts no process. `guard` starts QEMU and `boot` builds its command line, and nothing joins the three yet. Its tests talk to a stand-in written from the protocol's description: it has met no QEMU.
+
+#### suite
+
+`suite` reads the manifest of a suite release. `parse()` takes the bytes of the file and gives a `Manifest`: the suite's name and one entry per repository, with its version and commit. It follows [releases/README.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/releases/README.md) of RobCo-Core. The library's Python tool is the other reader of the same file.
+
+| # | Rule |
+|---|---|
+| 1 | The bytes are one JSON value in UTF-8, with no byte order mark and nothing after it. |
+| 2 | No object gives a key twice, at any level, after JSON's escapes are read. |
+| 3 | The top value is an object. |
+| 4 | The top object has no key but `suite` and `repositories`. |
+| 5 | `suite` is `suite-YYYY.MM` or `suite-YYYY.MM.N`, in ASCII digits. |
+| 6 | `repositories` is an object. |
+| 7 | `repositories` names no repository but the six. |
+| 8 | Each of the six is there. |
+| 9 | Each entry is an object. |
+| 10 | An entry has no key but `version` and `commit`. |
+| 11 | `version` is `MAJOR.MINOR.PATCH` in ASCII digits, at most `65535.255.255`. |
+| 12 | `commit` is 40 lower case hex digits. |
+
+A refusal is one of three kinds. `NotJson` breaks rule 1. `KeyTwice` breaks rule 2 and names each such key once. `Shape` lists every broken rule from 3 to 12 in the order of the Python tool: rules 3 to 7 in the order of the table, then each of the six repositories in turn, with rules 8 to 12 for that repository. The module carries the cases as its own tests until the pinned library holds the shared vector files. It has no error code in the command's table yet, because no command uses it. It has read only made-up manifests: no release has one yet.
+
+#### card
+
+`card` judges the image of a released card, as a second reader beside the library's Python tools. `check()` takes the bytes of the card, an optional suite manifest and an optional `SHA256SUMS` text, and gives a `Report`: the chain of the card and one `Verdict` per check and subject, in the order of the table of "robco card check" in [STUDIO_CLI.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/STUDIO_CLI.md). The check names, the states and the chains are types whose text is the spec's word.
+
+| Check | What it looks at |
+|---|---|
+| `layout` | The MBR, read in Rust, and a FAT32 volume that mounts and lists |
+| `chain` | `/RETROS.IMG` or `/PIPOS.IMG`, exactly one |
+| `image` | Each file of the chain's table, validated by `rimg_validate` with the magic, subtype and slot of its row |
+| `item` | Each `.HTP` file: its kind, the title and whether it has an icon |
+| `firmware` | No `bootcode.bin`, `start.elf` or `fixup.dat` in any folder or case |
+| `manifest` | `suite::parse` of the manifest |
+| `version` | The `image_version` of each image against the manifest's version of the repository that builds it |
+| `commits` | `VERSIONS.TXT` of the card by the rules of `verify-night` |
+| `sums` | One line for the card's file name, with the card's SHA-256 |
+
+Every check runs, also after another failed. A check that an earlier failure blocks is `not run`. Bytes that are no card fail `layout`. The module mounts a copy, so the card's bytes never change. It reads no file and runs no command: the caller reads the files and passes the bytes. No command uses it yet.
+
+The pinned library lacks two things, and the module reads so:
+
+| Gap | Reading |
+|---|---|
+| It knows no data item and fails kinds 2 to 5 at step 4 | After the library passed steps 1 to 3, the module runs the data part of steps 3 to 6 in Rust, by the offsets of IMAGE_FORMAT.md, with the library's CRC |
+| It takes ABI major 1 for `ROM1` and `ROBCO78`, where the spec says 2 | A program or ROM is checked against the library's own major. A data item, checked in Rust, against 2 |
+
+The title and the icon of an item and the `subtype` of an image that failed are read in Rust too, since the library gives the header only to an image that passed. The library lists each file by its stored name, the long one when there is one, and gives its 8.3 short name beside it. `firmware` compares both, since the first boot stage reads its files by short name.
 
 ### studio-net
 

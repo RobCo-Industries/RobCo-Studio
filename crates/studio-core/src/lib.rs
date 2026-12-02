@@ -10,12 +10,17 @@
 //! [`manifest`], which reads `robco.toml`, [`plan`], which lists the
 //! commands of a build, [`resolve`], which picks packages and tools, and
 //! [`install`], which downloads, checks and installs them into the cache,
-//! and [`untrusted`], the one way to read a file that Studio did not write.
+//! and [`serial`], which splits, sorts and judges the serial lines of a run,
+//! and [`sim`], which talks to a waiting QEMU over QMP and its serial ports.
+//! [`suite`] reads the manifest of a suite release.
+//! [`card`] judges the image of a released card.
+//! [`untrusted`] is the one way to read a file that Studio did not write.
 //! It must never depend on a window or toolkit crate, nor on the two
 //! programs. It holds no `unsafe` code.
 #![forbid(unsafe_code)]
 
 pub mod boot;
+pub mod card;
 pub mod child_env;
 pub mod codes;
 pub mod guard;
@@ -26,6 +31,9 @@ pub mod plan;
 #[cfg(test)]
 mod quick;
 pub mod resolve;
+pub mod serial;
+pub mod sim;
+pub mod suite;
 pub mod templates;
 pub mod untrusted;
 
