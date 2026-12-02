@@ -61,8 +61,9 @@ pub struct Timing {
     pub connect: Duration,
     /// For QMP to answer one command: 10 s.
     pub answer: Duration,
-    /// For QMP to take one command: 10 s. A write that cannot go out in
-    /// time counts as a monitor that does not answer.
+    /// For QMP to take one command, or the PL011 one [`Machine::send`]:
+    /// 10 s. A QMP write that cannot go out in time counts as a monitor
+    /// that does not answer, and a PL011 write as a closed connection.
     pub write: Duration,
     /// Between two `query-status` commands while the machine runs: 20 ms.
     pub keepalive: Duration,
@@ -510,6 +511,9 @@ impl Machine {
         let qmp = Qmp::connect(ports.qmp, deadline, timing.answer, timing.write)?;
         in_time(deadline, "PL011 serial port")?;
         let pl011 = dial(ports.pl011, deadline, "PL011 serial port")?;
+        pl011
+            .set_write_timeout(Some(timing.write.max(Duration::from_millis(1))))
+            .map_err(|e| SimError::Start(format!("the PL011 serial port: {e}")))?;
         let mini_uart = match ports.mini_uart {
             Some(port) => {
                 in_time(deadline, "mini UART")?;
@@ -556,7 +560,9 @@ impl Machine {
 
     /// Writes bytes to the PL011, as a key or a line typed on the console.
     /// A closed connection is `sim: died` once `cont` was answered, and
-    /// `sim: start` before.
+    /// `sim: start` before. So is a write that cannot go out within
+    /// `timing.write`: a serial port that stopped taking bytes is a
+    /// connection that broke.
     pub fn send(&mut self, bytes: &[u8]) -> Result<(), SimError> {
         let result = match peer_left(&self.pl011) {
             true => Err(Fail::Closed("the PL011 serial port closed".into())),
@@ -564,7 +570,12 @@ impl Machine {
                 .pl011
                 .write_all(bytes)
                 .and_then(|()| self.pl011.flush())
-                .map_err(|e| Fail::Closed(format!("the PL011 serial port: {e}"))),
+                .map_err(|e| match is_wait(e.kind()) {
+                    true => {
+                        Fail::Closed("the PL011 serial port did not take the bytes in time".into())
+                    }
+                    false => Fail::Closed(format!("the PL011 serial port: {e}")),
+                }),
         };
         result.map_err(|f| f.into_sim(self.running))
     }

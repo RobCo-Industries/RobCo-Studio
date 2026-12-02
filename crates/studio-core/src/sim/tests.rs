@@ -1156,3 +1156,35 @@ fn run_keepalive_failure_before_the_limit_wins() {
     let (stop, _) = run_lines(&mut m, &mut run, limit);
     assert!(matches!(stop, Err(SimError::Qmp(_))), "{stop:?}");
 }
+
+#[test]
+fn send_to_a_pl011_that_stops_reading_is_died() {
+    // The PL011 never reads while the test holds it, so the send buffer
+    // fills for sure. Each port of the stand-in holds for up to three
+    // times `LIMIT`, then reads all, so a send stuck in a write ends at
+    // last and the test never hangs.
+    let hold = || {
+        let mut s = vec![Step::WaitMark("send returned"); 3];
+        s.push(Step::Drain);
+        s
+    };
+    let stand = Stand::new(Some(qmp_running()), Some(hold()), Some(vec![Step::Drain]));
+    let t = Timing {
+        write: ms(50),
+        ..timing()
+    };
+    let ports = stand.ports;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut m = Machine::connect(&ports, t).unwrap();
+        m.cont().unwrap();
+        let sent = m.send(&vec![b'k'; 64 << 20]);
+        let _ = tx.send(format!("{sent:?}"));
+    });
+    let got = rx.recv_timeout(LIMIT);
+    stand.shared.update(|s| s.marks.push("send returned"));
+    worker.join().unwrap();
+    stand.finish();
+    let got = got.expect("send did not return");
+    assert!(got.starts_with("Err(Died("), "{got}");
+}
