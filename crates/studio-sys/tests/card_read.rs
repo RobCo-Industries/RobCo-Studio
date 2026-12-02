@@ -174,7 +174,12 @@ fn a_card_with_no_partition_is_an_error() {
 }
 
 fn e(path: &str, is_dir: bool, size: u32) -> CardEntry {
+    es(path, is_dir, size, "")
+}
+
+fn es(path: &str, is_dir: bool, size: u32, short: &str) -> CardEntry {
     CardEntry {
+        short_name: short.to_string(),
         path: path.to_string(),
         is_dir,
         size,
@@ -186,9 +191,9 @@ fn e(path: &str, is_dir: bool, size: u32) -> CardEntry {
 fn tree_entries() -> Vec<CardEntry> {
     vec![
         e("BOOT", true, 0),
-        e("Readme.TXT", false, 8),
+        es("Readme.TXT", false, 8, "README.TXT"),
         e("EMPTY.TXT", false, 0),
-        e("Long name of a file.txt", false, 10),
+        es("Long name of a file.txt", false, 10, "LONGNA~1.TXT"),
         e("BOOT/KERNEL.IMG", false, 5000),
         e("BOOT/SUB", true, 0),
         e("BOOT/CFG", true, 0),
@@ -328,4 +333,27 @@ fn entries_list_hidden_and_system_files() {
     let list = card_entries(&mut img).unwrap();
     let paths: Vec<(&str, u8)> = list.iter().map(|e| (e.path.as_str(), e.attr)).collect();
     assert_eq!(paths, vec![("HIDDEN.TXT", 0x22), ("SYSTEM.TXT", 0x24)]);
+}
+
+/// A file with a long name lists its 8.3 name beside it. A name that is
+/// already 8.3 in upper case has no separate short name.
+#[test]
+fn entries_give_the_short_name_of_a_long_named_file() {
+    for mib in SIZES {
+        let t = vec![
+            ("A long file name.text", Some(b"x".to_vec())),
+            ("PLAIN.TXT", Some(b"y".to_vec())),
+        ];
+        let mut img = build(mib, &t).unwrap();
+        let list = card_entries(&mut img).unwrap();
+        let names: Vec<(&str, &str)> = list
+            .iter()
+            .map(|e| (e.path.as_str(), e.short_name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![("A long file name.text", "ALONGF~1.TEX"), ("PLAIN.TXT", "")],
+            "{mib} MiB"
+        );
+    }
 }

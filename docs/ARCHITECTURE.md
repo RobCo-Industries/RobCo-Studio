@@ -154,6 +154,33 @@ It starts no process. `guard` starts QEMU and `boot` builds its command line, an
 
 A refusal is one of three kinds. `NotJson` breaks rule 1. `KeyTwice` breaks rule 2 and names each such key once. `Shape` lists every broken rule from 3 to 12 in the order of the Python tool: rules 3 to 7 in the order of the table, then each of the six repositories in turn, with rules 8 to 12 for that repository. The module carries the cases as its own tests until the pinned library holds the shared vector files. It has no error code in the command's table yet, because no command uses it. It has read only made-up manifests: no release has one yet.
 
+#### card
+
+`card` judges the image of a released card, as a second reader beside the library's Python tools. `check()` takes the bytes of the card, an optional suite manifest and an optional `SHA256SUMS` text, and gives a `Report`: the chain of the card and one `Verdict` per check and subject, in the order of the table of "robco card check" in [STUDIO_CLI.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/STUDIO_CLI.md). The check names, the states and the chains are types whose text is the spec's word.
+
+| Check | What it looks at |
+|---|---|
+| `layout` | The MBR, read in Rust, and a FAT32 volume that mounts and lists |
+| `chain` | `/RETROS.IMG` or `/PIPOS.IMG`, exactly one |
+| `image` | Each file of the chain's table, validated by `rimg_validate` with the magic, subtype and slot of its row |
+| `item` | Each `.HTP` file: its kind, the title and whether it has an icon |
+| `firmware` | No `bootcode.bin`, `start.elf` or `fixup.dat` in any folder or case |
+| `manifest` | `suite::parse` of the manifest |
+| `version` | The `image_version` of each image against the manifest's version of the repository that builds it |
+| `commits` | `VERSIONS.TXT` of the card by the rules of `verify-night` |
+| `sums` | One line for the card's file name, with the card's SHA-256 |
+
+Every check runs, also after another failed. A check that an earlier failure blocks is `not run`. Bytes that are no card fail `layout`. The module mounts a copy, so the card's bytes never change. It reads no file and runs no command: the caller reads the files and passes the bytes. No command uses it yet.
+
+The pinned library lacks two things, and the module reads so:
+
+| Gap | Reading |
+|---|---|
+| It knows no data item and fails kinds 2 to 5 at step 4 | After the library passed steps 1 to 3, the module runs the data part of steps 3 to 6 in Rust, by the offsets of IMAGE_FORMAT.md, with the library's CRC |
+| It takes ABI major 1 for `ROM1` and `ROBCO78`, where the spec says 2 | A program or ROM is checked against the library's own major. A data item, checked in Rust, against 2 |
+
+The title and the icon of an item and the `subtype` of an image that failed are read in Rust too, since the library gives the header only to an image that passed. The library lists each file by its stored name, the long one when there is one, and gives its 8.3 short name beside it. `firmware` compares both, since the first boot stage reads its files by short name.
+
 ### studio-net
 
 The `https` transport. It implements `studio-core`'s `Transport` trait, so the installer still counts, hashes and bounds every byte and decides every error code. It is a crate of its own so that the TLS stack stays out of `studio-core`, and out of any program that downloads nothing. It is a small HTTP/1.1 client over `rustls`, so each rule below is in one file, `crates/studio-net/src/lib.rs`:
