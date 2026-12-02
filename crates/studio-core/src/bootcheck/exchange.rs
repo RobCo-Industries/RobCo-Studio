@@ -24,6 +24,8 @@ const START: &[u8] = b"deitrix: start tab=";
 
 /// The prefix of the line of a new tab.
 const TAB: &[u8] = b"deitrix: tab=";
+/// The whole line Deitrix prints for the position the tool asks for.
+const TAB_INV: &[u8] = b"deitrix: tab=INV";
 
 /// The last line of the Pip-Boy chain.
 pub(super) const DEITRIX_READY: &[u8] = b"deitrix: ready";
@@ -319,8 +321,10 @@ fn pipos(step: &mut Pipos, status: &mut Status, line: &[u8]) -> Out {
         }
         Pipos::Ready(_) => {}
         Pipos::Tab => {
-            if let Some(tab) = tab_name(line, TAB) {
-                *status = if tab == b"INV" {
+            if tab_name(line, TAB).is_some() {
+                // The spec gives the whole answer line, so the line is
+                // compared whole: only the start line may carry more text.
+                *status = if line == TAB_INV {
                     Status::Done(State::Held, String::new())
                 } else {
                     Status::Done(

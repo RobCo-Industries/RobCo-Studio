@@ -934,6 +934,22 @@ fn the_pipos_exchange_fails_on_another_tab() {
 }
 
 #[test]
+fn the_pipos_exchange_fails_on_a_tab_line_with_more_text() {
+    // The spec gives the whole answer line. Only the start line may carry
+    // more text after its tab name.
+    let mut lines = log(PIPBOY);
+    lines.push("deitrix: tab=INV extra".to_string());
+    let fed = feed_input(Chain::Pipboy, &lines);
+    let j = fed.judge.finish(None);
+    let v = find(&j, Check::Input, "pipos");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(
+        v.detail,
+        "expected deitrix: tab=INV, read deitrix: tab=INV extra"
+    );
+}
+
+#[test]
 fn the_pipos_exchange_does_not_run_on_a_card_that_starts_on_inv() {
     let lines = swap(
         &log(PIPBOY),
