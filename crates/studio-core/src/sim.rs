@@ -796,12 +796,15 @@ impl Machine {
     /// new, the run checks in this order:
     ///
     /// 1. A failure of the keeper or the reader recorded before the
-    ///    limit passed: the run fails with it.
+    ///    limit passed: the run fails with it. Once the limit passed, the
+    ///    run first takes what waits from the reader, without waiting, so
+    ///    a failure from before the limit is seen. The bytes taken so go
+    ///    to `line` with the held lines.
     /// 2. The limit: once it passed, the run gives `Timeout`.
     /// 3. Only then the line, which may end the run.
     ///
-    /// So a limit that passed already gives `Timeout` before any read and
-    /// before any held line is judged, and a slow `line` cannot let a
+    /// So a limit that passed already gives `Timeout`, or the failure from
+    /// before it, without a wait and before any held line is judged, and a slow `line` cannot let a
     /// line past the limit end the run.
     ///
     /// On `Timeout` or a failure, the whole lines still held, then the
@@ -858,19 +861,54 @@ impl Machine {
                 continue;
             };
             match reader.bytes.recv_timeout(wait) {
-                Ok(Serial::Bytes(b)) => {
-                    reader.queued.fetch_sub(b.len(), Ordering::SeqCst);
-                    let whole = self.lines.push(&b);
-                    self.pending.extend(whole);
-                }
-                Ok(Serial::Failed(f, at)) => self.serial_failure = Some((f, at)),
+                Ok(message) => self.take(message),
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    self.serial_failure = Some((
-                        Fail::Closed("the serial reader stopped".into()),
-                        Instant::now(),
-                    ));
+                Err(RecvTimeoutError::Disconnected) => self.reader_gone(),
+            }
+        }
+    }
+
+    /// Keeps one message of the reader: bytes become lines, in order, and
+    /// a failure is kept with its instant.
+    fn take(&mut self, message: Serial) {
+        match message {
+            Serial::Bytes(b) => {
+                if let Some(reader) = &self.reader {
+                    reader.queued.fetch_sub(b.len(), Ordering::SeqCst);
                 }
+                let whole = self.lines.push(&b);
+                self.pending.extend(whole);
+            }
+            Serial::Failed(f, at) => self.serial_failure = Some((f, at)),
+        }
+    }
+
+    /// Records a reader that ended without a word as a closed port.
+    fn reader_gone(&mut self) {
+        if self.serial_failure.is_none() {
+            self.serial_failure = Some((
+                Fail::Closed("the serial reader stopped".into()),
+                Instant::now(),
+            ));
+        }
+    }
+
+    /// Takes every message that waits from the reader, without waiting,
+    /// up to its failure. It takes at most [`SERIAL_CAP`] bytes, so a
+    /// reader that keeps sending cannot hold it.
+    fn take_waiting(&mut self) {
+        let mut taken = 0;
+        while self.serial_failure.is_none() && taken <= SERIAL_CAP {
+            let Some(reader) = &self.reader else { return };
+            match reader.bytes.try_recv() {
+                Ok(message) => {
+                    if let Serial::Bytes(b) = &message {
+                        taken += b.len();
+                    }
+                    self.take(message);
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => self.reader_gone(),
             }
         }
     }
@@ -878,7 +916,12 @@ impl Machine {
     /// What ends the run now, if anything, in the order of [`Machine::run`]:
     /// a failure of the keeper or the reader that came before `deadline`,
     /// then `deadline` itself. `None` lets the run judge a line or read.
-    fn verdict(&self, deadline: Instant) -> Option<Result<Stop, SimError>> {
+    fn verdict(&mut self, deadline: Instant) -> Option<Result<Stop, SimError>> {
+        // A failure of the reader may still wait in the channel behind
+        // bytes. Take what waits before the limit may win.
+        if Instant::now() >= deadline {
+            self.take_waiting();
+        }
         let failures = [
             self.keeper.as_ref().and_then(Keeper::failure),
             self.serial_failure.clone(),

@@ -813,18 +813,25 @@ fn run_times_out() {
 #[test]
 fn run_limit_counts_from_cont() {
     // A line waits from the start, and the limit passed before `run`, so
-    // the run never reads it.
+    // the run never judges it. The run takes it to look for a failure,
+    // and hands it to `line` with the held lines.
     let stand = Stand::new(
         Some(qmp_running()),
         Some(pl011(vec![Step::Bytes(b"late\n".to_vec())])),
         Some(vec![Step::Drain]),
     );
     let mut m = started(&stand, timing());
+    let waited = Instant::now() + LIMIT;
+    while m.reader.as_ref().unwrap().queued.load(Ordering::SeqCst) < 5 {
+        assert!(Instant::now() < waited, "the line never came");
+        std::thread::sleep(ms(5));
+    }
     std::thread::sleep(ms(400));
     let mut run = crate::serial::Run::new(Some(b"late"));
     let (stop, got) = run_lines(&mut m, &mut run, ms(200));
     assert!(matches!(stop, Ok(Stop::Timeout)), "{stop:?}");
-    assert!(got.is_empty(), "{got:?}");
+    assert_eq!(got, [b"late".to_vec()]);
+    assert!(run.line(b"late").is_some());
 }
 
 #[test]
@@ -1436,4 +1443,47 @@ fn send_to_a_slow_pl011_ends_at_the_write_limit() {
     stand.finish();
     let got = got.expect("send did not return");
     assert!(got.starts_with("Err(Died("), "{got}");
+}
+
+/// Waits, at most [`LIMIT`], until the reader thread of `m` ended.
+fn wait_reader_ended(m: &Machine) {
+    let waited = Instant::now() + LIMIT;
+    while !m
+        .reader
+        .as_ref()
+        .and_then(|r| r.thread.as_ref())
+        .is_none_or(JoinHandle::is_finished)
+    {
+        assert!(Instant::now() < waited, "the reader never ended");
+        std::thread::sleep(ms(5));
+    }
+}
+
+#[test]
+fn run_after_the_limit_sees_a_serial_failure_from_before_it() {
+    // The PL011 sends a line and closes. The test waits until the reader
+    // ended on that close, so its failure waits in the channel. The limit
+    // ends just after that instant, and the run starts once it passed.
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(vec![
+            Step::WaitCmd("cont", 1),
+            Step::Bytes(b"one\n".to_vec()),
+            Step::Close,
+        ]),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    wait_reader_ended(&m);
+    let limit = Instant::now().duration_since(m.since) + ms(1);
+    let deadline = m.since + limit;
+    while Instant::now() <= deadline {
+        std::thread::sleep(ms(5));
+    }
+    let mut run = crate::serial::Run::new(Some(b"one"));
+    let (stop, got) = run_lines(&mut m, &mut run, limit);
+    assert!(matches!(stop, Err(SimError::Died(_))), "{stop:?}");
+    // The bytes before the failure reach `line`, never `run`.
+    assert_eq!(got, [b"one".to_vec()]);
+    assert!(run.line(b"one").is_some());
 }
