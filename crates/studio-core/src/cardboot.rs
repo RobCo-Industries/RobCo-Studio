@@ -632,9 +632,9 @@ fn start(req: &Request<'_>, ready: &Ready, report: &mut dyn Report) -> Result<St
                 take(&mut process),
             )
         })?;
-    process.stderr = guarded.take_stderr().map(|s| {
-        std::thread::spawn(move || collect_stderr(s))
-    });
+    process.stderr = guarded
+        .take_stderr()
+        .map(|s| std::thread::spawn(move || collect_stderr(s)));
     process.guarded = Some(guarded);
     let mut machine = sim::Machine::connect(&ports, Timing::default())
         .map_err(|e| Start::Machine(e, take(&mut process)))?;
