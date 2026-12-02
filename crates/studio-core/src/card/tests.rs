@@ -735,6 +735,58 @@ fn a_firmware_file_in_any_folder_and_case_fails_firmware() {
     }
 }
 
+/// Gives the file whose 8.3 name is `from` the 8.3 name `to`, so its long
+/// name stays and its short name changes. A FAT directory entry is 32
+/// bytes. In the short entry, bytes 0 to 10 hold the 8.3 name, space
+/// padded, with no dot. The long-name entries of a file come just before
+/// its short entry: byte 11 of each is the attribute 0x0F, and byte 13 is
+/// the checksum of the 11 bytes of the short name. The checksum rule of FAT
+/// long names: for each byte, rotate the sum right by one bit, then add the
+/// byte, all in 8 bits.
+fn rename_short(img: &mut [u8], from: &[u8; 11], to: &[u8; 11]) {
+    let at = img
+        .windows(11)
+        .position(|w| w == from)
+        .expect("the short entry is on the card");
+    assert_eq!(at % 32, 0, "a directory entry starts on 32 bytes");
+    img[at..at + 11].copy_from_slice(to);
+    let sum = to.iter().fold(0u8, |s, &b| {
+        ((s & 1) << 7).wrapping_add(s >> 1).wrapping_add(b)
+    });
+    let mut lfn = at;
+    while lfn >= 32 && img[lfn - 32 + 11] == 0x0F {
+        lfn -= 32;
+        img[lfn + 13] = sum;
+    }
+    assert!(lfn < at, "the file has long-name entries");
+}
+
+#[test]
+fn a_file_whose_short_name_is_firmware_fails_firmware() {
+    let files = with(
+        pipboy_files(),
+        "Harmless long name.txt",
+        Some(b"fw".to_vec()),
+    );
+    let mut img = card(&files);
+    rename_short(&mut img, b"HARMLE~1TXT", b"START   ELF");
+    let list = studio_sys::card_entries(&mut img).unwrap();
+    let e = list
+        .iter()
+        .find(|e| e.path == "Harmless long name.txt")
+        .expect("the long name is still listed");
+    assert_eq!(e.short_name, "START.ELF");
+    let r = run(&img);
+    let v = find(&r, Check::Firmware, "");
+    assert_eq!(v.state, State::Failed);
+    assert!(
+        v.detail
+            .contains("/Harmless long name.txt by its short name START.ELF"),
+        "{}",
+        v.detail
+    );
+}
+
 #[test]
 fn a_firmware_folder_is_no_firmware_file() {
     let files = with(pipboy_files(), "START.ELF/X.TXT", Some(b"x".to_vec()));

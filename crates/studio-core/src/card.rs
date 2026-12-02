@@ -878,19 +878,25 @@ fn validate(
 /// `FILES` line of RobCo-Core's `tools/fetch_firmware.sh`.
 const FIRMWARE: [&str; 3] = ["bootcode.bin", "start.elf", "fixup.dat"];
 
-/// Fails when a file in any folder has a firmware name, in any case.
-/// The library lists each file by the name it stores, the long name when
-/// there is one, so a short name that differs from its long name is not
-/// seen.
+/// Fails when a file in any folder has a firmware name, in any case, as
+/// its long name or as its 8.3 short name. The first boot stage reads its
+/// files by short name. The detail names each path and the name that
+/// matched.
 fn firmware(entries: &[CardEntry]) -> Result<String, String> {
+    let is_firmware = |name: &str| FIRMWARE.iter().any(|f| f.eq_ignore_ascii_case(name));
     let found: Vec<String> = entries
         .iter()
         .filter(|e| !e.is_dir)
-        .filter(|e| {
+        .filter_map(|e| {
             let name = e.path.rsplit('/').next().unwrap_or_default();
-            FIRMWARE.iter().any(|f| f.eq_ignore_ascii_case(name))
+            if is_firmware(name) {
+                Some(format!("/{} by its long name", e.path))
+            } else if is_firmware(&e.short_name) {
+                Some(format!("/{} by its short name {}", e.path, e.short_name))
+            } else {
+                None
+            }
         })
-        .map(|e| format!("/{}", e.path))
         .collect();
     if found.is_empty() {
         Ok(String::new())

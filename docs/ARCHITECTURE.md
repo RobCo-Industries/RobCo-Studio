@@ -162,7 +162,7 @@ The pinned library lacks two things, and the module reads so:
 | It knows no data item and fails kinds 2 to 5 at step 4 | After the library passed steps 1 to 3, the module runs the data part of steps 3 to 6 in Rust, by the offsets of IMAGE_FORMAT.md, with the library's CRC |
 | It takes ABI major 1 for `ROM1` and `ROBCO78`, where the spec says 2 | A program or ROM is checked against the library's own major. A data item, checked in Rust, against 2 |
 
-The title and the icon of an item and the `subtype` of an image that failed are read in Rust too, since the library gives the header only to an image that passed. The library lists each file by its stored name, the long one when there is one, so `firmware` cannot see a short name that differs from its long name.
+The title and the icon of an item and the `subtype` of an image that failed are read in Rust too, since the library gives the header only to an image that passed. The library lists each file by its stored name, the long one when there is one, and gives its 8.3 short name beside it. `firmware` compares both, since the first boot stage reads its files by short name.
 
 ### studio-net
 
