@@ -2905,7 +2905,6 @@ dependencies = [
 name = "robco"
 version = "0.0.0"
 dependencies = [
- "libc",
  "serde_json",
  "studio-core",
  "studio-net",
@@ -3402,6 +3401,7 @@ name = "studio-core"
 version = "0.0.0"
 dependencies = [
  "flate2",
+ "libc",
  "serde",
  "serde_json",
  "sha2",

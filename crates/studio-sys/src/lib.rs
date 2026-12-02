@@ -295,6 +295,20 @@ pub struct PackOpts<'a> {
     pub entry: i64,
 }
 
+/// The inputs of [`rimg_data`]. The numbers are signed and 64 bits wide,
+/// so the C sees a value out of range and returns its code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DataOpts<'a> {
+    /// Name, image version, title and icon, as for [`rimg_pack`].
+    pub seal: SealOpts<'a>,
+    /// The kind: 2 data, 3 audio, 4 text or 5 label.
+    pub subtype: i64,
+    /// The sample rate of audio, or `None` for the C's default.
+    pub rate: Option<i64>,
+    /// Audio alone: sets the loop flag.
+    pub looped: bool,
+}
+
 /// The C strings a [`SealOpts`] points at, kept alive for one call.
 struct SealTexts {
     name: Option<CString>,
@@ -415,6 +429,54 @@ pub fn rimg_pack(payload: &[u8], opts: &PackOpts<'_>) -> Result<Vec<u8>, Error> 
     if len > out.len() {
         return Err(Error::new(
             "rimg_pack",
+            ffi::RIMG_E_IO,
+            "length past the buffer",
+        ));
+    }
+    out.truncate(len);
+    Ok(out)
+}
+
+/// Builds a data item from a payload with `rimg_data`: the C runs every
+/// step and writes the result. On a failure no bytes come back. Every check
+/// of the payload and options is the C's, and its `RIMG_E_*` code comes
+/// back unchanged. The wrapper's own errors have code -1, as for
+/// [`rimg_pack`].
+pub fn rimg_data(payload: &[u8], opts: &DataOpts<'_>) -> Result<Vec<u8>, Error> {
+    let texts = SealTexts::new("rimg_data", &opts.seal)?;
+    let c = ffi::RimgDataOpts {
+        seal: texts.c_opts(&opts.seal),
+        subtype: opts.subtype,
+        has_rate: c_int::from(opts.rate.is_some()),
+        rate: opts.rate.unwrap_or(0),
+        loop_: c_int::from(opts.looped),
+    };
+    let cap = payload
+        .len()
+        .checked_add(ffi::RIMG_DATA_END)
+        .ok_or_else(|| Error::new("rimg_data", -1, "the payload is too long"))?;
+    let mut out = zeroed("rimg_data", cap)?;
+    let mut len = 0usize;
+    // SAFETY: the payload pointer and length come from one slice, the
+    // output pointer and capacity from one buffer; they do not overlap. `c`
+    // points into `texts` and `opts`, which outlive the call, and its
+    // strings end with NUL. `len` outlives the call.
+    let rc = unsafe {
+        ffi::rimg_data(
+            payload.as_ptr().cast(),
+            payload.len(),
+            &c,
+            out.as_mut_ptr().cast(),
+            out.len(),
+            &mut len,
+        )
+    };
+    if rc != ffi::RIMG_OK {
+        return Err(rimg_error("rimg_data", rc));
+    }
+    if len > out.len() {
+        return Err(Error::new(
+            "rimg_data",
             ffi::RIMG_E_IO,
             "length past the buffer",
         ));

@@ -79,7 +79,8 @@ fn leading_zeros_are_ignored() {
         parse_version("0065535.0255.000").unwrap().image_version(),
         0xFFFF_FF00
     );
-    assert_eq!(parse_abi("01.0003").unwrap().abi_version(), 0x0001_0003);
+    // An ABI has one spelling: no leading zero, by "[target]".
+    assert!(parse_abi("01.0003").is_err());
 }
 
 // One fixture per code of the spec's "Errors" table.
@@ -305,13 +306,23 @@ fn code_abi() {
     check(
         err(&with("\"1.3\"", "\"1.65536\"")),
         "abi",
-        "\"1.65536\": not MAJOR.MINOR, each 0 to 65535",
+        "\"1.65536\": not MAJOR.MINOR, each 0 to 65535 with no leading zero",
     );
     check(
         err(&with("\"1.3\"", "\"1.3.0\"")),
         "abi",
-        "\"1.3.0\": not MAJOR.MINOR, each 0 to 65535",
+        "\"1.3.0\": not MAJOR.MINOR, each 0 to 65535 with no leading zero",
     );
+}
+
+#[test]
+fn abi_refuses_a_leading_zero() {
+    for bad in ["01.3", "1.03", "00.1", "1.00", "001.3"] {
+        assert_eq!(parse_abi(bad).unwrap_err().code(), "abi", "{bad}");
+    }
+    for (ok, minor) in [("1.0", 0), ("1.3", 3), ("1.10", 10), ("1.65535", 65535)] {
+        assert_eq!(parse_abi(ok).unwrap().minor, minor, "{ok}");
+    }
 }
 
 #[test]
@@ -471,7 +482,7 @@ fn pattern_star_matches_runs() {
 fn culvert_example_keeps_its_makefile_order() {
     let m = parse(include_bytes!("../../tests/manifest/culvert.toml")).unwrap();
     assert_eq!(m.project.name, "CULVERT");
-    assert_eq!(m.target.abi.abi_version(), 0x0001_0004);
+    assert_eq!(m.target.abi.abi_version(), 0x0001_0000);
     assert_eq!(
         expand_sources(&m.build.sources, CULVERT_FILES).unwrap(),
         ["main.c", "game.c", "logic.c", "draw.c"]
@@ -714,4 +725,129 @@ fn a_link_loop_error_is_known_on_each_system() {
     let code = 62;
     assert!(is_loop(&std::io::Error::from_raw_os_error(code)));
     assert!(!is_loop(&std::io::Error::from_raw_os_error(2)));
+}
+
+#[test]
+fn a_project_name_is_no_device_name() {
+    for dev in ["CON", "PRN", "AUX", "NUL", "COM0", "COM9", "LPT0", "LPT9"] {
+        let e = err(&with("\"PIPES\"", &format!("\"{dev}\"")));
+        assert_eq!(e.code(), "name", "{dev}");
+        assert!(e.detail().ends_with("a device name on Windows"), "{e}");
+        assert_eq!(check_project_name(dev).unwrap_err().code(), "name");
+    }
+    for ok in ["COM10", "LPT", "CONSOLE", "NULL", "AUX-1", "COM_1"] {
+        assert!(check_project_name(ok).is_ok(), "{ok}");
+    }
+    // `COM¹` is outside A to Z, 0 to 9, _ and -, so the character rule
+    // refuses it first.
+    assert!(check_project_name("COM\u{b9}").is_err());
+}
+
+#[test]
+fn rule_4_every_component_is_a_plain_name() {
+    // The spec's examples and the edge on each side of the 66 characters.
+    for bad in [
+        "my file.c",
+        "caf\u{e9}.c",
+        "src/aux.c",
+        "a.",
+        "src/a`.c",
+        "src/a@.c",
+        "src/a~1.c",
+        "src/a{.c",
+        "src/a[.c",
+        "src/a,.c",
+        "CON/x.c",
+        "lpt0.c",
+        "src/COM\u{b9}.c",
+    ] {
+        let e = err(&with("[target]", &format!("icon = \"{bad}\"\n[target]")));
+        assert_eq!(e.code(), "path", "{bad}: {e}");
+    }
+    for ok in ["AZaz09._-+.pbm", "art/Icon.pbm", ".icon", "com10.pbm"] {
+        let m = parse(with("[target]", &format!("icon = \"{ok}\"\n[target]")).as_bytes());
+        assert!(m.is_ok(), "{ok}: {m:?}");
+    }
+}
+
+#[test]
+fn rule_4_sets_the_wildcard_aside() {
+    let sources = |p: &str| parse(format!("{BASE}[build]\nsources = [\"{p}\"]\n").as_bytes());
+    // The table of rule 4 in "Syntax", read with `_` for each `*`.
+    for ok in [
+        "src/*.c",
+        "*.c",
+        "src/a*b.c",
+        "*",
+        "src/*_x.c",
+        "*ux.c",
+        "con*.c",
+        "src/*ux.c",
+    ] {
+        assert!(sources(ok).is_ok(), "{ok}");
+    }
+    // A wildcard does not hide a bad character, a dot at the end or a
+    // device stem that every match would share.
+    for bad in [
+        "src/* .c",
+        "src/*.",
+        "src/aux.*",
+        "aux.*",
+        "*.",
+        "my *.c",
+        "s*/main.c",
+        "my src/*.c",
+        "src/*\u{e9}.c",
+    ] {
+        assert_eq!(sources(bad).unwrap_err().code(), "path", "{bad}");
+    }
+}
+
+#[test]
+fn pbm_numbers_are_1_to_9_ascii_digits() {
+    let p1 = |w: &[u8], h: &[u8]| {
+        let mut b = b"P1\n".to_vec();
+        b.extend(w);
+        b.push(b' ');
+        b.extend(h);
+        b.push(b'\n');
+        b.extend(b"0".repeat(1024));
+        read_icon("i", Some(&b))
+    };
+    // IMAGE_FORMAT.md, "Numbers in a PBM header": the seven vectors.
+    for (w, h) in [
+        (&b"+32"[..], &b"32"[..]),
+        (b"-32", b"32"),
+        (b"3_2", b"32"),
+        (b"0000000032", b"32"),
+        (b"32\x0b", b"32"),
+        (b"32", b"+32"),
+        (b"0x20", b"32"),
+        (b"32.0", b"32"),
+        (b"\xef\xbc\x93\xef\xbc\x92", b"32"),
+    ] {
+        let e = p1(w, h).unwrap_err();
+        assert!(
+            e.detail().contains("1 to 9 ASCII digits"),
+            "{w:?} {h:?}: {e}"
+        );
+    }
+    assert_eq!(p1(b"032", b"000000032").unwrap(), [0; ICON_SIZE]);
+    // Nine digits read, and a value that is not 32 is a size error.
+    let e = p1(b"999999999", b"32").unwrap_err();
+    assert!(e.detail().contains("icon is 999999999x32"), "{e}");
+    let e = p1(b"0", b"00").unwrap_err();
+    assert!(e.detail().contains("icon is 0x0"), "{e}");
+}
+
+/// Many paths, each in two groups: each keeps its first place in one pass.
+#[test]
+fn order_sources_of_many_paths_is_fast() {
+    let paths: Vec<String> = (0..crate::quick::MANY)
+        .map(|n| format!("s/{n}.c"))
+        .collect();
+    let out = crate::quick::within_bound("order_sources", || {
+        order_sources(vec![paths.clone(), paths.clone()])
+    });
+    assert_eq!(out.len(), crate::quick::MANY);
 }

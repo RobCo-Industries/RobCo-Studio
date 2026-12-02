@@ -14,22 +14,28 @@
 //! and [`sim`], which talks to a waiting QEMU over QMP and its serial ports.
 //! [`suite`] reads the manifest of a suite release.
 //! [`card`] judges the image of a released card.
+//! [`untrusted`] is the one way to read a file that Studio did not write.
 //! It must never depend on a window or toolkit crate, nor on the two
 //! programs. It holds no `unsafe` code.
 #![forbid(unsafe_code)]
 
 pub mod boot;
 pub mod card;
+pub mod child_env;
 pub mod codes;
 pub mod guard;
 pub mod install;
+pub mod json;
 pub mod manifest;
 pub mod plan;
+#[cfg(test)]
+mod quick;
 pub mod resolve;
 pub mod serial;
 pub mod sim;
 pub mod suite;
 pub mod templates;
+pub mod untrusted;
 
 /// The version of Studio, from `workspace.package.version` in the root
 /// `Cargo.toml`. Every program prints this one value.

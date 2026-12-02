@@ -4,8 +4,11 @@
 //!
 //! Implements RobCo-Core `docs/spec/SDK_PACKAGE.md`, sections "The archive",
 //! "The cache folder", "What the cache records", "Reading sdk.json", "What
-//! must equal the index entry", "Tool archives" and "Hashes", as read at
-//! RobCo-Core commit `e004c73`.
+//! must equal the index entry", "Layout of pipos", "Tool archives" and
+//! "Hashes", as read at RobCo-Core commit `e004c73`, with the rules of the
+//! spec's update for licences, `flags.json` and `boot.json`. Before a
+//! `pipos` package enters the cache, it reads `flags.json` as a build
+//! does and `boot.json` as a run does.
 //!
 //! A command calls [`package`] and [`tool`] between resolving and writing
 //! the lock: steps 7 and 9 of "The steps of update, build, run and test".
@@ -30,7 +33,7 @@
 //! - A failure removes the temporary folder. Nothing is retried from
 //!   another place.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -41,11 +44,12 @@ use sha2::{Digest, Sha256};
 
 use crate::codes::ErrorCode;
 use crate::resolve::index::{
-    Archive, IndexPackage, is_archive_path, is_portable_name as is_portable, is_root,
+    Archive, IndexPackage, is_archive_path, is_plain_name, is_portable_name as is_portable, is_root,
 };
 use crate::resolve::{self, sdk_json};
 use crate::resolve::{is_host_name, is_package_name, is_tool_version};
 use crate::templates;
+use crate::untrusted;
 
 /// The file of "What the cache records", right under an installed folder.
 pub const RECORD: &str = ".robco-archive";
@@ -56,35 +60,33 @@ pub const TEMP: &str = "tmp";
 /// The name of the manifest at the root of a package archive.
 const MANIFEST: &str = "sdk.json";
 
-// The bounds below are this file's own: the spec does not state them yet.
-// Each read of compressed data stops one byte past its bound.
+// The bounds below are those of "Limits", "Limits of a templates package"
+// and "Tool archives" of `SDK_PACKAGE.md`. Each read of compressed data stops one byte past its bound.
 
 /// The most bytes of `sdk.json`, for the installer and for every command
-/// that reads it from the cache. The spec does not state this limit yet.
+/// that reads it from the cache, by "Limits".
 pub const MAX_MANIFEST: u64 = 4 << 20;
 /// The most bytes of the `templates.json` of a `templates` package, for
-/// the installer and for `robco new`. The spec does not state this limit
-/// yet.
+/// the installer and for `robco new`, by "Limits of a templates package".
 pub const MAX_TEMPLATES_LIST: u64 = 1 << 20;
 /// The most bytes of one file of a template, for the installer and for
-/// `robco new`. The spec does not state this limit yet.
+/// `robco new`, by "Limits of a templates package".
 pub const MAX_TEMPLATE_FILE: u64 = 16 << 20;
 /// The most files of one template, for the installer and for `robco new`.
-/// The spec does not state this limit yet.
+/// By "Limits of a templates package".
 pub const MAX_TEMPLATE_FILES: u64 = 4096;
 /// The most bytes of one template, all its files together, for the
-/// installer and for `robco new`. The spec does not state this limit yet.
+/// installer and for `robco new`, by "Limits of a templates package".
 pub const MAX_TEMPLATE_BYTES: u64 = 64 << 20;
 /// The most bytes a tool archive may write, all entries together, and the
-/// most bytes of the tar stream of a tar.gz once ungzipped. The spec does
-/// not state this limit yet. The pinned compiler unpacks to about 1 GiB.
+/// most bytes of the tar stream of a tar.gz once ungzipped, by "Tool
+/// archives". The pinned compiler unpacks to about 1 GiB.
 const MAX_TOOL_BYTES: u64 = 8 << 30;
-/// The most entries of a tool archive. The spec does not state this limit
-/// yet.
+/// The most entries of a tool archive, by "Tool archives".
 const MAX_TOOL_ENTRIES: u64 = 400_000;
 /// The most bytes of a zip link target, and of the tar records between
 /// the data of two entries: headers, long names, long link targets and pax
-/// records. The spec does not state this limit yet.
+/// records, by "Tool archives".
 const MAX_META: u64 = 1 << 20;
 
 /// The bounds of one install, as parameters so that tests can use small
@@ -141,8 +143,14 @@ impl Transport for LocalFiles {
         let path = join_inside(&self.base, url, || {
             format!("nothing was fetched from {url}: not a path inside the index folder")
         })?;
-        let mut file = File::open(&path)
-            .map_err(|e| format!("nothing was fetched from {}: {}", path.display(), e.kind()))?;
+        let (mut file, _) = untrusted::open(&path, u64::MAX).map_err(|e| {
+            let why = match e {
+                untrusted::ReadError::Io(e) => e.kind().to_string(),
+                untrusted::ReadError::Link => "a link, not followed".into(),
+                _ => "not a regular file".into(),
+            };
+            format!("nothing was fetched from {}: {why}", path.display())
+        })?;
         io::copy(&mut file, out)
             .map(|_| ())
             .map_err(|e| format!("{}: {e}", path.display()))
@@ -341,13 +349,13 @@ pub fn cached(dir: &Path) -> Result<Cached, Error> {
         Ok(_) => {}
     }
     let record = dir.join(RECORD);
-    match fs::symlink_metadata(&record) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Cached::Unfinished),
-        Err(e) => return Err(read_err(&record, &e)),
-        Ok(m) if !m.is_file() || m.len() != 65 => return Ok(Cached::Unfinished),
-        Ok(_) => {}
-    }
-    let bytes = fs::read(&record).map_err(|e| read_err(&record, &e))?;
+    let bytes = match untrusted::read(&record, 65) {
+        Ok(b) if b.len() == 65 => b,
+        Err(untrusted::ReadError::Io(e)) if e.kind() != ErrorKind::NotFound => {
+            return Err(read_err(&record, &e));
+        }
+        _ => return Ok(Cached::Unfinished),
+    };
     match bytes.split_last() {
         Some((b'\n', hash)) => match std::str::from_utf8(hash) {
             Ok(h) if is_hash(h) => Ok(Cached::Holds(h.to_owned())),
@@ -437,7 +445,7 @@ fn package_with(
     let version = entry.version.to_string();
     // The cache folder names come from the entry: each must be one plain
     // folder name. A version prints as digits, letters, `-`, `+` and `.`.
-    if !is_package_name(&entry.name) || !is_portable(&entry.name) || !is_folder_name(&version) {
+    if !is_package_name(&entry.name) || !is_plain_name(&entry.name) || !is_folder_name(&version) {
         return Err(open_in(
             progress,
             Phase::Install,
@@ -528,8 +536,8 @@ fn tool_with(
     // name must be one plain folder name before it names a cache folder.
     if !is_host_name(name)
         || !is_host_name(host)
-        || !is_portable(name)
-        || !is_portable(host)
+        || !is_plain_name(name)
+        || !is_plain_name(host)
         || !is_folder_name(version)
     {
         return Err(open_in(
@@ -925,10 +933,10 @@ struct PackageFile {
     name: String,
 }
 
-/// One plain folder name: a tool version by its form that [`is_portable`]
-/// accepts too.
+/// One plain folder name of the cache, by "The cache folder": a version
+/// that is a plain name of 1 to 64 characters.
 fn is_folder_name(s: &str) -> bool {
-    is_tool_version(s) && is_portable(s)
+    is_tool_version(s)
 }
 
 /// Checks a package archive by "The archive", reads `sdk.json` and checks
@@ -941,6 +949,7 @@ fn extract_package(
     limits: Limits,
 ) -> Result<(), Error> {
     let bad = |d: String| Error::PackageArchive(d);
+    // The archive was written by this run, in its own temporary folder.
     let file = File::open(archive).map_err(|e| read_err(archive, &e))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| bad(format!("not a zip archive: {e}")))?;
 
@@ -948,6 +957,8 @@ fn extract_package(
     let mut dirs: Vec<String> = Vec::new();
     // Every name, with whether it is a file.
     let mut seen: Vec<(String, bool)> = Vec::new();
+    // Every name by its folded key, with whether it is a file.
+    let mut folded: HashMap<String, bool> = HashMap::new();
     for i in 0..zip.len() {
         let f = zip
             .by_index_raw(i)
@@ -984,8 +995,7 @@ fn extract_package(
                 "{raw}: the archive holds an entry named {RECORD}"
             )));
         }
-        // An archive has few entries, so each pair is compared.
-        if seen.iter().any(|(n, _)| resolve::same_but_case(n, name)) {
+        if folded.insert(resolve::fold_case(name), !dir).is_some() {
             return Err(bad(format!(
                 "{raw}: another entry has this name, or one that differs only in case"
             )));
@@ -1005,10 +1015,7 @@ fn extract_package(
         let mut at = 0;
         while let Some(p) = name[at..].find('/') {
             let parent = &name[..at + p];
-            if seen
-                .iter()
-                .any(|(n, file)| *file && resolve::same_but_case(n, parent))
-            {
+            if folded.get(&resolve::fold_case(parent)) == Some(&true) {
                 return Err(bad(format!("{name}: {parent} is a file of the archive")));
             }
             at += p + 1;
@@ -1078,9 +1085,11 @@ fn extract_package(
     // After the two checks above, so an unlisted entry or a listed one
     // that is absent keeps its own error. Before anything is extracted,
     // so before the install is recorded as finished.
-    if entry.name == resolve::TEMPLATES {
-        check_templates(&mut zip, &sdk, &files, &dirs, bytes.len() as u64, limits)?;
-    }
+    let templates = if entry.name == resolve::TEMPLATES {
+        check_templates(&mut zip, &sdk, &files, &dirs, bytes.len() as u64, limits)?
+    } else {
+        Vec::new()
+    };
 
     let outside = |n: &str| {
         bad(format!(
@@ -1124,7 +1133,60 @@ fn extract_package(
             )));
         }
     }
+    // After the hashes, before the package enters the cache.
+    if entry.name == resolve::PIPOS {
+        check_pipos_files(out, limits.manifest)?;
+    }
+    let mut from_zip = ZipFiles {
+        zip: &mut zip,
+        files: &files,
+        buf: Vec::new(),
+    };
+    for t in &templates {
+        templates::validate_files(t, &mut from_zip)
+            .map_err(|e| Error::Manifest(resolve::Error::PackageManifest(e.detail)))?;
+    }
     Ok(())
+}
+
+/// The files of a `templates` package, answered from the archive. Each
+/// entry must state the size the check saw, and no more than that size is
+/// read.
+struct ZipFiles<'a> {
+    zip: &'a mut zip::ZipArchive<File>,
+    files: &'a [PackageFile],
+    buf: Vec<u8>,
+}
+
+impl templates::TemplateFiles for ZipFiles<'_> {
+    fn read(
+        &mut self,
+        id: &str,
+        file: &templates::TemplateFile,
+    ) -> Result<&[u8], templates::Error> {
+        let name = format!("{id}/{}", file.path);
+        let fail = |why: String| templates::Error {
+            code: "templates: manifest",
+            detail: format!("{name}: {why}"),
+        };
+        let Some(at) = self.files.iter().find(|f| f.name == name) else {
+            return Err(fail("not in the archive".into()));
+        };
+        let mut zf = self
+            .zip
+            .by_index(at.index)
+            .map_err(|e| fail(format!("cannot be read: {e}")))?;
+        if zf.size() != file.size {
+            return Err(fail(format!("the archive states {} bytes", zf.size())));
+        }
+        self.buf.clear();
+        let n = copy_bounded(&mut zf, &mut self.buf, file.size)
+            .map_err(|e| fail(format!("cannot be read: {}", e.inner())))?;
+        if n != file.size {
+            return Err(fail(format!("holds {n} bytes, not {}", file.size)));
+        }
+        Ok(&self.buf)
+    }
 }
 
 /// The file of a `templates` package that lists its templates.
@@ -1138,10 +1200,12 @@ pub const TEMPLATES_LICENCES_DIR: &str = "LICENSES";
 /// only, so it must hold that file and holds nothing else.
 pub const TEMPLATES_LICENCES: &[&str] = &["MIT.txt"];
 
-/// A `templates` package, by [`templates::validate`], the check `robco
-/// new` makes too. The entries are the archive's, each file with the size
-/// `sdk.json` lists, which the hash of each file then holds to. Fails with
-/// `package: manifest`.
+/// A `templates` package, by [`templates::validate`], the part of the one
+/// check that reads no file of a template. `robco new` makes it too. The
+/// entries are the archive's, each file with the size `sdk.json` lists,
+/// which the hash of each file then holds to. Fails with `package:
+/// manifest`. Returns the templates, whose files the caller checks after
+/// the hashes.
 fn check_templates(
     zip: &mut zip::ZipArchive<File>,
     sdk: &sdk_json::SdkJson,
@@ -1149,7 +1213,7 @@ fn check_templates(
     dirs: &[String],
     manifest_size: u64,
     limits: Limits,
-) -> Result<(), Error> {
+) -> Result<Vec<templates::Template>, Error> {
     let bad = |d: String| Error::Manifest(resolve::Error::PackageManifest(d));
     let list = match files.iter().find(|f| f.name == TEMPLATES_LIST) {
         None => None,
@@ -1191,14 +1255,14 @@ fn check_templates(
         files: limits.template_files,
         bytes: limits.template_bytes,
     };
-    templates::validate(sdk, list.as_deref(), &entries, &tl)
-        .map(|_| ())
-        .map_err(|e| bad(e.detail))
+    templates::validate(sdk, list.as_deref(), &entries, &tl).map_err(|e| bad(e.detail))
 }
 
 /// The files of "Layout of pipos" that a `pipos` package must hold, but
 /// `sdk.json`, which "The archive" already requires.
 const PIPOS_FILES: &[&str] = &[
+    "LICENSES/LicenseRef-FatFs.txt",
+    "LICENSES/LicenseRef-Fixedsys-Excelsior.txt",
     "LICENSES/MIT.txt",
     "boot.json",
     "boot/PIPOS.CFG",
@@ -1224,6 +1288,43 @@ const PIPOS_FILES: &[&str] = &[
     "lib/libpip.a",
     "lib/rom.ld",
 ];
+
+/// The two files of a `pipos` package that an install reads by the rules
+/// of the commands that use them, by "Layout of pipos": `flags.json` as a
+/// build reads it, and `boot.json` as a run reads it. Each is a regular
+/// file of `dir`, read through no link and within `limit` bytes. So an
+/// install keeps no package that `robco build` or `robco run` refuses.
+fn check_pipos_files(dir: &Path, limit: u64) -> Result<(), Error> {
+    let manifest = |d: String| Error::Manifest(resolve::Error::PackageManifest(d));
+    let read = |name: &str| {
+        let path = dir.join(name);
+        untrusted::read(&path, limit).map_err(|e| match e {
+            untrusted::ReadError::Io(e) if e.kind() != ErrorKind::NotFound => read_err(&path, &e),
+            untrusted::ReadError::TooLarge => {
+                manifest(format!("{name}: holds more than {limit} bytes"))
+            }
+            _ => manifest(format!("{name}: not a regular file")),
+        })
+    };
+    let flags = read("flags.json")?;
+    crate::plan::check_flags_json(&flags).map_err(|e| match e {
+        crate::plan::FlagsError::Manifest(d) => manifest(format!("flags.json: {d}")),
+        crate::plan::FlagsError::Format(d) => Error::Manifest(resolve::Error::PackageFormat(
+            format!("flags.json: format {d}"),
+        )),
+    })?;
+    let boot = read("boot.json")?;
+    let text = std::str::from_utf8(&boot)
+        .map_err(|_| manifest("boot.json: the file is not UTF-8".to_owned()))?;
+    crate::boot::parse(text).map_err(|e| {
+        if e.error_code() == "package: format" {
+            Error::Manifest(resolve::Error::PackageFormat(e.to_string()))
+        } else {
+            manifest(e.to_string())
+        }
+    })?;
+    Ok(())
+}
 
 /// "Layout of pipos": a file of the layout that the archive lacks, or that
 /// `files` does not list, fails with `package: manifest` and names the
@@ -1369,6 +1470,7 @@ enum Entry {
 /// folder that `root` names, once it holds `bin/` and no record.
 fn extract_tool(archive: &Path, out: &Path, root: &str, limits: Limits) -> Result<PathBuf, Error> {
     let bad = |d: String| Error::ToolArchive(d);
+    // The archive was written by this run, in its own temporary folder.
     let mut file = File::open(archive).map_err(|e| read_err(archive, &e))?;
     let mut magic = [0u8; 4];
     let n = file.read(&mut magic).map_err(|e| read_err(archive, &e))?;
@@ -1407,9 +1509,8 @@ fn extract_tool(archive: &Path, out: &Path, root: &str, limits: Limits) -> Resul
 
 /// The folder that `root` names inside `out`, resolved by the system.
 ///
-/// The spec does not state the form of `root` yet. Until it does, a `root`
-/// is empty or a path by the rules of "The archive", the rule the index
-/// reader applies too. It is checked again here, on the value about to be
+/// A `root` is empty or a plain path, by the archive object of "The
+/// index", the rule the index reader applies too. It is checked again here, on the value about to be
 /// used, and the folder it names must then resolve to a folder inside
 /// `out`. Any doubt is a refusal.
 fn root_folder(out: &Path, root: &str) -> Result<PathBuf, Error> {
@@ -1431,8 +1532,8 @@ fn root_folder(out: &Path, root: &str) -> Result<PathBuf, Error> {
 }
 
 /// The path of a tool archive entry under `out`. Refuses an absolute name,
-/// a drive letter, a `..` component and a component that is not a plain
-/// name by [`is_portable`]. `.` and empty components are dropped. `None`
+/// a drive letter, a `..` component and a component that is not a
+/// portable name by [`is_portable`]. `.` and empty components are dropped. `None`
 /// for the extraction folder itself.
 fn tool_path(out: &Path, name: &str) -> Result<Option<PathBuf>, Error> {
     let bad = || {
@@ -1788,6 +1889,7 @@ fn too_many(limits: Limits) -> Error {
 fn extract_tool_zip(archive: &Path, out: &Path, limits: Limits) -> Result<(), Error> {
     let mut listed = Vec::new();
     let bad = |d: String| Error::ToolArchive(d);
+    // The archive was written by this run, in its own temporary folder.
     let file = File::open(archive).map_err(|e| read_err(archive, &e))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| bad(format!("not a zip archive: {e}")))?;
     if zip.len() as u64 > limits.tool_entries {
@@ -1872,6 +1974,7 @@ impl<R: Read> Read for Meter<R> {
 /// memory are bounded too.
 fn extract_tool_tar(archive: &Path, out: &Path, limits: Limits) -> Result<(), Error> {
     let bad = |d: String| Error::ToolArchive(d);
+    // The archive was written by this run, in its own temporary folder.
     let file = File::open(archive).map_err(|e| read_err(archive, &e))?;
     let mark = std::rc::Rc::new(std::cell::Cell::new(Mark {
         read: 0,

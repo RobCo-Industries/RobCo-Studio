@@ -70,6 +70,10 @@ static const studio_sys_layout_entry_t entries[] = {
     OF(rimg_pack_opts_t, load_addr), OF(rimg_pack_opts_t, has_mem_size),
     OF(rimg_pack_opts_t, mem_size), OF(rimg_pack_opts_t, has_abi_version),
     OF(rimg_pack_opts_t, abi_version), OF(rimg_pack_opts_t, meta), OF(rimg_pack_opts_t, entry),
+
+    SZ(rimg_data_opts_t), AL(rimg_data_opts_t),
+    OF(rimg_data_opts_t, seal), OF(rimg_data_opts_t, subtype), OF(rimg_data_opts_t, has_rate),
+    OF(rimg_data_opts_t, rate), OF(rimg_data_opts_t, loop),
 };
 
 /* The fixed formats do not depend on the host. */

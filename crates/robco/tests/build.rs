@@ -151,11 +151,18 @@ impl Fixture {
 
     /// Runs `robco` in the project with only the variables it needs.
     fn robco(&self, args: &[&str]) -> Output {
+        self.robco_with(args, &[])
+    }
+
+    /// Runs `robco` as [`Fixture::robco`] does, with the variables `extra`
+    /// set too.
+    fn robco_with(&self, args: &[&str], extra: &[(&str, &str)]) -> Output {
         let mut c = Command::new(env!("CARGO_BIN_EXE_robco"));
         c.args(args)
             .current_dir(self.proj())
             .env_clear()
-            .env("ROBCO_CACHE", self.cache());
+            .env("ROBCO_CACHE", self.cache())
+            .envs(extra.iter().copied());
         // Windows needs its system root, and gcc there its temporary folder.
         for key in ["SYSTEMROOT", "TEMP", "TMP"] {
             if let Some(v) = std::env::var_os(key) {
@@ -304,10 +311,27 @@ fn a_missing_compiler_is_tool_program() {
     };
     let f = Fixture::new("no-program");
     f.older_tape();
-    f.index(&fs::read(pkg).unwrap(), &empty_tool_zip(), "");
+    let pkg = fs::read(pkg).unwrap();
+    target_abi_of(&f, &pkg);
+    f.index(&pkg, &empty_tool_zip(), "");
     let o = f.robco(&["build", "--index", "../index.json", "--json"]);
     assert_eq!(failure(&o), ("tool: program".to_owned(), 4));
     assert!(!f.tape().exists());
+}
+
+/// Writes the manifest with the ABI of the real package `pkg` as its
+/// target, so the package resolves whatever minor it has.
+fn target_abi_of(f: &Fixture, pkg: &[u8]) -> String {
+    let abi = sdk_json_of(pkg)["abi"].as_str().unwrap().to_owned();
+    let m = MANIFEST.replace("abi = \"1.4\"", &format!("abi = \"{abi}\""));
+    f.put("proj/robco.toml", m.as_bytes());
+    abi
+}
+
+/// `MAJOR.MINOR` as the header holds it.
+fn abi_word(abi: &str) -> u32 {
+    let (major, minor) = abi.split_once('.').unwrap();
+    (major.parse::<u32>().unwrap() << 16) | minor.parse::<u32>().unwrap()
 }
 
 fn skip(name: &str) {
@@ -324,7 +348,7 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 
 /// Checks the header against the table of "What a holotape build
 /// produces", reading the bytes itself.
-fn check_header(tape: &[u8]) {
+fn check_header(tape: &[u8], abi: u32) {
     // The header starts after the 32-byte branch stub.
     const H: usize = 0x20;
     assert_eq!(&tape[H..H + 8], b"ROBCO78\0", "magic");
@@ -333,11 +357,7 @@ fn check_header(tape: &[u8]) {
     assert_eq!(u32_at(tape, H + 20) as usize, tape.len(), "file_size");
     let mem = u32_at(tape, H + 24) as usize;
     assert!(mem >= tape.len(), "mem_size {mem} holds the file");
-    assert_eq!(
-        u32_at(tape, H + 32),
-        0x0001_0004,
-        "abi_version of target.abi"
-    );
+    assert_eq!(u32_at(tape, H + 32), abi, "abi_version of target.abi");
     assert_eq!(
         u32_at(tape, H + 36),
         (1 << 16) | (2 << 8) | 3,
@@ -380,6 +400,7 @@ fn build_a_tape_from_a_fixture_index() {
     let sdk = sdk_json_of(&pkg);
     let gcc_version = sdk["tools"][0]["version"].as_str().unwrap().to_owned();
     let f = Fixture::new("full");
+    let abi = target_abi_of(&f, &pkg);
     f.index(&pkg, &fs::read(gcc).unwrap(), &root);
     f.older_tape();
 
@@ -417,7 +438,7 @@ fn build_a_tape_from_a_fixture_index() {
     assert_eq!(steps(&o), want);
 
     let tape = fs::read(f.tape()).unwrap();
-    check_header(&tape);
+    check_header(&tape, abi_word(&abi));
     let result = lines(&o).pop().unwrap();
     assert_eq!(
         result,
@@ -425,7 +446,7 @@ fn build_a_tape_from_a_fixture_index() {
             "v": 1, "kind": "result", "command": "build", "ok": true, "exit": 0,
             "tape": "build/TINY.HTP", "elf": "build/TINY.elf",
             "size": tape.len(), "sha256": sha256_hex(&tape),
-            "abi": "1.4", "gcc": gcc_version, "sources": ["src/main.c"]
+            "abi": abi, "gcc": gcc_version, "sources": ["src/main.c"]
         })
     );
     assert!(f.proj().join("build/TINY.elf").is_file());
@@ -771,7 +792,7 @@ fn warm_cache(f: &Fixture, hook: &str) {
     let raw = f.dir.join("raw.bin");
     let gcc_sh = "#!/bin/sh\nprintf '%s\\n' \"$@\" >> ../gcc.args\nprev=\nfor a; do [ \"$prev\" = -o ] && : > \"$a\"; prev=$a; done\n";
     let objcopy_sh = format!(
-        "#!/bin/sh\nfor a; do last=$a; done\ncp '{}' \"$last\"\n{hook}\n",
+        "#!/bin/sh\nfor a; do last=$a; done\n/bin/cp '{}' \"$last\"\n{hook}\n",
         raw.display()
     );
     for (name, body) in [
@@ -836,19 +857,22 @@ fn a_warm_cache_builds_a_tape_with_no_index() {
 
 #[cfg(unix)]
 #[test]
-fn a_source_named_with_a_leading_at_builds_as_a_file() {
-    // gcc reads `@main.c` as a response file, so the plan passes `./@main.c`.
-    let f = Fixture::new("at-source");
+fn a_source_named_with_a_leading_dash_builds_as_a_file() {
+    // gcc reads `-main.c` as an option, so the plan passes `./-main.c`.
+    // `@`, which gcc reads as a response file, is no plain character.
+    let f = Fixture::new("dash-source");
     warm_cache(&f, "");
-    fs::rename(f.proj().join("src/main.c"), f.proj().join("@main.c")).unwrap();
-    with_sources(&f, r#"["@main.c"]"#);
+    fs::rename(f.proj().join("src/main.c"), f.proj().join("-main.c")).unwrap();
+    with_sources(&f, r#"["-main.c"]"#);
     let o = f.robco(&["build", "--json"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
     assert!(f.tape().is_file());
     let args = fs::read_to_string(f.dir.join("gcc.args")).unwrap();
     let args: Vec<&str> = args.lines().collect();
-    assert!(args.contains(&"./@main.c"), "{args:?}");
-    assert!(!args.contains(&"@main.c"), "{args:?}");
+    assert!(args.contains(&"./-main.c"), "{args:?}");
+    assert!(!args.contains(&"-main.c"), "{args:?}");
+    with_sources(&f, r#"["@main.c"]"#);
+    fails_with(&f, "manifest: path");
 }
 
 #[cfg(unix)]
@@ -870,7 +894,7 @@ fn a_source_removed_during_the_build_leaves_no_failure_after_the_tape() {
     // holds its source list, so it reports it and does not fail after the
     // tape is in place.
     let f = Fixture::new("gone");
-    warm_cache(&f, "rm src/main.c");
+    warm_cache(&f, "/bin/rm src/main.c");
     let o = f.robco(&["build", "--json"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
     assert!(f.tape().is_file());
@@ -981,6 +1005,39 @@ fn a_compiler_that_writes_nothing_fails_and_leaves_no_tape() {
 
 #[cfg(unix)]
 #[test]
+fn the_compiler_gets_none_of_the_persons_variables() {
+    // The stand-in records the names of its variables, never the values.
+    let f = Fixture::new("child-env");
+    warm_cache(&f, "");
+    gcc_stand_in(&f, "/usr/bin/env | /usr/bin/cut -d= -f1 > ../gcc.env");
+    let o = f.robco_with(
+        &["build", "--json"],
+        &[
+            ("CPATH", "/x"),
+            ("LIBRARY_PATH", "/x"),
+            ("GCC_EXEC_PREFIX", "/x"),
+            ("ROBCO_TEST_CANARY", "1"),
+        ],
+    );
+    assert_eq!(failure(&o), ("build: compile".to_owned(), 5));
+    let names = fs::read_to_string(f.dir.join("gcc.env")).unwrap();
+    let names: Vec<&str> = names.lines().collect();
+    for bad in [
+        "CPATH",
+        "LIBRARY_PATH",
+        "GCC_EXEC_PREFIX",
+        "ROBCO_TEST_CANARY",
+        "ROBCO_CACHE",
+    ] {
+        assert!(!names.contains(&bad), "{bad} reached the compiler");
+    }
+    for good in ["PATH", "LC_ALL", "LANG"] {
+        assert!(names.contains(&good), "{good} did not reach the compiler");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_stale_object_is_gone_before_the_compile_runs() {
     let f = Fixture::new("stale-object");
     warm_cache(&f, "");
@@ -1030,7 +1087,7 @@ fn a_project_folder_that_is_not_utf8_fails_before_anything_changes() {
     // The command runs in `proj`, a link, so its current folder is `odd`.
     std::os::unix::fs::symlink(&odd, f.proj()).unwrap();
     let o = f.robco(&["build", "--json"]);
-    assert_eq!(failure(&o), ("manifest: path".to_owned(), 3));
+    assert_eq!(failure(&o), ("project: path".to_owned(), 3));
     let detail = lines(&o)
         .into_iter()
         .find(|l| l["kind"] == "error")
@@ -1038,7 +1095,7 @@ fn a_project_folder_that_is_not_utf8_fails_before_anything_changes() {
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(detail.contains("must be valid UTF-8"), "{detail}");
+    assert!(detail.contains("must be valid Unicode text"), "{detail}");
     assert!(steps(&o).is_empty(), "{:?}", steps(&o));
     assert!(odd.join("build/TINY.HTP").is_file());
 }
@@ -1082,4 +1139,88 @@ fn a_wildcard_match_with_a_back_slash_is_manifest_sources() {
     assert!(s.contains("src/*.c: matches src/a\\\\b.c"), "{s}");
     assert!(steps(&o).is_empty(), "{:?}", steps(&o));
     assert!(!f.proj().join("build").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wildcard_match_that_is_no_plain_name_is_manifest_sources() {
+    let f = Fixture::new("not-plain");
+    for name in [
+        "my file.c",
+        "caf\u{e9}.c",
+        "aux.c",
+        "Con.c",
+        "COM0.c",
+        "a@b.c",
+        "a~1.c",
+    ] {
+        f.put(&format!("proj/src/{name}"), MAIN_C.as_bytes());
+        let o = f.robco(&["build", "--json"]);
+        assert_eq!(failure(&o), ("manifest: sources".to_owned(), 3), "{name}");
+        let s = String::from_utf8_lossy(&o.stdout);
+        assert!(s.contains("no plain name"), "{name}: {s}");
+        fs::remove_file(f.proj().join("src").join(name)).unwrap();
+    }
+    // A name that only another pattern would match is not looked at.
+    f.put("proj/src/my notes.txt", b"x");
+    passes_step_2(&f);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wildcard_match_that_is_not_utf8_is_manifest_sources() {
+    use std::os::unix::ffi::OsStrExt;
+    let f = Fixture::new("not-utf8-name");
+    let odd = f
+        .proj()
+        .join("src")
+        .join(std::ffi::OsStr::from_bytes(b"a\xff.c"));
+    if fs::write(&odd, MAIN_C).is_err() {
+        println!("skipped: this file system refuses a name that is not UTF-8");
+        return;
+    }
+    fails_with(&f, "manifest: sources");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_icon_spelled_in_another_case_is_manifest_icon() {
+    let f = Fixture::new("icon-case");
+    f.put("proj/Icon.bin", &[0u8; 128]);
+    with_icon(&f, "icon.bin");
+    let o = f.robco(&["build", "--json"]);
+    assert_eq!(failure(&o), ("manifest: icon".to_owned(), 3));
+    with_icon(&f, "Icon.bin");
+    passes_step_2(&f);
+    // A folder above the icon is held to its spelling too.
+    f.put("proj/Art/icon.bin", &[0u8; 128]);
+    with_icon(&f, "art/icon.bin");
+    fails_with(&f, "manifest: icon");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_source_folder_spelled_in_another_case_is_manifest_sources() {
+    let f = Fixture::new("dir-case");
+    with_sources(&f, r#"["SRC/*.c"]"#);
+    fails_with(&f, "manifest: sources");
+    with_sources(&f, r#"["Src/main.c"]"#);
+    fails_with(&f, "manifest: sources");
+    with_sources(&f, r#"["src/Main.c"]"#);
+    fails_with(&f, "manifest: sources");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_sources_that_differ_only_in_case_are_manifest_sources() {
+    let f = Fixture::new("src-case");
+    f.put("proj/src/Main.c", MAIN_C.as_bytes());
+    if fs::read_dir(f.proj().join("src")).unwrap().count() < 2 {
+        println!("skipped: this file system folds case");
+        return;
+    }
+    let o = f.robco(&["build", "--json"]);
+    assert_eq!(failure(&o), ("manifest: sources".to_owned(), 3));
+    let s = String::from_utf8_lossy(&o.stdout);
+    assert!(s.contains("differ only in case"), "{s}");
 }

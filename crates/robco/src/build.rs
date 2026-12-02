@@ -25,15 +25,16 @@
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 
+use studio_core::child_env;
 use studio_core::install::{self, Cached, LocalFiles, Phase, Pin, Progress, sha256_hex};
 use studio_core::manifest::{self, Manifest, ManifestError, OnDisk};
 use studio_core::plan::{self, BuildPlan, Host, PlanError, PlanInput, Step};
-use studio_core::resolve::index::{Index, IndexPackage};
+use studio_core::resolve::index::{Index, IndexPackage, is_plain_name};
 use studio_core::resolve::lock::{self, Installed, LockedPackage, LockedTool, Resolution};
 use studio_core::resolve::sdk_json::{self, SdkJson};
 use studio_core::resolve::{self, Abi, PIPOS, Target};
+use studio_core::untrusted;
 
 use crate::index;
 use crate::lines::{Out, Val};
@@ -128,8 +129,9 @@ pub fn run(out: &mut Out<'_>, cache: &Path, net: &Net, req: &Request<'_>) -> Res
     let root = req.project;
     let host = req.host.unwrap_or("unknown");
 
-    // Before step 2: every folder a command names must be text.
-    check_folders(root, cache)?;
+    // Before step 2: the project folder must be text. `cache::folder`
+    // checked the cache already.
+    check_project_folder(root)?;
 
     // Step 2.
     let project = read_project(root)?;
@@ -250,6 +252,9 @@ pub fn run(out: &mut Out<'_>, cache: &Path, net: &Net, req: &Request<'_>) -> Res
 /// file, its keys, then the icon file and the source patterns.
 fn read_project(root: &Path) -> Result<Project, Failure> {
     let path = root.join(MANIFEST);
+    // A file of the project, not of a package: the spec lets a project
+    // path be a link inside the root and sets no size limit, so it is not
+    // read by `untrusted`. A named pipe here blocks the command.
     let bytes = match fs::read(&path) {
         Ok(b) => b,
         Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -264,13 +269,23 @@ fn read_project(root: &Path) -> Result<Project, Failure> {
     let icon = match &manifest.project.icon {
         None => None,
         Some(rel) => {
-            let data = match manifest_file(root, "project.icon", rel)? {
+            let found = match manifest_file(root, "project.icon", rel)? {
+                // Rule 6: a name spelled in another case names nothing.
+                Found::File(_) | Found::NotFile if !spelled_as_on_disk(root, rel)? => {
+                    return Err(manifest_failure(&ManifestError::Icon(format!(
+                        "{rel}: missing, or spelled in another case than its folder holds it"
+                    ))));
+                }
+                f => f,
+            };
+            let data = match found {
                 Found::Missing => None,
                 Found::NotFile => {
                     return Err(manifest_failure(&ManifestError::Icon(format!(
                         "{rel}: not a regular file"
                     ))));
                 }
+                // A project file, read as `robco.toml` is, above.
                 Found::File(p) => match fs::read(&p) {
                     Ok(d) => Some(d),
                     Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -361,6 +376,16 @@ fn plan_sources(root: &Path, patterns: &[String]) -> Result<(Vec<String>, Vec<St
         } else {
             resolve(root, "build.sources", rel)?
         };
+        // Rule 6 for the folders of a pattern: spelled as on disk, else
+        // the pattern matches nothing.
+        if dir.is_some() && !spelled_as_on_disk(root, rel)? {
+            return Err(Failure::new(
+                "manifest: sources",
+                format!(
+                    "{pattern}: matches nothing: {rel} is spelled in another case than its folder holds it"
+                ),
+            ));
+        }
         let mut matched = Vec::new();
         if let Some(dir) = dir.filter(|d| d.is_dir()) {
             list_dir(root, &dir, rel, std::slice::from_ref(pattern), &mut matched)?;
@@ -387,7 +412,59 @@ fn plan_sources(root: &Path, patterns: &[String]) -> Result<(Vec<String>, Vec<St
     files.dedup();
     let refs: Vec<&str> = files.iter().map(String::as_str).collect();
     let list = manifest::expand_sources(patterns, &refs).map_err(|e| manifest_failure(&e))?;
+    // No two sources differ only in case, by "Syntax" of
+    // STUDIO_PROJECT.md. Their folders count too: a file system that folds
+    // case cannot hold `Src/a.c` and `src/b.c` apart either.
+    if let Some((a, b)) = resolve::case_clash(list.iter().map(|s| (s.as_str(), true))) {
+        return Err(Failure::new(
+            "manifest: sources",
+            format!("{a} and {b} differ only in case"),
+        ));
+    }
     Ok((files, list))
+}
+
+/// A matched name that breaks rule 4 of "Syntax": `manifest: sources`,
+/// with the pattern and the file.
+fn not_plain(patterns: &[String], path: &str) -> Failure {
+    Failure::new(
+        "manifest: sources",
+        format!(
+            "{}: matches {path}, whose name is no plain name: only A to Z, a to z, 0 to 9, ., _, - and +, no dot at the end and no device name",
+            patterns.join(", ")
+        ),
+    )
+}
+
+/// Rule 6 of "Syntax": every component of `rel` equals, byte for byte, a
+/// name that a listing of its folder gives. The tool compares the names
+/// itself, since a file system that folds case opens `Draw.c` for
+/// `draw.c`. An empty `rel` is the root. A folder the host refuses to list
+/// is `io: read`, and a missing one gives `false`.
+fn spelled_as_on_disk(root: &Path, rel: &str) -> Result<bool, Failure> {
+    let mut dir = root.to_path_buf();
+    for part in rel.split('/').filter(|p| !p.is_empty()) {
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                return Ok(false);
+            }
+            Err(e) => return Err(read_failure(&dir, &e)),
+        };
+        let mut found = false;
+        for entry in entries {
+            let entry = entry.map_err(|e| read_failure(&dir, &e))?;
+            if entry.file_name().as_encoded_bytes() == part.as_bytes() {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Ok(false);
+        }
+        dir.push(part);
+    }
+    Ok(true)
 }
 
 /// The regular files of one folder, not of its subfolders, a link to a
@@ -396,8 +473,10 @@ fn plan_sources(root: &Path, patterns: &[String]) -> Result<(Vec<String>, Vec<St
 /// kind fails with `manifest: sources`. Names are matched first, by the manifest's own matcher, and
 /// only a matched entry is looked at, so an entry no pattern matches never
 /// fails the build. A matched entry goes through [`resolve`] before its
-/// type is read, through [`manifest_file`], so one rule decides for links out, loops, dangling links
-/// and host refusals.
+/// type is read, through [`manifest_file`], so one rule decides for links
+/// out, loops, dangling links and host refusals. A name that is not UTF-8
+/// skips rule 5: its link is followed and counts as what it leads to, and
+/// a loop under it is `io: read`.
 fn list_dir(
     root: &Path,
     dir: &Path,
@@ -408,10 +487,12 @@ fn list_dir(
     let entries = fs::read_dir(dir).map_err(|e| read_failure(dir, &e))?;
     for entry in entries {
         let entry = entry.map_err(|e| read_failure(dir, &e))?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            // A name that is not UTF-8 cannot match a pattern.
-            continue;
-        };
+        // A name that is not UTF-8 is matched in its lossy form, so a
+        // pattern that matches it fails below and never skips it in
+        // silence.
+        let utf8 = entry.file_name().to_str().is_some();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let plain = is_plain_name(&name);
         let project_path = if rel.is_empty() {
             name
         } else {
@@ -423,21 +504,23 @@ fn list_dir(
         {
             continue;
         }
-        match manifest_file(root, "build.sources", &project_path)? {
-            // The path rules of STUDIO_PROJECT.md bind what the manifest
-            // writes, and a name a `*` matches becomes a source path, an
-            // object path under `build/` and an argument. So it gets the
-            // rule that the separator is `/`: a `\\` would read as a
-            // separator on Windows and leaves the plan's outputs.
-            Found::File(_) if project_path.contains('\\') => {
-                return Err(Failure::new(
-                    "manifest: sources",
-                    format!(
-                        "{}: matches {project_path}, whose name holds \\, which a project path may not hold",
-                        patterns.join(", ")
-                    ),
-                ));
+        // Type first, names after: a match that is not a regular file is
+        // skipped whatever its name. A name that is not UTF-8 cannot go
+        // through `manifest_file`, so its type is read here, links
+        // followed. The plain name rule below binds only regular files.
+        if !utf8 {
+            match fs::metadata(entry.path()) {
+                Ok(md) if md.is_file() => return Err(not_plain(patterns, &project_path)),
+                Ok(_) => continue,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(read_failure(&entry.path(), &e)),
             }
+        }
+        match manifest_file(root, "build.sources", &project_path)? {
+            // Rule 4 of "Syntax" binds what a `*` matches too: the name
+            // becomes a source path, an object path under `build/` and an
+            // argument, and its bytes decide the link order.
+            Found::File(_) if !plain => return Err(not_plain(patterns, &project_path)),
             Found::File(_) => out.push(project_path),
             // A pattern without `*` names this one entry, so it must be a
             // file; a wildcard keeps only regular files, as the spec says.
@@ -507,25 +590,23 @@ fn read_sdk(cache: &Path, p: &LockedPackage) -> Result<SdkJson, Failure> {
     sdk_json::parse(&bytes).map_err(|e| Failure::of(&e))
 }
 
-/// Reads a file of an installed package. One that is missing or not a
-/// regular file is `package: manifest`, naming the file; a regular file
-/// the host refuses to read is `io: read`. The path's type is looked at
-/// first, so the answer does not hang on which error a system gives for
-/// reading a folder: Unix says `IsADirectory`, Windows `PermissionDenied`.
+/// Reads a file of an installed package, `sdk.json` or `flags.json`. One
+/// that is missing, is a link or is not a regular file is `package:
+/// manifest`, naming the file, and so is one over 4 MiB, by "Limits". A
+/// regular file the host refuses to read is `io: read`. No link is
+/// followed.
 fn read_package_file(path: &Path, name: &str) -> Result<Vec<u8>, Failure> {
-    let missing = || {
-        Failure::new(
+    untrusted::read(path, install::MAX_MANIFEST).map_err(|e| match e {
+        untrusted::ReadError::Io(e) if e.kind() != ErrorKind::NotFound => read_failure(path, &e),
+        untrusted::ReadError::TooLarge => Failure::new(
             "package: manifest",
-            format!("{name} is missing from the installed package"),
-        )
-    };
-    match fs::metadata(path) {
-        Ok(md) if md.is_file() => {}
-        Ok(_) => return Err(missing()),
-        Err(e) if e.kind() == ErrorKind::NotFound => return Err(missing()),
-        Err(e) => return Err(read_failure(path, &e)),
-    }
-    fs::read(path).map_err(|e| read_failure(path, &e))
+            format!("{name} holds more than {} bytes", install::MAX_MANIFEST),
+        ),
+        _ => Failure::new(
+            "package: manifest",
+            format!("{name} is missing from the installed package, or is not a regular file"),
+        ),
+    })
 }
 
 /// Step 9: installs the locked `gcc` for the running host, or finds it.
@@ -590,43 +671,25 @@ fn install_gcc(
     Ok(dir)
 }
 
-/// The first component of `p` that is not valid UTF-8, shown lossily.
-fn non_utf8_part(p: &Path) -> Option<String> {
-    p.components()
-        .map(Component::as_os_str)
-        .find(|c| c.to_str().is_none())
-        .map(|c| c.to_string_lossy().into_owned())
-}
-
-/// Refuses a cache or project folder whose path is not valid UTF-8, before
-/// anything is deleted or installed. The plan, its path maps and the error
-/// details carry paths as text, and the maps must spell the folder exactly
-/// as the compiler sees it, so such a folder cannot be built in. The cache
-/// is checked first, as STUDIO_CLI.md checks it before any file is read,
-/// and with it every package and tool folder, whose names under it are
-/// checked text. The spec has no code for a project folder the tool cannot
-/// use: `manifest: path` is the closest, since every manifest path lies
-/// under that folder.
-fn check_folders(root: &Path, cache: &Path) -> Result<(), Failure> {
-    let refuse = |code, what: &str, p: &Path, part: String| {
-        Err(Failure::new(
-            code,
+/// Refuses a project folder whose path is not valid Unicode text with
+/// `project: path`, by "The project folder" of STUDIO_CLI.md, before any
+/// file is read or deleted. The plan, its path maps and the error details
+/// carry paths as text, and the maps must spell the folder exactly as the
+/// compiler sees it.
+fn check_project_folder(root: &Path) -> Result<(), Failure> {
+    match crate::cache::non_unicode_part(root) {
+        Some(part) => Err(Failure::new(
+            "project: path",
             format!(
-                "{}: the {what} folder's path must be valid UTF-8, and {part} is not",
-                p.display()
+                "{}: the project folder's path must be valid Unicode text, and {part} is not",
+                root.display()
             ),
-        ))
-    };
-    if let Some(part) = non_utf8_part(cache) {
-        return refuse("cache: path", "cache", cache, part);
+        )),
+        None => Ok(()),
     }
-    if let Some(part) = non_utf8_part(root) {
-        return refuse("manifest: path", "project", root, part);
-    }
-    Ok(())
 }
 
-/// A folder as text. [`check_folders`] ran first, so a failure here is a
+/// A folder as text. [`check_project_folder`] and `cache::folder` ran first, so a failure here is a
 /// fault of the tool.
 fn path_text(p: &Path) -> Result<String, Failure> {
     p.to_str()
@@ -717,7 +780,7 @@ fn build(
         if let Step::Compile(src) = &c.step {
             open_source(root, src)?;
         }
-        let output = Command::new(&c.program)
+        let output = child_env::command(Path::new(&c.program))
             .args(&c.args)
             .current_dir(&c.cwd)
             .output()
@@ -759,6 +822,7 @@ fn build(
     // 6. Seal and validate.
     out.step("seal", "", "start");
     let raw_path = root.join(&bp.raw);
+    // The link of this build wrote it.
     let raw = fs::read(&raw_path).map_err(|e| read_failure(&raw_path, &e))?;
     let sealed = seal(m, project.icon.as_ref(), &raw)?;
     out.step("seal", "", "done");
@@ -772,6 +836,7 @@ fn build(
 /// the host refuses.
 fn open_source(root: &Path, src: &str) -> Result<(), Failure> {
     let path = root.join(src);
+    // A source of the project, which the compiler reads, not Studio.
     fs::File::open(&path).map_err(|e| read_failure(&path, &e))?;
     Ok(())
 }
@@ -956,20 +1021,44 @@ mod tests {
 
     #[test]
     fn a_package_file_that_is_a_folder_is_a_manifest_error() {
-        let p = std::env::temp_dir().join(format!("robco-unit-pkgdir-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&p);
+        let t = crate::test_dir::TempDir::new("pkgdir");
+        let p = &t.0;
         for name in ["sdk.json", "flags.json"] {
             fs::create_dir_all(p.join(name)).unwrap();
             let e = read_package_file(&p.join(name), name).unwrap_err();
             assert_eq!(e.code, "package: manifest", "{name}");
             assert_eq!(
                 e.detail,
-                format!("{name} is missing from the installed package")
+                format!("{name} is missing from the installed package, or is not a regular file")
             );
             let e = read_package_file(&p.join("gone").join(name), name).unwrap_err();
             assert_eq!(e.code, "package: manifest", "{name}");
         }
-        let _ = fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn a_package_file_over_4_mib_is_a_manifest_error() {
+        let t = crate::test_dir::TempDir::new("pkgbig");
+        let p = &t.0;
+        let at = p.join("flags.json");
+        let max = usize::try_from(install::MAX_MANIFEST).unwrap();
+        fs::write(&at, vec![b' '; max]).unwrap();
+        assert!(read_package_file(&at, "flags.json").is_ok());
+        fs::write(&at, vec![b' '; max + 1]).unwrap();
+        let e = read_package_file(&at, "flags.json").unwrap_err();
+        assert_eq!(e.code, "package: manifest");
+        assert!(e.detail.contains("holds more than"), "{}", e.detail);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_package_file_that_is_a_link_is_not_followed() {
+        let t = crate::test_dir::TempDir::new("pkglink");
+        let p = &t.0;
+        fs::write(p.join("real.json"), b"{}").unwrap();
+        std::os::unix::fs::symlink(p.join("real.json"), p.join("flags.json")).unwrap();
+        let e = read_package_file(&p.join("flags.json"), "flags.json").unwrap_err();
+        assert_eq!(e.code, "package: manifest");
     }
 
     #[test]
@@ -1032,6 +1121,8 @@ mod tests {
     impl Drop for Dir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+            // The folder `outside` makes next to it, if a test failed first.
+            let _ = fs::remove_dir_all(self.0.with_extension("outside"));
         }
     }
 
@@ -1185,19 +1276,70 @@ mod tests {
     fn a_folder_path_that_is_not_utf8_is_refused_and_named() {
         use std::os::unix::ffi::OsStrExt;
         let bad = Path::new("/x").join(std::ffi::OsStr::from_bytes(b"p\xffq"));
-        let good = Path::new("/x/cache");
-        assert!(check_folders(Path::new("/x/proj"), good).is_ok());
-        let e = check_folders(&bad.join("proj"), good).unwrap_err();
-        assert_eq!(e.code, "manifest: path");
+        assert!(check_project_folder(Path::new("/x/proj")).is_ok());
+        let e = check_project_folder(&bad.join("proj")).unwrap_err();
+        assert_eq!(e.code, "project: path");
         assert!(
-            e.detail
-                .contains("project folder's path must be valid UTF-8, and p\u{fffd}q is not"),
+            e.detail.contains(
+                "project folder's path must be valid Unicode text, and p\u{fffd}q is not"
+            ),
             "{}",
             e.detail
         );
-        let e = check_folders(Path::new("/x/proj"), &bad).unwrap_err();
-        assert_eq!(e.code, "cache: path");
-        assert!(e.detail.contains("cache folder"), "{}", e.detail);
+    }
+
+    /// Type first, names after: for each name rule, a folder that breaks
+    /// it beside `src/main.c` leaves the source list as it is, and a
+    /// regular file of the same name fails with the rule's code. A row the
+    /// file system refuses to make is skipped with a message.
+    #[cfg(unix)]
+    #[test]
+    fn a_matched_folder_is_skipped_whatever_its_name() {
+        use std::os::unix::ffi::OsStrExt;
+        let rows: [(&str, &[u8]); 5] = [
+            ("plain", b"x.c"),
+            ("characters", b"a b.c"),
+            ("device", b"aux.c"),
+            ("utf8", b"p\xff.c"),
+            ("case", b"Main.c"),
+        ];
+        for (i, (rule, name)) in rows.into_iter().enumerate() {
+            let entry = PathBuf::from("src").join(std::ffi::OsStr::from_bytes(name));
+            let d = Dir::new(&format!("skip-{i}"));
+            if let Err(e) = fs::create_dir(d.0.join(&entry)) {
+                eprintln!("{rule}: skipped, the system refuses the folder: {e}");
+                continue;
+            }
+            let p = read_project(&d.0).unwrap_or_else(|e| panic!("{rule}: {}", e.detail));
+            assert_eq!(p.files, vec!["src/main.c".to_owned()], "{rule}");
+            assert_eq!(p.sources, vec!["src/main.c".to_owned()], "{rule}");
+            fs::remove_dir(d.0.join(&entry)).unwrap();
+            fs::write(d.0.join(&entry), "int f(void) { return 0; }\n").unwrap();
+            match (rule, read_project(&d.0)) {
+                ("plain", got) => assert_eq!(got.map(|p| p.files.len()).ok(), Some(2)),
+                (_, Ok(_)) => panic!("{rule}: a regular file was accepted"),
+                (_, Err(e)) => assert_eq!(e.code, "manifest: sources", "{rule}: {}", e.detail),
+            }
+        }
+    }
+
+    /// Step 2 of a match: a link whose name is not valid Unicode text is
+    /// followed without rule 5, so a loop under such a name is `io: read`.
+    /// A file system that refuses the name skips the test with a message.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_loop_under_a_name_that_is_not_utf8_is_a_read_error() {
+        use std::os::unix::ffi::OsStrExt;
+        let d = Dir::new("loop-utf8");
+        let link =
+            d.0.join("src")
+                .join(std::ffi::OsStr::from_bytes(b"p\xff.c"));
+        if let Err(e) = std::os::unix::fs::symlink(&link, &link) {
+            eprintln!("skipped, the system refuses the link: {e}");
+            return;
+        }
+        let e = read_project(&d.0).err().expect("a loop was accepted");
+        assert_eq!(e.code, "io: read", "{}", e.detail);
     }
 
     #[test]

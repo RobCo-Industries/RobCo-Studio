@@ -21,7 +21,8 @@ pub mod index;
 pub mod lock;
 pub mod sdk_json;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 use crate::codes::ErrorCode;
@@ -359,25 +360,27 @@ fn is_name(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
-/// The form of a tool version: 1 to 64 bytes from `0x21` to `0x7E`, with
-/// no `"` and no `\`.
+/// The form of a tool version, and of a firmware `tag`: a plain name of
+/// 1 to 64 characters, by "The index" and "Firmware pins" of
+/// `SDK_PACKAGE.md`. It names a cache folder.
 pub fn is_tool_version(s: &str) -> bool {
-    (1..=64).contains(&s.len())
-        && s.bytes()
-            .all(|b| (0x21..=0x7E).contains(&b) && b != b'"' && b != b'\\')
+    (1..=64).contains(&s.len()) && index::is_plain_name(s)
 }
 
-/// Whether two names are equal but for case: their lower case forms are
-/// equal, or their upper case forms are, by the Unicode mappings of
-/// [`str::to_lowercase`] and [`str::to_uppercase`]. No normalization. Two
-/// equal names count too.
-///
-/// The spec forbids two archive entries "whose names differ only in case"
-/// and does not yet name the case folding. This is the rule until it does.
-/// Every place in this module that compares names for case calls this
-/// function.
+/// A name with every letter from `A` to `Z` turned to its lower case
+/// letter, by "Names that differ only in case" of `SDK_PACKAGE.md`. No
+/// other character changes: no locale, no normalization, no table of the
+/// Unicode Standard. A check that looks for a pair among many names keys a
+/// set or a map with it.
+pub fn fold_case(s: &str) -> String {
+    s.to_ascii_lowercase()
+}
+
+/// Whether two names are equal once folded by [`fold_case`]. Two equal
+/// names count too. Every place of the tool that compares two names
+/// without case calls this function or [`fold_case`].
 pub fn same_but_case(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase() || a.to_uppercase() == b.to_uppercase()
+    fold_case(a) == fold_case(b)
 }
 
 /// The first two paths of one package that differ only in case in some
@@ -409,11 +412,14 @@ pub fn case_clash<'a>(
             }
         }
     }
-    // A package holds few paths, so each pair is compared.
-    let all: Vec<&str> = nodes.into_keys().collect();
-    for (i, a) in all.iter().enumerate() {
-        if let Some(b) = all[i + 1..].iter().find(|b| same_but_case(a, b)) {
-            return Some(((*a).to_owned(), (*b).to_owned()));
+    // Each spelling by its folded key, so the cost stays near linear.
+    let mut folded: HashMap<String, &str> = HashMap::new();
+    for b in nodes.into_keys() {
+        match folded.entry(fold_case(b)) {
+            Entry::Occupied(a) => return Some(((*a.get()).to_owned(), b.to_owned())),
+            Entry::Vacant(v) => {
+                v.insert(b);
+            }
         }
     }
     None

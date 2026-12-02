@@ -369,6 +369,66 @@ fn plan_missing_kind_entry_is_package_manifest() {
     }
 }
 
+/// The spec's `flags.json` with one value set, or removed when `to` is
+/// `None`, under `object`.
+fn flags_with(object: &str, key: &str, to: Option<serde_json::Value>) -> Vec<u8> {
+    let mut v: serde_json::Value = serde_json::from_slice(FLAGS).unwrap();
+    let o = v[object].as_object_mut().unwrap();
+    match to {
+        Some(to) => o.insert(key.to_owned(), to),
+        None => o.remove(key),
+    };
+    v.to_string().into_bytes()
+}
+
+/// A build requires the three keys whatever the project, so a game fails
+/// without `holotape-utility` too.
+#[test]
+fn plan_of_a_game_without_the_utility_defines_fails() {
+    let flags = flags_with("crt0_defines", "holotape-utility", None);
+    match make(&manifest(MANIFEST), &flags, Host::Unix) {
+        Err(PlanError::Flags(e)) => assert_eq!(
+            e.to_string(),
+            "package: manifest: flags.json: crt0_defines.holotape-utility: missing"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A tool requires no `rom` key and never looks up a key it does not
+/// know, but it checks the value under that key.
+#[test]
+fn plan_takes_no_rom_and_one_more_key_and_checks_its_value() {
+    let m = manifest(MANIFEST);
+    let mut v: serde_json::Value = serde_json::from_slice(FLAGS).unwrap();
+    v["linker_scripts"].as_object_mut().unwrap().remove("rom");
+    v["crt0_defines"].as_object_mut().unwrap().remove("rom");
+    assert!(make(&m, v.to_string().as_bytes(), Host::Unix).is_ok());
+    let more = flags_with("linker_scripts", "later", Some("lib/later.ld".into()));
+    assert!(make(&m, &more, Host::Unix).is_ok());
+    let more = flags_with(
+        "crt0_defines",
+        "later",
+        Some(serde_json::json!(["LATER=1"])),
+    );
+    assert!(make(&m, &more, Host::Unix).is_ok());
+    for bad in [
+        flags_with("linker_scripts", "later", Some("../x.ld".into())),
+        flags_with(
+            "crt0_defines",
+            "later",
+            Some(serde_json::json!(["LATER=a;b"])),
+        ),
+    ] {
+        match make(&m, &bad, Host::Unix) {
+            Err(PlanError::Flags(e)) => {
+                assert!(e.to_string().starts_with("package: manifest"), "{e}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
 fn flags_err(text: &str) -> FlagsError {
     match parse_flags(text.as_bytes()) {
         Ok(f) => panic!("parsed: {f:?}"),
@@ -703,10 +763,24 @@ fn plan_package_paths_refuse_options_and_streams() {
         ("\"lib/libpip.a\"", "libs"),
     ];
     let bad = [
-        ("-specs=x", "a part starts with -"),
+        ("-specs", "a part starts with -"),
+        (
+            "lib/a b",
+            "' ' is not one of A to Z, a to z, 0 to 9, ., _, - and +",
+        ),
+        (
+            "lib/com0.a",
+            "com0.a ends with a dot or is a device name, so it is no plain name",
+        ),
         ("lib/-x", "a part starts with -"),
-        ("lib/a:b", "holds a : or a control character"),
-        ("lib/a\\nb", "holds a : or a control character"),
+        (
+            "lib/a:b",
+            "':' is not one of A to Z, a to z, 0 to 9, ., _, - and +",
+        ),
+        (
+            "lib/a\\nb",
+            "'\\n' is not one of A to Z, a to z, 0 to 9, ., _, - and +",
+        ),
     ];
     for (from, field) in fields {
         for (value, reason) in bad {
@@ -762,19 +836,21 @@ fn plan_defines_and_abi_define_are_names() {
 }
 
 #[test]
-fn plan_sources_with_a_leading_at_or_dash_get_dot_slash() {
+fn plan_sources_with_a_leading_dash_get_dot_slash() {
+    // `@` is no character of a plain name, so the manifest refuses it.
+    let at = MANIFEST.replace("[\"src/main.c\", \"src/*.c\"]", "[\"@main.c\"]");
+    assert!(manifest::parse(at.as_bytes()).is_err());
     let m = manifest(&MANIFEST.replace(
         "[\"src/main.c\", \"src/*.c\"]",
-        "[\"@main.c\", \"-x.c\", \"src/main.c\"]",
+        "[\"-x.c\", \"src/main.c\"]",
     ));
-    let files = ["@main.c", "-x.c", "src/main.c", "robco.toml"];
+    let files = ["-x.c", "src/main.c", "robco.toml"];
     let p = match make_with(&m, FLAGS, Host::Unix, &files) {
         Ok(p) => p,
         Err(e) => panic!("{e}"),
     };
-    assert_eq!(p.sources, ["@main.c", "-x.c", "src/main.c"]);
+    assert_eq!(p.sources, ["-x.c", "src/main.c"]);
     for (i, (arg, object)) in [
-        ("./@main.c", "build/obj/@main.c.o"),
         ("./-x.c", "build/obj/-x.c.o"),
         ("src/main.c", "build/obj/src/main.c.o"),
     ]
@@ -790,7 +866,7 @@ fn plan_sources_with_a_leading_at_or_dash_get_dot_slash() {
     assert!(
         !p.commands
             .iter()
-            .any(|c| c.args.iter().any(|x| x == "@main.c"))
+            .any(|c| c.args.iter().any(|x| x == "-x.c"))
     );
     assert!(p.dirs.iter().all(|d| d.starts_with("build")));
 }

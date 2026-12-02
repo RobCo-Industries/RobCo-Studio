@@ -243,40 +243,25 @@ mod tests {
 
     #[test]
     fn folders_first_and_open_on_demand() {
-        let d = std::env::temp_dir().join(format!("robco-studio-project-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let t = TempDir::new("project");
+        let d = &t.0;
         std::fs::create_dir_all(d.join("src")).unwrap();
         std::fs::write(d.join("a.txt"), "a").unwrap();
         std::fs::write(d.join("src/main.c"), "int x;\n").unwrap();
-        let mut p = Project::open(&d).unwrap();
+        let mut p = Project::open(d).unwrap();
         let names: Vec<_> = p.rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["src", "a.txt"]);
         assert_eq!(p.manifest, Manifest::Missing);
         // The root is absolute and through links: rows hang from it.
-        assert_eq!(p.root, std::fs::canonicalize(&d).unwrap());
+        assert_eq!(p.root, std::fs::canonicalize(d).unwrap());
         let root = p.root.clone();
         p.toggle(&root.join("src"));
         let names: Vec<_> = p.rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["src", "main.c", "a.txt"]);
         assert_eq!(p.shown(&root.join("src/main.c")), "src/main.c");
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// Removes its folder when dropped, so a failing test cleans up too.
-    /// Only the Unix tests use it.
-    #[cfg(unix)]
-    struct TempDir(PathBuf);
-    #[cfg(unix)]
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(
-                self.0.join("robco.toml"),
-                std::fs::Permissions::from_mode(0o644),
-            );
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::store::tests::TempDir;
 
     /// A manifest that is there but cannot be read is not reported as
     /// missing. Root reads a mode 000 file anyway, so the test checks that
@@ -286,11 +271,7 @@ mod tests {
     #[test]
     fn unreadable_manifest_is_not_missing() {
         use std::os::unix::fs::PermissionsExt;
-        let d = TempDir(
-            std::env::temp_dir().join(format!("robco-studio-unreadable-{}", std::process::id())),
-        );
-        let _ = std::fs::remove_dir_all(&d.0);
-        std::fs::create_dir_all(&d.0).unwrap();
+        let d = TempDir::new("unreadable");
         let m = d.0.join("robco.toml");
         std::fs::write(&m, "[project]\n").unwrap();
         std::fs::set_permissions(&m, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -311,11 +292,7 @@ mod tests {
     #[test]
     fn manifest_pipe_does_not_hang() {
         use crate::document::tests::{mkfifo, within_time};
-        let d = TempDir(
-            std::env::temp_dir().join(format!("robco-studio-manifest-fifo-{}", std::process::id())),
-        );
-        let _ = std::fs::remove_dir_all(&d.0);
-        std::fs::create_dir_all(&d.0).unwrap();
+        let d = TempDir::new("manifest-fifo");
         if !mkfifo(&d.0.join("robco.toml")) {
             return;
         }

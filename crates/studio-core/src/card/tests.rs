@@ -81,7 +81,7 @@ fn data_item(kind: u32, title: &str, icon: bool) -> Vec<u8> {
     b[0x2C..0x30].copy_from_slice(&1u32.to_le_bytes());
     b[0x34..0x38].copy_from_slice(&(size as u32).to_le_bytes());
     b[0x38..0x3C].copy_from_slice(&(size as u32).to_le_bytes());
-    b[0x40..0x44].copy_from_slice(&0x0002_0000u32.to_le_bytes());
+    b[0x40..0x44].copy_from_slice(&0x0001_0000u32.to_le_bytes());
     b[0x48..0x4C].copy_from_slice(&kind.to_le_bytes());
     b[0x60..0x60 + title.len()].copy_from_slice(title.as_bytes());
     if icon {
@@ -566,7 +566,7 @@ fn an_image_of_another_size_than_its_entry_fails_size() {
 #[test]
 fn an_image_of_another_abi_major_fails_abi() {
     let mut img = boot(5, 0x8000, 0x00_01_00);
-    img[0x42] = 1;
+    img[0x42] = 2;
     reseal(&mut img);
     let v = image_fault("RETROS.IMG", Some(img), "/RETROS.IMG");
     assert_eq!(v.detail, "abi");
@@ -695,7 +695,7 @@ fn each_fault_of_a_data_item_fails_its_step() {
     let cases: [(&str, Breaker); 5] = [
         ("bounds", |b| b[0x124..0x128].fill(0)),
         ("bounds", |b| b[0x30] = 1),
-        ("abi", |b| b[0x42] = 1),
+        ("abi", |b| b[0x42] = 2),
         ("crc", |b| {
             let last = b.len() - 1;
             b[last] ^= 0xFF;

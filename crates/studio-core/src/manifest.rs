@@ -22,11 +22,14 @@
 //! cannot read. Each error of the spec has its own variant, and
 //! [`ManifestError::code`] gives the code as the spec spells it.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
+
+use crate::resolve::index::{is_archive_path, is_device_stem, is_plain_name};
 
 /// The highest manifest `format` this module reads.
 pub const FORMAT: i64 = 1;
@@ -304,6 +307,25 @@ const BUILD_KEYS: &[&str] = &["backend", "sources"];
 /// Returns the first error found. The checks run in this order: syntax,
 /// `format`, unknown keys, then each key in the order of the spec's tables.
 pub fn parse(bytes: &[u8]) -> Result<Manifest, ManifestError> {
+    parse_as(bytes, false)
+}
+
+/// The token a template writes in place of the project name.
+pub const NAME_TOKEN: &str = "@NAME@";
+
+/// The bytes of a template's `robco.toml`, as they stand in the package,
+/// by "What the files of a template must hold" of `SDK_PACKAGE.md`.
+///
+/// It reads the file by the same rules and in the same order as [`parse`],
+/// with two differences. `project.name` is exactly `@NAME@`. The title
+/// keeps the form of a title with each `@NAME@` counted as 8 bytes, the
+/// longest name. Every other value is read as it stands, so a token there
+/// fails its own form. The name of the result is `@NAME@`.
+pub fn parse_template(bytes: &[u8]) -> Result<Manifest, ManifestError> {
+    parse_as(bytes, true)
+}
+
+fn parse_as(bytes: &[u8], template: bool) -> Result<Manifest, ManifestError> {
     let text = std::str::from_utf8(bytes).map_err(|e| ManifestError::Syntax {
         line: line_of(bytes, e.valid_up_to()),
         message: "not UTF-8".into(),
@@ -323,9 +345,18 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest, ManifestError> {
     let build = optional_table(&root, "build")?;
 
     let name = required_str(project, "project", "name")?;
-    check_name(name)?;
     let title = optional_str(project, "project", "title")?.unwrap_or("");
-    check_title(title)?;
+    if template {
+        if name != NAME_TOKEN {
+            return Err(ManifestError::Name(format!(
+                "{name:?}: a template holds exactly {NAME_TOKEN} here"
+            )));
+        }
+        check_title(&title.replace(NAME_TOKEN, &"N".repeat(MAX_NAME)))?;
+    } else {
+        check_name(name)?;
+        check_title(title)?;
+    }
     let version = parse_version(required_str(project, "project", "version")?)?;
     let kind = required_str(project, "project", "kind")?;
     let kind = match kind {
@@ -511,6 +542,13 @@ fn check_name(name: &str) -> Result<(), ManifestError> {
             "{name:?}: {c:?} is not one of A to Z, 0 to 9, _ and -"
         )));
     }
+    // The name becomes a folder and the files `build/NAME.HTP` and
+    // `build/NAME.elf`, and on Windows `NUL.HTP` is the null device.
+    if is_device_stem(name) {
+        return Err(ManifestError::Name(format!(
+            "{name:?}: a device name on Windows"
+        )));
+    }
     Ok(())
 }
 
@@ -576,13 +614,24 @@ pub fn parse_version(text: &str) -> Result<Version, ManifestError> {
     })
 }
 
-/// Parses `MAJOR.MINOR` for `pipos`: MAJOR must be 1, MINOR to 65535.
+/// Parses `MAJOR.MINOR` for `pipos`: MAJOR must be 1, MINOR to 65535,
+/// each with no leading zero. So one ABI has one spelling.
 pub fn parse_abi(text: &str) -> Result<Abi, ManifestError> {
-    let bad = || ManifestError::Abi(format!("{text:?}: not MAJOR.MINOR, each 0 to 65535"));
+    let bad = || {
+        ManifestError::Abi(format!(
+            "{text:?}: not MAJOR.MINOR, each 0 to 65535 with no leading zero"
+        ))
+    };
     let parts: Vec<&str> = text.split('.').collect();
     let [major, minor] = parts.as_slice() else {
         return Err(bad());
     };
+    if [major, minor]
+        .iter()
+        .any(|p| p.len() > 1 && p.starts_with('0'))
+    {
+        return Err(bad());
+    }
     let major = decimal(major, 65535)
         .and_then(|n| u16::try_from(n).ok())
         .ok_or_else(bad)?;
@@ -630,8 +679,31 @@ pub(crate) fn check_path(key: &str, path: &str, pattern: bool) -> Result<(), Man
         if part.contains('*') && (!pattern || i + 1 != parts.len()) {
             return fail("* is allowed only in the last component of a source pattern");
         }
+        // Rule 4: a plain name, with `_` in the place of each `*`. `_`
+        // stands in no device name, so `*ux.c` passes, while `aux.*` and
+        // `*.` fail like every file they could match.
+        let name = part.replace('*', "_");
+        if let Some(c) = name
+            .chars()
+            .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+')))
+        {
+            return fail(&format!(
+                "{c:?} is not one of A to Z, a to z, 0 to 9, ., _, - and +"
+            ));
+        }
+        if !is_plain_name(&name) {
+            return fail(&format!(
+                "{part} ends with a dot or is a device name, so it is no plain name"
+            ));
+        }
     }
     Ok(())
+}
+
+/// Rule 4 of "Syntax" for one file a source pattern matched: every
+/// component is a plain name. The caller gives `manifest: sources`.
+pub fn is_plain_path(path: &str) -> bool {
+    is_archive_path(path)
 }
 
 fn check_sources(build: &Table) -> Result<Vec<String>, ManifestError> {
@@ -703,10 +775,11 @@ pub fn pattern_matches(pattern: &str, path: &str) -> bool {
 /// first place. This is the one place the rule lives.
 pub fn order_sources(matches: Vec<Vec<String>>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for mut group in matches {
         group.sort_unstable();
         for path in group {
-            if !out.contains(&path) {
+            if seen.insert(path.clone()) {
                 out.push(path);
             }
         }
@@ -874,11 +947,14 @@ fn parse_pbm(data: &[u8]) -> Result<[u8; ICON_SIZE], String> {
         }
         tokens.push(&data[start..i]);
     }
+    // "Numbers in a PBM header" of IMAGE_FORMAT.md: 1 to 9 ASCII digits,
+    // leading zeros allowed. Nine digits fit a u32, so the sum cannot
+    // overflow.
     let dim = |t: &[u8]| {
-        std::str::from_utf8(t)
-            .ok()
-            .and_then(|s| s.parse::<u32>().ok())
-            .ok_or_else(|| "bad PBM header".to_string())
+        if !(1..=9).contains(&t.len()) || !t.iter().all(u8::is_ascii_digit) {
+            return Err("bad PBM header: a width or height is not 1 to 9 ASCII digits".to_string());
+        }
+        Ok(t.iter().fold(0u32, |n, d| n * 10 + u32::from(d - b'0')))
     };
     let (w, h) = (dim(tokens[1])?, dim(tokens[2])?);
     if (w, h) != (32, 32) {

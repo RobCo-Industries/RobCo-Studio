@@ -9,9 +9,13 @@
 //! of the cached folder before it uses a template. One function, so a
 //! package the installer keeps is a package `robco new` accepts.
 //!
-//! What needs the bytes of a template file is left to the caller that
-//! reads them: the tokens of a file with `substitute` set to `true`, and
-//! the hash of each file against `sdk.json`. Everything else is here.
+//! The check has two parts, as "The one check" places them. [`validate`]
+//! reads no file of a template. [`validate_files`] reads the files of one
+//! template, by "What the files of a template must hold": the tokens of
+//! each `substitute` file, then `robco.toml`. It asks the caller for the
+//! bytes of a file through [`TemplateFiles`]: the installer answers from
+//! the archive, `robco new` from the cache. The hash of each file against
+//! `sdk.json` stays with the installer.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -84,8 +88,8 @@ impl Entry {
     }
 }
 
-/// The bounds a `templates` package keeps. The spec states none of them
-/// yet: they are this tool's own.
+/// The bounds a `templates` package keeps, by "Limits of a templates
+/// package".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// The most bytes of `sdk.json`.
@@ -120,6 +124,8 @@ pub struct Template {
     pub title: String,
     /// One sentence.
     pub description: String,
+    /// The `project.kind` of the manifest it writes.
+    pub kind: String,
     /// Its files, sorted by path in byte order.
     pub files: Vec<TemplateFile>,
 }
@@ -197,7 +203,8 @@ pub const LICENCE: &str = "MIT";
 /// `tools` and `firmware`, requires the three formats, and refuses a format
 /// it does not know. This checks the rest: `requires` is empty,
 /// `built_from` is one `RobCo-Reel` entry, `formats` holds the three
-/// formats and no other, and every file has an MIT licence and no other.
+/// formats and no other, and every licence is MIT. `sdk_json::parse`
+/// holds the form of `licences`, so every file is covered already.
 fn check_sdk(sdk: &SdkJson) -> Result<(), Error> {
     if let Some(r) = sdk.requires.first() {
         return Err(Error::package(format!(
@@ -226,33 +233,7 @@ fn check_sdk(sdk: &SdkJson) -> Result<(), Error> {
             l.spdx
         )));
     }
-    let covered = |path: &str| {
-        sdk.licences
-            .iter()
-            .flat_map(|l| &l.paths)
-            .any(|p| covers(p, path))
-    };
-    if let Some(f) = sdk.files.iter().find(|f| !covered(&f.path)) {
-        return Err(Error::package(format!(
-            "{SDK_JSON}: {}: no licences entry covers it",
-            f.path
-        )));
-    }
     Ok(())
-}
-
-/// Whether the licence prefix `prefix` covers `path`. A prefix is a whole
-/// path or whole folders: `""` covers every path, `a` and `a/` cover
-/// `a/b`, and `a` does not cover `ab`.
-fn covers(prefix: &str, path: &str) -> bool {
-    if prefix.is_empty() || prefix == path {
-        return true;
-    }
-    if prefix.ends_with('/') {
-        return path.starts_with(prefix);
-    }
-    path.strip_prefix(prefix)
-        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Checks a whole `templates` package and returns its templates.
@@ -324,7 +305,7 @@ pub fn validate(
         )));
     }
     let parsed = parse(bytes)?;
-    let ids: Vec<&str> = parsed.iter().map(|t| t.id.as_str()).collect();
+    let ids: BTreeSet<&str> = parsed.iter().map(|t| t.id.as_str()).collect();
 
     if let Some(e) = entries.iter().find(|e| e.kind == Kind::Other) {
         return Err(Error::manifest(format!(
@@ -403,12 +384,14 @@ pub fn validate(
         .filter(|e| is_file(e))
         .map(|e| (e.path.as_str(), e.size))
         .collect();
+    // The first part of every entry: a template is held when its id is one.
+    let firsts: BTreeSet<&str> = entries
+        .iter()
+        .map(|e| e.path.split('/').next().unwrap_or(&e.path))
+        .collect();
     for t in &parsed {
         let prefix = format!("{}/", t.id);
-        let held = entries
-            .iter()
-            .any(|e| e.path == t.id || e.path.starts_with(&prefix));
-        if !held {
+        if !firsts.contains(t.id.as_str()) {
             return Err(Error::manifest(format!(
                 "{}/: listed in {TEMPLATES_LIST}, and the package does not hold it",
                 t.id
@@ -477,9 +460,157 @@ pub fn validate(
             id: t.id,
             title: t.title,
             description: t.description,
+            kind: t.kind,
             files,
         });
     }
+    Ok(out)
+}
+
+/// Asks for the bytes of one file of a template that [`validate`] passed.
+pub trait TemplateFiles {
+    /// The bytes of `file` of the template `id`. The answer reads the file
+    /// as a regular file, never through a link, and reads no more than
+    /// `file.size`, the size the check saw and held to its limits. A file
+    /// of another size, or one that is no longer a regular file, fails
+    /// with `templates: manifest`. A host that refuses may fail with its
+    /// own code, which [`validate_files`] passes on.
+    fn read(&mut self, id: &str, file: &TemplateFile) -> Result<&[u8], Error>;
+}
+
+/// The part of the one check that reads the files of the template `t`, by
+/// "What the files of a template must hold". It reads each file as it
+/// stands in the package, and holds each rule on content to the bytes
+/// `robco new` writes, for the shortest name and the longest.
+///
+/// In this order: every file in the order of `files`, with the tokens of
+/// each `substitute` file; then `robco.toml`, as it stands and then with
+/// each name in place of `@NAME@`, with its kind, icon and sources. The
+/// icon must not be a substitute file: `robco new` copies it as it stands.
+/// A token other than `@NAME@` is `templates: token`. Anything else is `templates: manifest`, naming
+/// the file and the rule.
+pub fn validate_files(t: &Template, files: &mut dyn TemplateFiles) -> Result<(), Error> {
+    let mut toml: Option<Vec<u8>> = None;
+    for f in &t.files {
+        let bytes = files.read(&t.id, f)?;
+        if f.substitute
+            && let Some(tok) = tokens(bytes)
+                .into_iter()
+                .map(|r| &bytes[r])
+                .find(|tok| *tok != manifest::NAME_TOKEN.as_bytes())
+        {
+            return Err(Error {
+                code: "templates: token",
+                detail: format!(
+                    "{}/{}: holds the token {}, and only {} is known",
+                    t.id,
+                    f.path,
+                    String::from_utf8_lossy(tok),
+                    manifest::NAME_TOKEN
+                ),
+            });
+        }
+        if f.path == PROJECT_MANIFEST {
+            toml = Some(bytes.to_vec());
+        }
+    }
+    let bad = |why: String| Error::manifest(format!("{}/{PROJECT_MANIFEST}: {why}", t.id));
+    let Some(toml_file) = t.files.iter().find(|f| f.path == PROJECT_MANIFEST) else {
+        return Err(bad("the template lists no such file".into()));
+    };
+    let Some(toml) = toml else {
+        return Err(bad("the template lists no such file".into()));
+    };
+    if !toml_file.substitute {
+        return Err(bad("its substitute is false, and must be true".into()));
+    }
+    manifest::parse_template(&toml).map_err(|e| bad(e.to_string()))?;
+    // `robco new` writes the file with the name in place of each token, so
+    // every rule below runs on those bytes, for the shortest name and the
+    // longest. A name written another way, such as with a TOML escape, is
+    // no token, so the tool would leave it as it stands: the name check
+    // refuses it.
+    for name in [SHORTEST_NAME, LONGEST_NAME] {
+        let filled = substitute(&toml, name.as_bytes())
+            .map_err(|why| bad(format!("with the name {name}: {why}")))?;
+        let m = match manifest::parse(&filled) {
+            Ok(m) if m.project.name == name => m,
+            Ok(_) => return Err(bad("project.name does not become the name".into())),
+            Err(e) => return Err(bad(format!("with the name {name}: {e}"))),
+        };
+        filled_rules(t, files, &m, &bad)?;
+    }
+    // The scenario files under `tests/` and the golden images they name
+    // have rules of their own. This tool has no reader of scenario files
+    // yet, so it does not check them here. A template with no scenario
+    // file passes, as the spec says.
+    Ok(())
+}
+
+/// The shortest name the name rules allow, in place of `@NAME@`.
+const SHORTEST_NAME: &str = "N";
+/// The longest name the name rules allow, in place of `@NAME@`.
+const LONGEST_NAME: &str = "NNNNNNNN";
+const _: () = assert!(LONGEST_NAME.len() == manifest::MAX_NAME);
+
+/// The rules of `robco.toml` on the manifest `m`, read from the bytes
+/// `robco new` writes.
+fn filled_rules(
+    t: &Template,
+    files: &mut dyn TemplateFiles,
+    m: &manifest::Manifest,
+    bad: &dyn Fn(String) -> Error,
+) -> Result<(), Error> {
+    let kind = match m.project.kind {
+        manifest::Kind::Holotape => "holotape",
+    };
+    if kind != t.kind {
+        return Err(bad(format!(
+            "project.kind is {kind}, and {TEMPLATES_LIST} gives {}",
+            t.kind
+        )));
+    }
+    if let Some(icon) = &m.project.icon {
+        let Some(f) = t.files.iter().find(|f| f.path == *icon) else {
+            return Err(bad(format!(
+                "project.icon {icon} is no path of the template"
+            )));
+        };
+        // The icon is copied as it stands, so the bytes checked here are
+        // the bytes written.
+        if f.substitute {
+            return Err(bad(format!(
+                "project.icon {icon} has substitute true, and must be false"
+            )));
+        }
+        let bytes = files.read(&t.id, f)?;
+        manifest::read_icon(icon, Some(bytes)).map_err(|e| bad(e.to_string()))?;
+    }
+    let paths: Vec<&str> = t.files.iter().map(|f| f.path.as_str()).collect();
+    manifest::expand_sources(&m.build.sources, &paths).map_err(|e| bad(e.to_string()))?;
+    Ok(())
+}
+
+/// Replaces every `@NAME@` of `b` by `name` and changes nothing else: the
+/// bytes `robco new` writes for a substitute file. Any other token is the
+/// error, as text.
+pub fn substitute(b: &[u8], name: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(b.len());
+    let mut at = 0;
+    for r in tokens(b) {
+        let tok = &b[r.clone()];
+        if tok != manifest::NAME_TOKEN.as_bytes() {
+            return Err(format!(
+                "holds the token {}, and only {} is known",
+                String::from_utf8_lossy(tok),
+                manifest::NAME_TOKEN
+            ));
+        }
+        out.extend_from_slice(&b[at..r.start]);
+        out.extend_from_slice(name);
+        at = r.end;
+    }
+    out.extend_from_slice(&b[at..]);
     Ok(out)
 }
 
@@ -488,7 +619,7 @@ pub fn validate(
 /// `sdk.json`, `templates.json`, `LICENSES/MIT.txt` and one folder per id
 /// in `ids`, and nothing else. What lies under a template folder is
 /// checked against its `files`.
-fn layout_allows(path: &str, folder: bool, ids: &[&str]) -> bool {
+fn layout_allows(path: &str, folder: bool, ids: &BTreeSet<&str>) -> bool {
     let (first, rest) = match path.split_once('/') {
         Some((f, r)) => (f, Some(r)),
         None => (path, None),
@@ -508,6 +639,7 @@ struct RawTemplate {
     id: String,
     title: String,
     description: String,
+    kind: String,
     files: Vec<RawFile>,
 }
 
@@ -526,8 +658,7 @@ const FILE_KEYS: &[&str] = &["path", "substitute"];
 /// `format`, unknown fields, then each field.
 fn parse(bytes: &[u8]) -> Result<Vec<RawTemplate>, Error> {
     let text = std::str::from_utf8(bytes).map_err(|_| Error::list("the file is not UTF-8"))?;
-    let root: Value = serde_json::from_str(text)
-        .map_err(|e| Error::list(format!("the file is not JSON: {e}")))?;
+    let root: Value = crate::json::parse(text).map_err(|e| Error::list(e.to_string()))?;
     let o = root
         .as_object()
         .ok_or_else(|| Error::list("the top value is not an object"))?;
@@ -711,56 +842,32 @@ fn template(at: &str, v: &Value) -> Result<RawTemplate, Error> {
         id: id.to_owned(),
         title: title.to_owned(),
         description: description.to_owned(),
+        kind: kind.to_owned(),
         files,
     })
 }
 
-/// A path whose first component, in lower case, is a path of [`RESERVED`]:
-/// the file itself or anything under it.
+/// A path whose first component is a path of [`RESERVED`] without case,
+/// by [`resolve::same_but_case`]: the file itself or anything under it.
 fn check_not_reserved(key: &str, path: &str) -> Result<(), Error> {
-    let first = path.split('/').next().unwrap_or(path).to_lowercase();
-    if RESERVED.contains(&first.as_str()) {
+    let first = path.split('/').next().unwrap_or(path);
+    if let Some(r) = RESERVED.iter().find(|r| resolve::same_but_case(first, r)) {
         return Err(Error::list(format!(
-            "{key}: {path:?}: only the tool writes {first} in a project"
+            "{key}: {path:?}: only the tool writes {r} in a project"
         )));
     }
     Ok(())
 }
 
-/// Names Windows keeps for devices, in any case and with any extension.
-const DEVICES: &[&str] = &[
-    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
-    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-];
-
-/// The path rules of a manifest path, then the rules that keep each
-/// component one plain file name on every system: no `:`, no back slash,
-/// no component that starts with `-`, no character Windows refuses, no
-/// device name, no component that ends with a dot or a space. Then no
-/// token.
+/// The path rules of a template `path`, by "templates.json": rules 1 to 4
+/// of a manifest path through [`manifest::check_relative_path`], so every
+/// component is a plain name, then no component that starts with `-`.
+/// `@` is no plain character, so the plain rule refuses a token first.
 fn check_path(key: &str, path: &str) -> Result<(), Error> {
     manifest::check_relative_path(key, path).map_err(|e| Error::list(e.detail()))?;
     let bad = |why: &str| Err(Error::list(format!("{key}: {path:?}: {why}")));
-    if let Some(c) = path
-        .chars()
-        .find(|c| c.is_control() || matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'))
-    {
-        return bad(&format!("holds {c:?}, which a file name may not hold"));
-    }
-    for part in path.split('/') {
-        if part.starts_with('-') {
-            return bad("a component starts with -");
-        }
-        if part.ends_with('.') || part.ends_with(' ') {
-            return bad("a component ends with a dot or a space");
-        }
-        let stem = part.split('.').next().unwrap_or(part).trim_end();
-        if DEVICES.contains(&stem.to_ascii_lowercase().as_str()) {
-            return bad(&format!("{part} is a device name on Windows"));
-        }
-    }
-    if !tokens(path.as_bytes()).is_empty() {
-        return bad("a path holds no token");
+    if path.split('/').any(|part| part.starts_with('-')) {
+        return bad("a component starts with -");
     }
     Ok(())
 }

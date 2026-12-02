@@ -13,7 +13,7 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use super::{
-    Abi, Error, PIPOS, Requirement, TEMPLATES, TOOLS, ToolPin, Version, is_host_name,
+    Abi, Error, PIPOS, Requirement, TEMPLATES, TOOLS, ToolPin, Version, fold_case, is_host_name,
     is_package_name, is_sha256, is_tool_version, required_formats,
 };
 
@@ -157,42 +157,46 @@ pub enum IndexSource {
     Https,
 }
 
-/// The form of a `url`: `https://`, or in a local index a relative path by
-/// the path rules of "The archive".
+/// The form of a `url`, by "URLs and paths in an index": `https://` and
+/// one or more characters from U+0021 to U+007E, or in a local index a
+/// plain path. So an `https` URL holds no space, no control character and
+/// nothing outside ASCII.
 pub fn is_url(s: &str, source: IndexSource) -> bool {
     match s.strip_prefix("https://") {
-        Some(rest) => !rest.is_empty() && !s.chars().any(is_control),
+        Some(rest) => !rest.is_empty() && rest.bytes().all(|b| matches!(b, 0x21..=0x7e)),
         None => source == IndexSource::Local && is_archive_path(s),
     }
 }
 
-/// A character below U+0020, or U+007F. No system opens a path that holds
-/// one, and no URL holds one.
-fn is_control(c: char) -> bool {
-    c < '\u{20}' || c == '\u{7f}'
-}
-
-/// The path rules of "The archive": relative, `/` as the separator, no
-/// empty, `.` or `..` component, no drive letter. Each component must also
-/// pass [`is_portable_name`], so no file system reads one as more than a
-/// plain name: `dir/C:payload` is refused, since Windows reads `C:payload`
-/// as a path on drive `C:`. That also refuses every character below U+0020
-/// and U+007F. The spec does not state these stricter rules yet.
+/// A plain path by "Plain names" of `SDK_PACKAGE.md`: one or more
+/// [`is_plain_name`] components joined by `/`. So it is relative, has no
+/// empty, `.` or `..` component, and holds no drive letter and nothing
+/// outside ASCII. Every component of a package entry name, a `files`
+/// path, a licence prefix and a relative `url` of an index passes it.
 pub fn is_archive_path(s: &str) -> bool {
-    !s.is_empty() && s.split('/').all(is_portable_name)
+    !s.is_empty() && s.split('/').all(is_plain_name)
 }
 
-/// Whether `s` is one plain name on Linux, macOS and Windows alike, so a
-/// path fails the same way on every system. It refuses `< > : " / \ |
-/// ? *`, every control character, a name that ends in a dot or a space,
-/// `.` and `..` among them, and the device names of Windows, `CON`, `PRN`,
-/// `AUX`, `NUL`, `COM1` to `COM9` and `LPT1` to `LPT9`, in any case and
-/// with or without an ending such as `.txt`.
-///
-/// The spec does not state this rule yet. Until it does, every cache
-/// folder name and every component of an archive path must pass it.
+/// A plain name by "Plain names" of `SDK_PACKAGE.md`: a
+/// [`is_portable_name`] whose every character is `A` to `Z`, `a` to `z`,
+/// `0` to `9`, `.`, `_`, `-` or `+`. Every name that the suite or a project
+/// writes is one.
+pub fn is_plain_name(s: &str) -> bool {
+    s.bytes().all(is_plain_byte) && is_portable_name(s)
+}
+
+/// One of the 66 characters of a plain name.
+pub fn is_plain_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+')
+}
+
+/// A portable name by "Portable names" of `SDK_PACKAGE.md`: no file system
+/// of Linux, macOS and Windows reads it as more than a name. It refuses
+/// `< > : " / \ | ? *`, every control character, a name that ends in a dot
+/// or a space, `.` and `..` among them, and a stem that
+/// [`is_device_stem`] refuses. Only the entries of a tool archive are held
+/// to this rule alone. Every other name is a [`is_plain_name`].
 pub fn is_portable_name(s: &str) -> bool {
-    const DEVICES: [&str; 4] = ["con", "prn", "aux", "nul"];
     if s.is_empty()
         || s.ends_with(['.', ' '])
         || s.chars().any(|c| {
@@ -202,24 +206,46 @@ pub fn is_portable_name(s: &str) -> bool {
         return false;
     }
     let stem = s.split('.').next().unwrap_or(s).trim_end_matches(' ');
-    let stem = stem.to_ascii_lowercase();
-    let numbered = stem.len() == 4
-        && (stem.starts_with("com") || stem.starts_with("lpt"))
-        && matches!(stem.as_bytes()[3], b'1'..=b'9');
-    !(DEVICES.contains(&stem.as_str()) || numbered)
+    !is_device_stem(stem)
 }
 
-/// The form of a tool archive `root`: empty, or a path by the rules of
-/// "The archive". The spec does not state the form of `root` yet; this is
-/// the rule until it does. The install checks it again before use.
+/// Whether `stem` is a device name of Windows, by the table of "Portable
+/// names": `CON`, `PRN`, `AUX`, `NUL`, `COM0` to `COM9` and `LPT0` to
+/// `LPT9`, and `COM` and `LPT` followed by `¹`, `²` or `³`. It compares
+/// without case, by [`super::same_but_case`]. This is the one device list
+/// of the tool.
+pub fn is_device_stem(stem: &str) -> bool {
+    const PLAIN: [&str; 4] = ["con", "prn", "aux", "nul"];
+    const SUPERSCRIPTS: [char; 3] = ['\u{b9}', '\u{b2}', '\u{b3}'];
+    if PLAIN.iter().any(|d| super::same_but_case(stem, d)) {
+        return true;
+    }
+    let Some((head, tail)) = stem.split_at_checked(3) else {
+        return false;
+    };
+    if !(super::same_but_case(head, "com") || super::same_but_case(head, "lpt")) {
+        return false;
+    }
+    let mut cs = tail.chars();
+    matches!(
+        (cs.next(), cs.next()),
+        (Some(c), None) if c.is_ascii_digit() || SUPERSCRIPTS.contains(&c)
+    )
+}
+
+/// The form of a tool archive `root`: empty, or a plain path by
+/// [`is_archive_path`], by the archive object of "The index". The install
+/// checks it again before use.
 pub fn is_root(s: &str) -> bool {
     s.is_empty() || is_archive_path(s)
 }
 
 /// Reads a `requires` array, shared with `sdk.json`. `err` builds the error
-/// for a place and a reason. An absent array is empty.
+/// for a place and a reason. An absent array is empty. No entry names
+/// `package` itself, and no `name` comes twice.
 pub(super) fn requires(
     v: Option<&Value>,
+    package: &str,
     at: &str,
     err: &dyn Fn(String) -> Error,
 ) -> Result<Vec<Requirement>, Error> {
@@ -231,6 +257,7 @@ pub(super) fn requires(
         .as_array()
         .ok_or_else(|| err(format!("{here} is not an array")))?;
     let mut out = Vec::new();
+    let mut names = BTreeSet::new();
     for (i, item) in items.iter().enumerate() {
         let here = format!("{here}[{i}]");
         let obj = item
@@ -246,6 +273,14 @@ pub(super) fn requires(
             .and_then(Value::as_str)
             .and_then(Abi::parse)
             .ok_or_else(|| err(format!("{here}.abi is missing or not MAJOR.MINOR")))?;
+        if name == package {
+            return Err(err(format!(
+                "{here}.name = {name:?}: a package cannot require itself"
+            )));
+        }
+        if !names.insert(name) {
+            return Err(err(format!("{here}.name = {name:?} comes twice")));
+        }
         out.push(Requirement {
             name: name.to_owned(),
             abi,
@@ -386,7 +421,7 @@ fn package(v: &Value, at: &str, source: IndexSource) -> Result<IndexPackage, Err
         )
     })?;
     let abi = abi(obj.get("abi"), &name, version, &dot, &Error::IndexEntry)?;
-    let requires = requires(obj.get("requires"), &dot, &Error::IndexEntry)?;
+    let requires = requires(obj.get("requires"), &name, &dot, &Error::IndexEntry)?;
     let tools = tool_pins(obj.get("tools"), &name, &dot, &Error::IndexEntry)?;
     let formats = formats(obj.get("formats"), &name, &dot, &Error::IndexEntry)?;
     let url = url(obj, at, source)?.to_owned();
@@ -443,6 +478,8 @@ fn tool(v: &Value, at: &str, source: IndexSource) -> Result<Option<IndexTool>, E
 /// Reads a local index file. A file that is missing or cannot be read
 /// gives `index: read`.
 pub fn read_file(path: &Path) -> Result<Index, Error> {
+    // The person names this file with `--index`. The spec sets it no size
+    // limit and no rule on links, so it is not read by `untrusted`.
     let bytes = std::fs::read(path)
         .map_err(|e| Error::IndexRead(format!("{}: {}", path.display(), e.kind())))?;
     parse(&bytes, IndexSource::Local)
@@ -454,8 +491,7 @@ pub fn read_file(path: &Path) -> Result<Index, Error> {
 pub fn parse(bytes: &[u8], source: IndexSource) -> Result<Index, Error> {
     let text = std::str::from_utf8(bytes)
         .map_err(|e| Error::IndexSyntax(format!("not UTF-8 at byte {}", e.valid_up_to())))?;
-    let root: Value =
-        serde_json::from_str(text).map_err(|e| Error::IndexSyntax(format!("not JSON: {e}")))?;
+    let root: Value = crate::json::parse(text).map_err(|e| Error::IndexSyntax(e.to_string()))?;
     let obj = root
         .as_object()
         .ok_or_else(|| Error::IndexSyntax("the top value is not an object".to_owned()))?;
@@ -496,9 +532,11 @@ pub fn parse(bytes: &[u8], source: IndexSource) -> Result<Index, Error> {
             });
         }
     }
-    let mut seen = BTreeSet::new();
+    // Two versions of one tool that differ only in case would name one
+    // cache folder where the file system folds case.
+    let mut folded = BTreeSet::new();
     for t in &tools {
-        if !seen.insert((t.name.as_str(), t.version.as_str())) {
+        if !folded.insert((t.name.as_str(), fold_case(&t.version))) {
             return Err(Error::IndexDuplicate {
                 name: t.name.clone(),
                 version: t.version.clone(),

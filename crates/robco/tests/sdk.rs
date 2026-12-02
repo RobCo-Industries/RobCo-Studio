@@ -71,10 +71,28 @@ fn opts() -> SimpleFileOptions {
     SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)
 }
 
+/// The spec's example of `flags.json`.
+const FLAGS: &[u8] = include_bytes!("../../studio-core/tests/fixtures/flags.json");
+/// `boot.json` as RobCo-Core's harness writes it for the four boards.
+const BOOT: &[u8] = include_bytes!("../../studio-core/tests/fixtures/boot.json");
+
+/// The `licences` of "Licences of pipos".
+fn pipos_licences() -> Value {
+    json!([
+        {"paths": [""], "spdx": "MIT"},
+        {"paths": ["boot/PIPOS.IMG", "boot/pipos.elf"], "spdx": "MIT AND LicenseRef-FatFs AND LicenseRef-Fixedsys-Excelsior"}
+    ])
+}
+
 /// The files of "Layout of pipos", `sdk.json` aside.
 const FILES: &[(&str, &[u8])] = &[
+    ("LICENSES/LicenseRef-FatFs.txt", b"FatFs licence text\n"),
+    (
+        "LICENSES/LicenseRef-Fixedsys-Excelsior.txt",
+        b"Font terms\n",
+    ),
     ("LICENSES/MIT.txt", b"MIT licence text\n"),
-    ("boot.json", b"{\"format\": 1}\n"),
+    ("boot.json", BOOT),
     ("boot/PIPOS.CFG", b"cfg\n"),
     ("boot/PIPOS.IMG", b"img\n"),
     ("boot/RUNNER.ROM", b"rom\n"),
@@ -82,7 +100,7 @@ const FILES: &[(&str, &[u8])] = &[
     ("boot/fwstub.bin", b"stub\n"),
     ("boot/pipos.elf", b"elf\n"),
     ("docs/API.md", b"api\n"),
-    ("flags.json", b"{\"format\": 1}\n"),
+    ("flags.json", FLAGS),
     ("include/pipos/abi.h", b"h\n"),
     ("include/pipos/crc32.h", b"h\n"),
     ("include/pipos/crt0.h", b"h\n"),
@@ -131,7 +149,7 @@ fn sdk_json(qemu: &str) -> Value {
                 {"name": "fixup.dat", "sha256": "7853f2b51e4489f8b3ce6f9c52fd0afdda38c7383961524e0883d34afcb4827b"}
             ]
         },
-        "licences": [{"paths": [""], "spdx": "MIT"}],
+        "licences": pipos_licences(),
         "files": files
     })
 }
@@ -889,4 +907,374 @@ fn an_archive_longer_than_the_index_says_is_stopped() {
     let seen = s.finish();
     assert!(seen[1].result.is_err(), "the server sent the whole archive");
     assert!(!f.cache().join("packages/pipos").exists());
+}
+
+// One table of `pipos` packages, in the style of `verdict_cases` in
+// `tests/new.rs`: what `robco sdk install` accepts is what `robco build`
+// can use.
+
+/// Sets the value at a JSON pointer, or removes it when `to` is `None`.
+fn set_at(v: &mut Value, ptr: &str, to: Option<Value>) {
+    let (parent, key) = ptr.rsplit_once('/').unwrap();
+    match (v.pointer_mut(parent).unwrap(), to) {
+        (Value::Object(o), Some(to)) => {
+            o.insert(key.to_owned(), to);
+        }
+        (Value::Object(o), None) => {
+            o.remove(key);
+        }
+        (Value::Array(a), Some(to)) => a[key.parse::<usize>().unwrap()] = to,
+        (Value::Array(a), None) => {
+            a.remove(key.parse::<usize>().unwrap());
+        }
+        (p, _) => panic!("{ptr}: {p} holds no key"),
+    }
+}
+
+/// A `pipos` package for the table: its files, each with whether
+/// `sdk.json` lists it, and edits of `sdk.json` and of its index entry.
+#[derive(Clone)]
+struct Pipos {
+    files: Vec<(String, Vec<u8>, bool)>,
+    sdk: Vec<(&'static str, Option<Value>)>,
+    index: Vec<(&'static str, Option<Value>)>,
+    /// The shape Pip-OS's package job writes: stored entries with a Unix
+    /// mode, and an indented `sdk.json`.
+    pip_os: bool,
+}
+
+impl Pipos {
+    /// The spec's example of `sdk.json`, at version 1.4.0, with the files
+    /// of "Layout of pipos" and their real sizes and hashes.
+    fn spec() -> Self {
+        Self {
+            files: FILES
+                .iter()
+                .map(|(p, b)| ((*p).to_owned(), b.to_vec(), true))
+                .collect(),
+            sdk: Vec::new(),
+            index: Vec::new(),
+            pip_os: false,
+        }
+    }
+    fn pip_os_shape() -> Self {
+        Self {
+            pip_os: true,
+            ..Self::spec()
+        }
+    }
+    /// Puts a listed file, in place of one of that path.
+    fn file(mut self, path: &str, bytes: &[u8]) -> Self {
+        self.files.retain(|(p, _, _)| p != path);
+        self.files.push((path.to_owned(), bytes.to_vec(), true));
+        self
+    }
+    /// Puts a file that `sdk.json` does not list.
+    fn unlisted(mut self, path: &str, bytes: &[u8]) -> Self {
+        self.files.push((path.to_owned(), bytes.to_vec(), false));
+        self
+    }
+    /// Keeps a file in the archive and leaves it out of `files`.
+    fn unlist(mut self, path: &str) -> Self {
+        for f in &mut self.files {
+            if f.0 == path {
+                f.2 = false;
+            }
+        }
+        self
+    }
+    fn without(mut self, path: &str) -> Self {
+        self.files.retain(|(p, _, _)| p != path);
+        self
+    }
+    fn sdk(mut self, ptr: &'static str, to: Value) -> Self {
+        self.sdk.push((ptr, Some(to)));
+        self
+    }
+    fn sdk_drop(mut self, ptr: &'static str) -> Self {
+        self.sdk.push((ptr, None));
+        self
+    }
+    /// The same edit in `sdk.json` and in the index entry.
+    fn both(mut self, ptr: &'static str, to: Value) -> Self {
+        self.index.push((ptr, Some(to.clone())));
+        self.sdk(ptr, to)
+    }
+    /// The JSON file at `path` with one value set, so edits add up.
+    fn json(self, path: &str, ptr: &str, to: Option<Value>) -> Self {
+        let now = self.files.iter().find(|f| f.0 == path).unwrap();
+        let mut v: Value = serde_json::from_slice(&now.1).unwrap();
+        set_at(&mut v, ptr, to);
+        self.file(path, v.to_string().as_bytes())
+    }
+    /// `flags.json` with one value set.
+    fn flags(self, ptr: &str, to: Option<Value>) -> Self {
+        self.json("flags.json", ptr, to)
+    }
+    /// `boot.json` with one value set.
+    fn boot(self, ptr: &str, to: Option<Value>) -> Self {
+        self.json("boot.json", ptr, to)
+    }
+    /// A listed path whose file the archive lacks.
+    fn listed_absent(mut self, path: &str) -> Self {
+        self.files.push((path.to_owned(), b"gone\n".to_vec(), true));
+        self.sdk.push(("absent", Some(json!(path))));
+        self
+    }
+    fn zip(&self) -> Vec<u8> {
+        let mut sdk = sdk_json("10.1.2");
+        let mut listed: Vec<&(String, Vec<u8>, bool)> = self.files.iter().filter(|f| f.2).collect();
+        listed.sort_by(|a, b| a.0.cmp(&b.0));
+        sdk["files"] = Value::Array(
+            listed
+                .iter()
+                .map(|(p, b, _)| json!({"path": p, "size": b.len(), "sha256": sha256_hex(b)}))
+                .collect(),
+        );
+        let mut absent = Vec::new();
+        for (ptr, to) in &self.sdk {
+            if *ptr == "absent" {
+                absent.push(to.clone().unwrap());
+            } else {
+                set_at(&mut sdk, ptr, to.clone());
+            }
+        }
+        let o = if self.pip_os {
+            SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored)
+                .unix_permissions(0o644)
+        } else {
+            opts()
+        };
+        let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        z.start_file("sdk.json", o).unwrap();
+        if self.pip_os {
+            let mut text = serde_json::to_string_pretty(&sdk).unwrap();
+            text.push('\n');
+            z.write_all(text.as_bytes()).unwrap();
+        } else {
+            z.write_all(sdk.to_string().as_bytes()).unwrap();
+        }
+        for (p, b, _) in &self.files {
+            if absent.iter().any(|a| a == p.as_str()) {
+                continue;
+            }
+            z.start_file(p.as_str(), o).unwrap();
+            z.write_all(b).unwrap();
+        }
+        z.finish().unwrap().into_inner()
+    }
+}
+
+/// `n` arrays, one inside the other, around a number.
+fn nest(n: usize) -> Value {
+    (0..n).fold(json!(1), |v, _| json!([v]))
+}
+
+/// The table: a name, a package, and `None` when the install takes it or
+/// the code it fails with. Each broken row breaks one rule.
+#[rustfmt::skip]
+fn pipos_cases() -> Vec<(&'static str, Pipos, Option<&'static str>)> {
+    let m = Some("package: manifest");
+    let pad = |v: &[u8]| {
+        let mut b = v.to_vec();
+        b.resize(usize::try_from(install::MAX_MANIFEST).unwrap() + 1, b' ');
+        b
+    };
+    vec![
+        ("spec example", Pipos::spec(), None),
+        ("the shape Pip-OS writes, with the new licence list", Pipos::pip_os_shape(), None),
+        ("one more header", Pipos::spec().file("include/pipos/later.h", b"h\n"), None),
+        ("a file beyond the layout", Pipos::spec().file("docs/NOTES.md", b"n\n"), None),
+        ("a licence entry that covers nothing", Pipos::spec().sdk("/licences/1/paths/0", json!("boot/NONE.IMG")), None),
+        ("a licence list other than the one of pipos", Pipos::spec().sdk("/licences", json!([{"paths": [""], "spdx": "MIT"}])), None),
+        ("built_from names other repositories", Pipos::spec().sdk("/built_from/1/repo", json!("Other")), None),
+        // The closed table of "The package checker": what the checker
+        // refuses and a tool installs.
+        ("built_from in the other order", Pipos::spec().sdk("/built_from", json!([
+            {"repo": "RobCo-Core", "commit": "2222222222222222222222222222222222222222"},
+            {"repo": "Pip-OS", "commit": "1111111111111111111111111111111111111111"}
+        ])), None),
+        ("built_from names two other repositories", Pipos::spec().sdk("/built_from/0/repo", json!("Other")).sdk("/built_from/1/repo", json!("Else")), None),
+        ("a header named pipos.h", Pipos::spec().file("include/pipos/pipos.h", b"h\n"), None),
+        ("a firmware file name", Pipos::spec().file("docs/start.elf", b"f\n"), None),
+        ("a text of the build machine", Pipos::spec().file("docs/NOTES.md", b"/home/builder/pipos\n"), None),
+        ("a GPL identifier", Pipos::spec().file("LICENSES/GPL-2.0-only.txt", b"t\n").sdk("/licences/1/spdx", json!("GPL-2.0-only")), None),
+        ("a key twice in flags.json", Pipos::spec().file("flags.json", &{ let mut b = b"{\"format\": 9,".to_vec(); b.extend(&FLAGS[1..]); b }), None),
+        ("flags.json without rom keys", Pipos::spec().flags("/linker_scripts/rom", None).flags("/crt0_defines/rom", None), None),
+        ("flags.json with one more key in each object", Pipos::spec().flags("/linker_scripts/later", Some(json!("lib/rom.ld"))).flags("/crt0_defines/later", Some(json!(["LATER=1"]))), None),
+        ("a bad value under one more key", Pipos::spec().flags("/linker_scripts/later", Some(json!("../x.ld"))), m),
+        ("a bad define under one more key", Pipos::spec().flags("/crt0_defines/later", Some(json!(["LATER=a;b"]))), m),
+        ("flags.json at its limit", Pipos::spec().file("flags.json", &{ let mut b = pad(FLAGS); b.pop(); b }), None),
+        ("the old licence layout", Pipos::spec().without("LICENSES/LicenseRef-FatFs.txt").without("LICENSES/LicenseRef-Fixedsys-Excelsior.txt").sdk("/licences", json!([{"paths": [""], "spdx": "MIT"}])), m),
+        ("a layout file not listed", Pipos::spec().unlist("boot.json"), m),
+        ("an entry not listed", Pipos::spec().unlisted("docs/NOTES.md", b"n\n"), Some("package: archive")),
+        ("a listed file absent", Pipos::spec().listed_absent("docs/NOTES.md"), Some("package: hash")),
+        ("built_from empty", Pipos::spec().sdk("/built_from", json!([])), m),
+        ("built_from with one repository twice", Pipos::spec().sdk("/built_from/1/repo", json!("Pip-OS")), m),
+        ("a known format pipos does not carry", Pipos::spec().both("/formats/templates", json!(1)), m),
+        ("firmware.base_url ends with /", Pipos::spec().sdk("/firmware/base_url", json!("https://example.invalid/boot/")), m),
+        ("firmware.base_url with a space", Pipos::spec().sdk("/firmware/base_url", json!("https://example.invalid/a b")), m),
+        ("firmware.tag not a plain name", Pipos::spec().sdk("/firmware/tag", json!("1.2026 0915")), m),
+        ("no licences", Pipos::spec().sdk("/licences", json!([])), m),
+        ("licences missing", Pipos::spec().sdk_drop("/licences"), m),
+        ("a licence prefix that ends with /", Pipos::spec().sdk("/licences/1/paths/0", json!("boot/")), m),
+        ("a licence prefix twice", Pipos::spec().sdk("/licences/1/paths/0", json!("")), m),
+        ("a file no prefix covers", Pipos::spec().sdk("/licences/0/paths/0", json!("lib")), m),
+        ("an expression with OR", Pipos::spec().sdk("/licences/1/spdx", json!("MIT OR LicenseRef-FatFs")), m),
+        ("an identifier twice", Pipos::spec().sdk("/licences/1/spdx", json!("MIT AND MIT")), m),
+        ("an identifier with no text", Pipos::spec().sdk("/licences/1/spdx", json!("MIT AND LicenseRef-Other")), m),
+        ("flags.json not JSON", Pipos::spec().file("flags.json", b"{"), m),
+        ("flags.json 32 levels deep", Pipos::spec().flags("/deep", Some(nest(31))), None),
+        ("flags.json 33 levels deep", Pipos::spec().flags("/deep", Some(nest(32))), m),
+        ("boot.json 32 levels deep", Pipos::spec().boot("/deep", Some(nest(31))), None),
+        ("boot.json 33 levels deep", Pipos::spec().boot("/deep", Some(nest(32))), m),
+        ("sdk.json 32 levels deep", Pipos::spec().sdk("/deep", nest(31)), None),
+        ("sdk.json 33 levels deep", Pipos::spec().sdk("/deep", nest(32)), m),
+        ("flags.json over its limit", Pipos::spec().file("flags.json", &pad(FLAGS)), m),
+        ("flags.json of a newer format", Pipos::spec().flags("/format", Some(json!(2))), Some("package: format")),
+        ("flags.json without crt0", Pipos::spec().flags("/crt0", None), m),
+        ("a flag outside the closed list", Pipos::spec().flags("/cflags/0", Some(json!("-fplugin=x.so"))), m),
+        ("a linker word outside the list", Pipos::spec().flags("/ldflags/6", Some(json!("-Wl,--output,x"))), m),
+        ("a library flag in cflags", Pipos::spec().flags("/cflags/0", Some(json!("-lgcc"))), m),
+        ("a package path that leaves the package", Pipos::spec().flags("/include_dirs/0", Some(json!("../x"))), m),
+        ("a package path that starts with -", Pipos::spec().flags("/libs/0", Some(json!("-lib/libpip.a"))), m),
+        ("a package path that is not plain", Pipos::spec().flags("/crt0", Some(json!("lib/crt 0.S"))), m),
+        ("a define value outside its form", Pipos::spec().flags("/crt0_defines/rom/0", Some(json!("PIP_IMG_MAGIC=a;b"))), m),
+        ("no linker script for a holotape", Pipos::spec().flags("/linker_scripts/holotape", None), m),
+        ("no defines for a utility", Pipos::spec().flags("/crt0_defines/holotape-utility", None), m),
+        ("boot.json not JSON", Pipos::spec().file("boot.json", b"["), m),
+        ("boot.json over its limit", Pipos::spec().file("boot.json", &pad(BOOT)), m),
+        ("boot.json of a newer format", Pipos::spec().boot("/format", Some(json!(2))), Some("package: format")),
+        ("boot.json of format 0", Pipos::spec().boot("/format", Some(json!(0))), Some("package: format")),
+        ("boot.json without boards", Pipos::spec().boot("/boards", None), m),
+        ("a default mode the board lacks", Pipos::spec().boot("/boards/raspi0/default_mode", Some(json!("hyp2"))), m),
+        ("an unknown placeholder", Pipos::spec().boot("/common/0", Some(json!("{card}"))), m),
+        ("a placeholder in a machine name", Pipos::spec().boot("/boards/raspi0/machine", Some(json!("{image}"))), m),
+        // Each field of boot.json, held to TESTING.md at the install.
+        ("boot.json of format 1.0", Pipos::spec().boot("/format", Some(json!(1.0))), Some("package: format")),
+        ("boot.json without common", Pipos::spec().boot("/common", None), m),
+        ("a number in common", Pipos::spec().boot("/common/0", Some(json!(1))), m),
+        ("boot.json without sd", Pipos::spec().boot("/sd", None), m),
+        ("a placeholder with a space in sd", Pipos::spec().boot("/sd/1", Some(json!("file={ sd}"))), m),
+        ("a board without qemu", Pipos::spec().boot("/boards/raspi0/qemu", None), m),
+        ("a program other than QEMU", Pipos::spec().boot("/boards/raspi0/qemu", Some(json!("sh"))), m),
+        ("a QEMU program with a path", Pipos::spec().boot("/boards/raspi0/qemu", Some(json!("/tmp/qemu-system-arm"))), m),
+        ("a placeholder in a program", Pipos::spec().boot("/boards/raspi0/qemu", Some(json!("{stub}"))), m),
+        ("a board without machine", Pipos::spec().boot("/boards/raspi0/machine", None), m),
+        ("a board without default_mode", Pipos::spec().boot("/boards/raspi0/default_mode", None), m),
+        ("a board without svc", Pipos::spec().boot("/boards/raspi2b/modes/svc", None), m),
+        ("a default mode the reader drops", Pipos::spec()
+            .boot("/boards/raspi0/modes/evil", Some(json!(["-S"])))
+            .boot("/boards/raspi0/default_mode", Some(json!("evil"))), m),
+        ("a mode that is not a list", Pipos::spec().boot("/boards/raspi0/modes/svc", Some(json!({}))), m),
+        ("a string in a mode that is a number", Pipos::spec().boot("/boards/raspi3b/modes/hyp/0", Some(json!(0))), m),
+        // The closed forms of boot.json, as the checker holds them.
+        ("{sd} in another argument list", Pipos::spec().boot("/common/0", Some(json!("file={sd}"))), m),
+        ("another board key", Pipos::spec().boot("/boards/virt", Some(json!({}))), m),
+        ("machine of another board", Pipos::spec().boot("/boards/raspi0/machine", Some(json!("raspi2b"))), m),
+        ("machine with a comma", Pipos::spec().boot("/boards/raspi0/machine", Some(json!("raspi0,usb=on"))), m),
+        ("aarch64 on raspi0", Pipos::spec().boot("/boards/raspi0/qemu", Some(json!("qemu-system-aarch64"))), None),
+        ("a default mode outside the two", Pipos::spec().boot("/boards/raspi0/default_mode", Some(json!("usr"))), m),
+        ("hyp on a board without it", Pipos::spec().boot("/boards/raspi0/modes/hyp", Some(json!([]))), m),
+        ("a host file in common", Pipos::spec().boot("/common", Some(json!(["-drive", "if=sd,format=raw,file=/etc/passwd"]))), m),
+        ("an argument outside the forms", Pipos::spec().boot("/common/1", Some(json!("gtk"))), m),
+        ("an option without its value", Pipos::spec().boot("/common", Some(json!(["-monitor"]))), m),
+        ("an extra word after a flag", Pipos::spec().boot("/common", Some(json!(["-no-user-config", "x"]))), m),
+        ("a host file in sd", Pipos::spec().boot("/sd/1", Some(json!("if=sd,format=raw,file=/etc/passwd"))), m),
+        ("an extra word in sd", Pipos::spec().boot("/sd/1", Some(json!("if=sd,format=raw,file={sd},readonly=off"))), m),
+        ("sd's form in a mode", Pipos::spec().boot("/boards/raspi0/modes/svc", Some(json!(["-drive", "if=sd,format=raw,file={sd}"]))), m),
+        ("a mode's form in common", Pipos::spec().boot("/common", Some(json!(["-device", "loader,addr=0x80000,cpu-num=0"]))), m),
+        ("a host file in a loader", Pipos::spec().boot("/boards/raspi0/modes/svc/1", Some(json!("loader,file=/etc/passwd,addr=0x0,force-raw=on"))), m),
+        ("the image placeholder in the stub's form", Pipos::spec().boot("/boards/raspi0/modes/svc/1", Some(json!("loader,file={image},addr=0x0,force-raw=on"))), m),
+        ("another device", Pipos::spec().boot("/boards/raspi0/modes/svc/1", Some(json!("virtio-net"))), m),
+        ("an odd address", Pipos::spec().boot("/boards/raspi0/modes/svc/5", Some(json!("loader,addr=0x7f02,data=0x57464352,data-len=4"))), m),
+        ("core 4", Pipos::spec().boot("/boards/raspi3b/modes/svc/33", Some(json!("loader,addr=0x80000,cpu-num=4"))), m),
+        ("an extra word after a core", Pipos::spec().boot("/boards/raspi3b/modes/svc/33", Some(json!("loader,addr=0x80000,cpu-num=3,x=1"))), m),
+        ("another option in a mode", Pipos::spec().boot("/boards/raspi0/modes/svc/0", Some(json!("-kernel"))), m),
+        ("an empty mode, as the checker", Pipos::spec().boot("/boards/raspi0/modes/svc", Some(json!([]))), None),
+        ("an unknown mode, refused as the spec says", Pipos::spec().boot("/boards/raspi0/modes/evil", Some(json!([1]))), m),
+        ("an unknown key of a board entry the reader ignores", Pipos::spec().boot("/boards/raspi0/note", Some(json!(1))), None),
+    ]
+}
+
+/// Each package of the table installs, or fails with the code the spec
+/// gives and leaves nothing in the cache.
+#[test]
+fn sdk_install_gives_each_pipos_package_its_verdict() {
+    let mut wrong = Vec::new();
+    let mut tags = Vec::new();
+    for (tag, p, want) in pipos_cases() {
+        assert!(!tags.contains(&tag), "{tag} twice");
+        tags.push(tag);
+        let mut f = Fixture::new("pipos-verdict");
+        for (ptr, to) in &p.index {
+            let full = format!("/packages/0{ptr}");
+            set_at(&mut f.index, &full, to.clone());
+        }
+        f.replace_package(&p.zip());
+        let out = install_json(&f);
+        let stdout = text(&out.stdout);
+        let installed = f.cache().join("packages/pipos/1.4.0").exists();
+        let got = stdout
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|l| l["kind"] == "error")
+            .map(|l| l["code"].as_str().unwrap().to_owned());
+        let ok = match want {
+            None => out.status.code() == Some(0) && installed,
+            Some(code) => got.as_deref() == Some(code) && !installed,
+        };
+        if !ok {
+            wrong.push(format!("{tag}: want {want:?}, got {got:?}: {stdout}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The kinds row of the checker's closed table: the checker refuses a
+/// package that is neither `pipos` nor `templates`, and a tool installs
+/// it. The archive's name is not `<name>-<version>.zip` either.
+#[test]
+fn sdk_install_takes_a_package_of_another_kind() {
+    let mut f = Fixture::new("other-kind");
+    let mit = b"MIT licence text\n";
+    let sdk = json!({
+        "format": 1,
+        "name": "extras",
+        "version": "0.2.0",
+        "built_from": [{"repo": "Extras", "commit": "4444444444444444444444444444444444444444"}],
+        "formats": {"rimg": 1},
+        "requires": [],
+        "licences": [{"paths": [""], "spdx": "MIT"}],
+        "files": [{"path": "LICENSES/MIT.txt", "size": mit.len(), "sha256": sha256_hex(mit)}]
+    });
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    z.start_file("sdk.json", opts()).unwrap();
+    z.write_all(sdk.to_string().as_bytes()).unwrap();
+    z.start_file("LICENSES/MIT.txt", opts()).unwrap();
+    z.write_all(mit).unwrap();
+    let zip = z.finish().unwrap().into_inner();
+    f.put("archives/extras.zip", &zip);
+    let entry = json!({
+        "name": "extras",
+        "version": "0.2.0",
+        "requires": [],
+        "formats": {"rimg": 1},
+        "url": "archives/extras.zip",
+        "size": zip.len(),
+        "sha256": sha256_hex(&zip)
+    });
+    f.index["packages"].as_array_mut().unwrap().push(entry);
+    f.write_index();
+    let out = f.robco(&[
+        "sdk",
+        "install",
+        "extras",
+        "--index",
+        "index.json",
+        "--json",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stdout));
+    assert!(f.cache().join("packages/extras/0.2.0").exists());
 }

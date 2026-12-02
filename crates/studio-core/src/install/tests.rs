@@ -67,10 +67,13 @@ fn opts() -> SimpleFileOptions {
 const TEMPLATES_JSON: &[u8] = br#"{"format": 1, "templates": [{"id": "holotape-c", "title": "C", "description": "A tape.", "kind": "holotape", "files": [{"path": "robco.toml", "substitute": true}, {"path": "src/main.c", "substitute": false}]}]}
 "#;
 
+/// A `robco.toml` of a template: one source, no icon.
+const ROBCO_TOML: &[u8] = b"format = 1\n\n[project]\nname = \"@NAME@\"\nversion = \"0.1.0\"\nkind = \"holotape\"\nsubtype = \"utility\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.4\"\n";
+
 /// The files of a small `templates` package.
 fn files() -> Vec<(&'static str, &'static [u8])> {
     vec![
-        ("holotape-c/robco.toml", b"[project]\nname = \"x\"\n"),
+        ("holotape-c/robco.toml", ROBCO_TOML),
         ("holotape-c/src/main.c", b"int main(void) { return 0; }\n"),
         ("LICENSES/MIT.txt", b"MIT\n"),
         ("templates.json", TEMPLATES_JSON),
@@ -392,7 +395,7 @@ fn install_refuses_folders_that_differ_only_in_case() {
 }
 
 #[test]
-fn install_refuses_names_that_differ_only_in_unicode_case() {
+fn install_refuses_names_outside_ascii_that_a_unicode_fold_would_pair() {
     for (i, (a, b)) in [("σ", "ς"), ("Å", "å"), ("straße", "STRASSE")]
         .into_iter()
         .enumerate()
@@ -406,7 +409,9 @@ fn install_refuses_names_that_differ_only_in_unicode_case() {
             install_zip(&d, &package_zip(&put, &put)),
             "package: archive",
         );
-        assert!(msg.contains("differs only in case"), "{a} {b}: {msg}");
+        // A name outside ASCII is no plain name, so no fold table is
+        // needed to keep these pairs out.
+        assert!(msg.contains("breaks the path rules"), "{a} {b}: {msg}");
     }
 }
 
@@ -1246,7 +1251,7 @@ fn cache_folder_names_are_the_same_on_every_system() {
         "2.0.0",
         "console",
         "com10",
-        "lpt0",
+        "1.0+git",
     ] {
         assert!(is_folder_name(ok), "{ok}");
     }
@@ -1272,6 +1277,10 @@ fn cache_folder_names_are_the_same_on_every_system() {
         "COM1",
         "lpt9.0",
         "prn",
+        "COM0",
+        "lpt0",
+        "COM\u{b9}",
+        "lpt\u{b3}.txt",
     ] {
         assert!(!is_portable(bad), "{bad}");
     }
@@ -1947,9 +1956,22 @@ fn progress_puts_a_failed_rename_in_install() {
 
 // The layout of pipos.
 
-/// The files of a whole `pipos` package, `sdk.json` aside.
+/// The spec's example of `flags.json`.
+const FLAGS: &[u8] = include_bytes!("../../tests/fixtures/flags.json");
+/// The example of `boot.json` of TESTING.md.
+const BOOT: &[u8] = include_bytes!("../../tests/fixtures/boot.json");
+
+/// The files of a whole `pipos` package, `sdk.json` aside: a valid
+/// `flags.json` and `boot.json`, and `x` in every other file.
 fn pipos_files() -> Vec<(&'static str, &'static [u8])> {
-    PIPOS_FILES.iter().map(|p| (*p, &b"x\n"[..])).collect()
+    PIPOS_FILES
+        .iter()
+        .map(|p| match *p {
+            "flags.json" => (*p, FLAGS),
+            "boot.json" => (*p, BOOT),
+            _ => (*p, &b"x\n"[..]),
+        })
+        .collect()
 }
 
 /// A `pipos` zip whose `sdk.json` lists `listed` and that holds `put`, and
@@ -1981,7 +2003,8 @@ fn pipos_zip(listed: &[(&str, &[u8])], put: &[(&str, &[u8])]) -> (Vec<u8>, Index
       {{"name": "bootcode.bin", "sha256": "4245ec23b58158dc3e55f3e065eb4ecc0c0705d76c8db506e9f824941feee32e"}},
       {{"name": "start.elf", "sha256": "32f990801e7765bae6fe5cb940ba5eeff02dd0dac8dc5474db5b3fd345281790"}},
       {{"name": "fixup.dat", "sha256": "7853f2b51e4489f8b3ce6f9c52fd0afdda38c7383961524e0883d34afcb4827b"}}]}},
-  "licences": [{{"paths": [""], "spdx": "MIT"}}],
+  "licences": [{{"paths": [""], "spdx": "MIT"}},
+    {{"paths": ["boot/PIPOS.IMG", "boot/pipos.elf"], "spdx": "MIT AND LicenseRef-FatFs AND LicenseRef-Fixedsys-Excelsior"}}],
   "files": [{}]}}"#,
         files.join(", ")
     );
@@ -2163,7 +2186,7 @@ fn progress_puts_each_early_failure_in_a_step() {
 fn install_refuses_a_templates_package_over_its_template_limits() {
     let list = TEMPLATES_JSON.len() as u64;
     let main = b"int main(void) { return 0; }\n".len() as u64;
-    let toml = b"[project]\nname = \"x\"\n".len() as u64;
+    let toml = ROBCO_TOML.len() as u64;
     let set = |l: &mut Limits, which: usize, v: u64| match which {
         0 => l.templates_list = v,
         1 => l.template_file = v,
@@ -2207,4 +2230,110 @@ fn install_refuses_a_template_id_without_a_folder() {
     );
     assert!(msg.contains("holotape-b/"), "{msg}");
     assert_eq!(install_zip(&d, &good_zip()), Ok(State::Installed));
+}
+
+/// An archive of many entries, the last of which differs from another
+/// only in case: each name is one lookup of its folded key.
+#[test]
+fn an_archive_of_many_entries_checks_fast() {
+    let d = Dir::new("many");
+    let names: Vec<String> = (0..crate::quick::MANY)
+        .map(|n| format!("x/{n}"))
+        .chain(["X/0".to_owned()])
+        .collect();
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    z.start_file("sdk.json", opts()).unwrap();
+    z.write_all(sdk_json(&files()).as_bytes()).unwrap();
+    // Stored entries keep the test short in a debug build.
+    let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for n in &names {
+        z.start_file(n.as_str(), stored).unwrap();
+    }
+    let zip = z.finish().unwrap().into_inner();
+    let r = crate::quick::within_bound("archive", || install_zip(&d, &zip));
+    let e = refused(&d, r, "package: archive");
+    assert!(e.contains("only in case"), "{e}");
+}
+
+/// The refused examples of "What a tool accepts in boot.json", and a key
+/// of `modes` the reader does not know: an install refuses each with
+/// `package: manifest` and keeps nothing. A key it does not know in a
+/// board entry is ignored.
+#[test]
+fn install_holds_boot_json_to_the_closed_forms() {
+    use serde_json::{Value, json};
+    let svc = "/boards/raspi0/modes/svc";
+    let rows: Vec<(String, Value, bool)> = vec![
+        (svc.into(), json!(["-kernel"]), false),
+        ("/common/1".into(), json!("gtk"), false),
+        ("/common".into(), json!(["-monitor"]), false),
+        (
+            "/sd/1".into(),
+            json!("if=sd,format=raw,file=/somewhere/else.img"),
+            false,
+        ),
+        (
+            format!("{svc}/1"),
+            json!("loader,file={stub},addr=0x8000,force-raw=on"),
+            false,
+        ),
+        (
+            format!("{svc}/5"),
+            json!("loader,addr=0x7f02,data=0x00000000,data-len=4"),
+            false,
+        ),
+        (
+            format!("{svc}/5"),
+            json!("loader,addr=0x7F00,data=0x00000000,data-len=4"),
+            false,
+        ),
+        (
+            svc.into(),
+            json!(["-device", "loader,addr=0x80000,cpu-num=4"]),
+            false,
+        ),
+        (
+            "/boards/raspi0/qemu".into(),
+            json!("/opt/tools/qemu-system-arm"),
+            false,
+        ),
+        ("/boards/raspi0/machine".into(), json!("raspi2b"), false),
+        ("/boards/virt".into(), json!({}), false),
+        ("/boards/raspi0/modes/later".into(), json!([]), false),
+        ("/boards/raspi0/later".into(), json!(1), true),
+    ];
+    for (ptr, to, passes) in rows {
+        let mut v: Value = serde_json::from_slice(BOOT).unwrap();
+        let (parent, key) = ptr.rsplit_once('/').unwrap();
+        match v.pointer_mut(parent).unwrap() {
+            Value::Array(a) => a[key.parse::<usize>().unwrap()] = to,
+            Value::Object(o) => {
+                o.insert(key.into(), to);
+            }
+            _ => panic!("{ptr}: bad row"),
+        }
+        let boot = v.to_string();
+        let all: Vec<(&str, &[u8])> = pipos_files()
+            .into_iter()
+            .map(|(p, b)| {
+                if p == "boot.json" {
+                    (p, boot.as_bytes())
+                } else {
+                    (p, b)
+                }
+            })
+            .collect();
+        let d = Dir::new("pipos-boot");
+        let (bytes, e) = pipos_zip(&all, &all);
+        let r = install_pipos(&d, &bytes, &e);
+        if passes {
+            assert_eq!(r, Ok(State::Installed), "{ptr}");
+            continue;
+        }
+        let err = r.unwrap_err();
+        assert_eq!(err.error_code(), "package: manifest", "{ptr}: {err}");
+        assert!(err.to_string().contains("boot.json"), "{ptr}: {err}");
+        let pkg = package_dir(&d.cache(), "pipos", "1.4.0").unwrap();
+        assert!(!pkg.exists() && d.temp_is_empty(), "{ptr}");
+    }
 }

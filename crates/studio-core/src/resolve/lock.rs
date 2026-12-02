@@ -504,6 +504,8 @@ pub fn quote(s: &str) -> String {
 /// file the host refuses to open or read gives `io: read`.
 pub fn read(project: &Path) -> Result<Option<Lock>, Error> {
     let path = project.join(FILE);
+    // A file of the project, not of a package: the spec sets it no size
+    // limit and no rule on links, so it is not read by `untrusted`.
     match fs::read(&path) {
         Ok(bytes) => Lock::parse(&bytes).map(Some),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),

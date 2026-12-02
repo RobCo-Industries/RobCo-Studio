@@ -1538,9 +1538,12 @@ fn resolve_archive_path_refuses_control_characters() {
         assert!(!index::is_archive_path(bad), "{bad:?}");
         assert!(!index::is_url(bad, IndexSource::Local), "{bad:?}");
     }
-    assert!(index::is_archive_path("my pkg/é~1.zip"));
-    assert!(index::is_url("my pkg/é~1.zip", IndexSource::Local));
-    assert!(!index::is_url("my pkg/é~1.zip", IndexSource::Https));
+    // A space, `~` and a byte outside ASCII break the plain name rule.
+    assert!(!index::is_archive_path("my pkg/é~1.zip"));
+    assert!(!index::is_url("my pkg/é~1.zip", IndexSource::Local));
+    assert!(index::is_archive_path("my-pkg/e_1.zip"));
+    assert!(index::is_url("my-pkg/e_1.zip", IndexSource::Local));
+    assert!(!index::is_url("my-pkg/e_1.zip", IndexSource::Https));
     // Through the reader: a NUL in a local url fails with `index: entry`.
     let text = INDEX.replacen(
         "https://example.invalid/robco/pipos-1.3.0.zip",
@@ -1562,6 +1565,9 @@ fn resolve_https_url_needs_a_rest_and_no_control_character() {
         "https://x/\0.zip",
         "https://x/\t.zip",
         "https://x/\u{7f}",
+        "https://x/a b.zip",
+        "https://x/caf\u{e9}.zip",
+        "https://x/\u{a0}",
     ] {
         assert!(!index::is_url(bad, IndexSource::Local), "{bad:?}");
     }
@@ -1579,6 +1585,141 @@ fn resolve_https_url_needs_a_rest_and_no_control_character() {
         1,
     );
     assert_eq!(code(parse_index(&text)), "index: entry");
+}
+
+/// The forms of `sdk.json` that the spec's update added: `built_from`,
+/// `requires`, a format the kind does not carry, `firmware.base_url` and
+/// the whole `licences` form. Each row breaks one rule.
+#[test]
+fn resolve_sdk_json_refuses_each_broken_form() {
+    let pf = r#"{"paths": [""], "spdx": "MIT"}"#;
+    let rows: Vec<(&str, Option<Value>, &str)> = vec![
+        ("/built_from", j("[]"), "built_from is empty"),
+        ("/built_from/1/repo", j("\"Pip-OS\""), "comes twice"),
+        (
+            "/built_from/1/repo",
+            j("\"Robco Core\""),
+            "built_from[1].repo",
+        ),
+        ("/built_from/1", None, "pipos names two"),
+        (
+            "/requires",
+            j(r#"[{"name": "pipos", "abi": "1.3"}]"#),
+            "cannot require itself",
+        ),
+        (
+            "/requires",
+            j(r#"[{"name": "gfx", "abi": "1.3"}, {"name": "gfx", "abi": "1.4"}]"#),
+            "comes twice",
+        ),
+        ("/formats/templates", j("1"), "formats.templates is present"),
+        (
+            "/firmware/base_url",
+            j("\"https://x/boot/\""),
+            "firmware.base_url",
+        ),
+        (
+            "/firmware/base_url",
+            j("\"http://x/boot\""),
+            "firmware.base_url",
+        ),
+        (
+            "/firmware/base_url",
+            j("\"https://x/a b\""),
+            "firmware.base_url",
+        ),
+        ("/licences", j("[]"), "licences is empty"),
+        ("/licences/0/paths", j("[]"), "licences[0].paths is empty"),
+        ("/licences/1/paths/0", j("\"boot/\""), "licences[1].paths"),
+        ("/licences/1/paths/0", j("\"/boot\""), "licences[1].paths"),
+        (
+            "/licences/1/paths/0",
+            j("\"boot/../x\""),
+            "licences[1].paths",
+        ),
+        ("/licences/1/paths/0", j("\"\""), "comes twice"),
+        (
+            "/licences/1/paths/1",
+            j("\"boot/PIPOS.IMG\""),
+            "comes twice",
+        ),
+        (
+            "/licences/1/spdx",
+            j("\"MIT OR LicenseRef-FatFs\""),
+            "licences[1].spdx",
+        ),
+        (
+            "/licences/1/spdx",
+            j("\"MIT  AND LicenseRef-FatFs\""),
+            "licences[1].spdx",
+        ),
+        (
+            "/licences/1/spdx",
+            j("\"MIT AND MIT\""),
+            "names one identifier twice",
+        ),
+        ("/licences/1/spdx", j("\"(MIT)\""), "licences[1].spdx"),
+        ("/licences/1/spdx", j("\"\""), "licences[1].spdx"),
+        (
+            "/licences/1/spdx",
+            j("\"MIT AND LicenseRef-Other\""),
+            "LICENSES/LicenseRef-Other.txt",
+        ),
+        (
+            "/licences",
+            j(&format!("[{pf}]").replace("\"\"", "\"lib\"")),
+            "covered by no prefix",
+        ),
+        (
+            "/licences",
+            j(&format!("[{pf}]").replace("\"\"", "\"li\"")),
+            "covered by no prefix",
+        ),
+    ];
+    for (ptr, to, place) in rows {
+        let shown = format!("{ptr} = {to:?}");
+        let e = sdk_json::parse(edit_json(SDK, ptr, to).as_bytes()).unwrap_err();
+        assert_eq!(e.code(), "package: manifest", "{shown}: {e}");
+        assert!(e.to_string().contains(place), "{shown}: {e}");
+    }
+    // A tool checks the form only. An entry that covers no path, and a
+    // list other than the one of "Licences of pipos", are the checker's.
+    let good: Vec<(&str, Option<Value>)> = vec![
+        ("/licences/1/paths/0", j("\"boot/NONE.IMG\"")),
+        ("/licences", j(&format!("[{pf}]"))),
+        ("/licences/1/paths/0", j("\"boot\"")),
+    ];
+    for (ptr, to) in good {
+        let shown = format!("{ptr} = {to:?}");
+        let r = sdk_json::parse(edit_json(SDK, ptr, to).as_bytes());
+        assert!(r.is_ok(), "{shown}: {r:?}");
+    }
+    // The index refuses a `requires` that names itself or one name twice.
+    for bad in [
+        r#"[{"name": "pipos", "abi": "1.3"}]"#,
+        r#"[{"name": "gfx", "abi": "1.3"}, {"name": "gfx", "abi": "1.3"}]"#,
+    ] {
+        let text = edit_json(INDEX, "/packages/0/requires", j(bad));
+        assert_eq!(code(parse_index(&text)), "index: entry", "{bad}");
+    }
+    // The index takes a known format that the kind does not carry.
+    let text = edit_json(INDEX, "/packages/0/formats/templates", j("1"));
+    assert!(parse_index(&text).is_ok());
+}
+
+#[test]
+fn resolve_licence_prefix_covers_a_whole_path_or_whole_folders() {
+    for (prefix, path, want) in [
+        ("", "a/b", true),
+        ("lib", "lib", true),
+        ("lib", "lib/libpip.a", true),
+        ("lib", "libs/x", false),
+        ("lib", "library.h", false),
+        ("lib/", "lib/libpip.a", false),
+        ("boot/PIPOS.IMG", "boot/PIPOS.IMG", true),
+    ] {
+        assert_eq!(sdk_json::covers(prefix, path), want, "{prefix:?} {path:?}");
+    }
 }
 
 #[test]
@@ -1627,20 +1768,29 @@ fn resolve_index_format_value_is_a_positive_integer() {
 }
 
 #[test]
-fn resolve_case_pairs_beyond_ascii() {
-    // Equal lower case forms, or equal upper case forms, by the standard
-    // library's Unicode mappings.
+fn same_but_case_folds_a_to_z_only() {
+    // "Names that differ only in case": `A` to `Z` become `a` to `z`, and
+    // no other character changes.
     for (a, b) in [
+        ("README", "Readme"),
+        ("lib/Crt0.S", "lib/crt0.S"),
+        ("AZ", "az"),
+        ("x", "x"),
+    ] {
+        assert!(same_but_case(a, b), "{a} {b}");
+        assert!(same_but_case(b, a), "{b} {a}");
+    }
+    for (a, b) in [
+        ("a", "b"),
         ("Å.txt", "å.txt"),
         ("Ω", "ω"),
         ("\u{212A}.txt", "k.txt"),
         ("straße", "STRASSE"),
         ("ſ", "s"),
+        ("@", "`"),
+        ("[", "{"),
+        ("e\u{301}", "é"),
     ] {
-        assert!(same_but_case(a, b), "{a} {b}");
-        assert!(same_but_case(b, a), "{b} {a}");
-    }
-    for (a, b) in [("a", "b"), ("å", "a"), ("e\u{301}", "é")] {
         assert!(!same_but_case(a, b), "{a} {b}");
     }
     let base: Value = serde_json::from_str(SDK).unwrap();
@@ -1657,17 +1807,19 @@ fn resolve_case_pairs_beyond_ascii() {
         sdk_json::parse(v.to_string().as_bytes())
     };
     // A pair in the files list.
-    for pair in [["Å.txt", "å.txt"], ["\u{212A}.txt", "k.txt"]] {
+    for pair in [["Read.txt", "read.txt"], ["K.txt", "k.txt"]] {
         let e = with(&pair).unwrap_err();
         assert_eq!(e.code(), "package: manifest", "{pair:?}");
         assert!(e.to_string().contains("differs only in case"), "{e}");
     }
-    assert!(with(&["Å.txt", "a.txt"]).is_ok());
+    // A name outside ASCII is no plain name at all.
+    let e = with(&["Å.txt"]).unwrap_err();
+    assert!(e.to_string().contains("path rules"), "{e}");
     // Two folders that differ only in case.
     let e = with(&["A/foo.c", "a/bar.c"]).unwrap_err();
     assert!(e.to_string().contains("differs only in case"), "{e}");
-    // The manifest's own name, in another case beyond ASCII.
-    let e = with(&["ſdk.json"]).unwrap_err();
+    // The manifest's own name, in another case.
+    let e = with(&["SDK.json"]).unwrap_err();
     assert!(e.to_string().contains("names the manifest"), "{e}");
 }
 
@@ -2708,28 +2860,28 @@ fn resolve_sdk_json_field_table_rows() {
             "sdk.json: files[0].sha256",
         ),
         (
-            "/files/1/path",
+            "/files/3/path",
             j("\"LICENSES/MIT.txt\""),
             "package: manifest",
-            "sdk.json: files[1].path",
+            "sdk.json: files[3].path",
         ),
         (
-            "/files/1/path",
+            "/files/3/path",
             j("\"A.txt\""),
             "package: manifest",
-            "sdk.json: files[1].path",
+            "sdk.json: files[3].path",
         ),
         (
-            "/files/1/path",
+            "/files/3/path",
             j("\"licenses/mit.txt\""),
             "package: manifest",
-            "sdk.json: files[1].path",
+            "sdk.json: files[3].path",
         ),
         (
-            "/files/1/path",
+            "/files/3/path",
             j("\"sdk.json\""),
             "package: manifest",
-            "sdk.json: files[1].path",
+            "sdk.json: files[3].path",
         ),
     ];
     for (ptr, to, want, place) in bad {
@@ -2786,7 +2938,6 @@ fn resolve_sdk_json_field_table_rows() {
         ("/licences/0/when", j("1")),
         ("/files/0/when", j("1")),
         ("/files/0/size", j("0")),
-        ("/files", j("[]")),
     ];
     for (ptr, to) in good {
         let shown = format!("{ptr} = {to:?}");
@@ -3080,7 +3231,7 @@ fn resolve_lock_field_table_rows() {
         ),
         (
             "version = \"10.1.2\"".to_owned(),
-            format!("version = \"{}\"", "~".repeat(64)),
+            format!("version = \"{}\"", "+".repeat(64)),
         ),
     ] {
         let text = LOCK.replacen(&from, &to, 1);
@@ -3097,7 +3248,6 @@ fn case_clash_compares_every_part() {
         &["A/foo.c", "a/bar.c"][..],
         &["a/bar.c", "A/foo.c"],
         &["x/A/f", "x/a/g"],
-        &["Ω/f", "ω/g"],
         // A file and a folder that differ only in case.
         &["readme", "README/x"],
         &["README/x", "readme"],
@@ -3114,10 +3264,326 @@ fn case_clash_compares_every_part() {
         &["A/foo.c", "A/bar.c"][..],
         &["a/b/c", "a/b/d", "a/e"],
         &["Å", "a"],
+        &["Ω/f", "ω/g"],
     ] {
         assert_eq!(case_clash(files(l)), None, "{l:?}");
     }
     // A folder entry and a file under it, as an archive lists them.
     assert_eq!(case_clash([("A", false), ("A/f", true)]), None);
     assert!(case_clash([("a", false), ("A/f", true)]).is_some());
+}
+
+#[test]
+fn plain_names_take_the_66_characters_only() {
+    // The spec's own examples, then the edge on each side of the set.
+    for ok in [
+        "lib",
+        "crt0.S",
+        "LicenseRef-FatFs.txt",
+        ".gitignore",
+        "1.0+git",
+        "AZaz09._-+",
+        "com10",
+        "console.c",
+        "null",
+    ] {
+        assert!(index::is_plain_name(ok), "{ok:?}");
+    }
+    for bad in [
+        "my file.c",
+        "café.c",
+        "aux.c",
+        "a.",
+        "a~1",
+        "a@b",
+        "a/b",
+        "a`b",
+        "a[b",
+        "a{b",
+        "a:b",
+        "a=b",
+        "a,b",
+        "",
+    ] {
+        assert!(!index::is_plain_name(bad), "{bad:?}");
+    }
+    // Every byte: exactly the 66 pass alone, apart from `.`, which ends
+    // with a dot.
+    let mut n = 0;
+    for b in 0u8..=0x7f {
+        let s = format!("a{}", char::from(b));
+        let one = index::is_plain_name(&s) || b == b'.';
+        assert_eq!(one, index::is_plain_byte(b), "{b:#x}");
+        n += usize::from(index::is_plain_byte(b));
+    }
+    assert_eq!(n, 66);
+}
+
+#[test]
+fn device_names_are_one_list_for_every_check() {
+    for dev in [
+        "CON",
+        "prn",
+        "Aux",
+        "nul",
+        "COM0",
+        "com9",
+        "LPT0",
+        "lpt9",
+        "COM\u{b9}",
+        "com\u{b2}",
+        "LPT\u{b3}",
+    ] {
+        assert!(index::is_device_stem(dev), "{dev:?}");
+        assert!(!index::is_portable_name(dev), "{dev:?}");
+        assert!(!index::is_portable_name(&format!("{dev}.txt")), "{dev:?}");
+        assert!(!index::is_portable_name(&format!("{dev} .h")), "{dev:?}");
+    }
+    for name in [
+        "COM10",
+        "LPT",
+        "COM",
+        "COMa",
+        "CON1",
+        "COM\u{b4}",
+        "COM\u{2074}",
+        "nulls",
+    ] {
+        assert!(!index::is_device_stem(name), "{name:?}");
+    }
+    // A superscript device is portable nowhere, and outside ASCII it is
+    // no plain name either.
+    assert!(!index::is_plain_name("COM\u{b9}.c"));
+}
+
+#[test]
+fn a_tool_version_is_a_plain_name_of_1_to_64_characters() {
+    let long = "1".repeat(64);
+    for ok in ["15.2.1-1.1", "10.1.2", "1.0+git", long.as_str()] {
+        assert!(is_tool_version(ok), "{ok:?}");
+    }
+    let over = "1".repeat(65);
+    for bad in [
+        "",
+        "1.0/2",
+        "a:b",
+        "1.0~rc1",
+        "10.1.",
+        "con",
+        "1 0",
+        over.as_str(),
+    ] {
+        assert!(!is_tool_version(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn two_tool_versions_that_differ_only_in_case_are_duplicates() {
+    let i: Value = serde_json::from_str(INDEX).unwrap();
+    let mut v = i.clone();
+    v["tools"][0]["version"] = Value::from("1.0a");
+    let mut t = v["tools"][0].clone();
+    t["version"] = Value::from("1.0A");
+    v["tools"].as_array_mut().unwrap().push(t);
+    assert_eq!(code(parse_index(&v.to_string())), "index: duplicate");
+    // Another tool may hold that version.
+    let mut v = i.clone();
+    v["tools"][0]["version"] = Value::from("1.0a");
+    v["tools"][1]["version"] = Value::from("1.0A");
+    assert!(parse_index(&v.to_string()).is_ok());
+}
+
+#[test]
+fn a_firmware_tag_is_a_plain_name_of_1_to_64_characters() {
+    let fw: Value = serde_json::from_str(SDK).unwrap();
+    let with = |tag: &str| {
+        let mut v = fw.clone();
+        v["firmware"]["tag"] = Value::from(tag);
+        sdk_json::parse(v.to_string().as_bytes())
+    };
+    assert!(with("1.20260915").is_ok());
+    assert!(with(&"1".repeat(64)).is_ok());
+    for bad in ["", "1/2", "a b", "1.", "nul", "é", &"1".repeat(65)] {
+        let e = with(bad).unwrap_err();
+        assert_eq!(e.code(), "package: manifest", "{bad:?}");
+        assert!(e.to_string().contains("firmware.tag"), "{e}");
+    }
+}
+
+#[test]
+fn archive_paths_and_roots_hold_plain_names() {
+    for ok in [
+        "lib/libpip.a",
+        "LICENSES/LicenseRef-FatFs.txt",
+        "a/b+c/d_e.f",
+    ] {
+        assert!(index::is_archive_path(ok), "{ok:?}");
+        assert!(index::is_root(ok), "{ok:?}");
+    }
+    assert!(index::is_root(""));
+    for bad in [
+        "a b/c",
+        "a/é",
+        "dir/C:payload",
+        "a//b",
+        "/a",
+        "a/",
+        "a/./b",
+        "aux/x",
+        "a/com0.h",
+    ] {
+        assert!(!index::is_archive_path(bad), "{bad:?}");
+        assert!(!index::is_root(bad), "{bad:?}");
+    }
+}
+
+/// The index with `n` versions of `gcc` that differ apart from case, and
+/// one more that differs from the first only in case.
+#[test]
+fn index_tool_versions_of_many_entries_check_fast() {
+    let mut i: Value = serde_json::from_str(INDEX).unwrap();
+    // One archive per entry keeps the parse itself short.
+    let mut gcc = i["tools"][0].clone();
+    gcc["archives"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|host, _| host == "linux-x64");
+    let tools = i["tools"].as_array_mut().unwrap();
+    tools.clear();
+    for n in 0..crate::quick::MANY {
+        let mut t = gcc.clone();
+        t["version"] = Value::from(format!("v{n}"));
+        tools.push(t);
+    }
+    let mut t = gcc.clone();
+    t["version"] = Value::from("V0");
+    tools.push(t);
+    let text = i.to_string();
+    let r = crate::quick::within_bound("index tools", || parse_index(&text));
+    assert_eq!(code(r), "index: duplicate");
+}
+
+fn timed_sdk(what: &str, v: &Value) -> Result<sdk_json::SdkJson, Error> {
+    let text = v.to_string();
+    crate::quick::within_bound(what, || sdk_json::parse(text.as_bytes()))
+}
+
+/// `built_from` with many repositories: a `pipos` package fails on the
+/// count first, and any other package finds the repeat in one pass.
+#[test]
+fn sdk_json_built_from_of_many_entries_checks_fast() {
+    let base: Value = serde_json::from_str(SDK).unwrap();
+    let entry = |n: usize| {
+        let mut e = base["built_from"][0].clone();
+        e["repo"] = Value::from(format!("r{n}"));
+        e
+    };
+    let many: Vec<Value> = (0..crate::quick::MANY).map(entry).collect();
+    let mut pipos: Value = serde_json::from_str(SDK).unwrap();
+    pipos["built_from"] = Value::from(many.clone());
+    let e = timed_sdk("built_from of pipos", &pipos).unwrap_err();
+    assert!(e.to_string().contains("names two"), "{e}");
+    let mut other: Value = serde_json::from_str(SDK_TEMPLATES).unwrap();
+    let mut twice = many;
+    twice.push(entry(0));
+    other["built_from"] = Value::from(twice);
+    let e = timed_sdk("built_from", &other).unwrap_err();
+    assert!(e.to_string().contains("comes twice"), "{e}");
+}
+
+/// `files` with many paths, the last of which differs from another only
+/// in case.
+#[test]
+fn sdk_json_files_of_many_paths_check_fast() {
+    let mut v: Value = serde_json::from_str(SDK_TEMPLATES).unwrap();
+    let first = v["files"][0].clone();
+    let files = v["files"].as_array_mut().unwrap();
+    for n in 0..crate::quick::MANY {
+        let mut f = first.clone();
+        f["path"] = Value::from(format!("x/{n:06}"));
+        files.push(f);
+    }
+    let mut f = first.clone();
+    f["path"] = Value::from("x/a");
+    files.push(f);
+    let mut f = first;
+    f["path"] = Value::from("x/b");
+    files.push(f);
+    // `X/A` sorts before `x/...` in byte order, so it goes first in a copy.
+    let mut clash = v.clone();
+    let files = clash["files"].as_array_mut().unwrap();
+    let mut f = files[0].clone();
+    f["path"] = Value::from("x/B");
+    files.insert(files.len() - 2, f);
+    timed_sdk("files", &v).unwrap();
+    let e = timed_sdk("files with a case pair", &clash).unwrap_err();
+    assert!(e.to_string().contains("only in case"), "{e}");
+}
+
+/// `licences` with many prefixes, before the one that covers the files,
+/// and many files to cover.
+#[test]
+fn sdk_json_licence_prefixes_of_many_paths_check_fast() {
+    let mut v: Value = serde_json::from_str(SDK_TEMPLATES).unwrap();
+    let paths: Vec<Value> = (0..crate::quick::MANY)
+        .map(|n| Value::from(format!("p/{n}")))
+        .collect();
+    let all = serde_json::json!({"paths": paths, "spdx": "MIT"});
+    v["licences"].as_array_mut().unwrap().insert(0, all);
+    let first = v["files"][0].clone();
+    let files = v["files"].as_array_mut().unwrap();
+    for n in 0..crate::quick::MANY {
+        let mut f = first.clone();
+        f["path"] = Value::from(format!("x/{n:06}"));
+        files.push(f);
+    }
+    timed_sdk("licence prefixes", &v).unwrap();
+    v["licences"][0]["paths"]
+        .as_array_mut()
+        .unwrap()
+        .push(Value::from("p/0"));
+    let e = timed_sdk("licence prefixes twice", &v).unwrap_err();
+    assert!(e.to_string().contains("comes twice in licences"), "{e}");
+}
+
+/// One licence expression of many identifiers, the last one twice.
+#[test]
+fn sdk_json_licence_ids_of_many_check_fast() {
+    let mut v: Value = serde_json::from_str(SDK_TEMPLATES).unwrap();
+    let mut ids: Vec<String> = (0..crate::quick::MANY)
+        .map(|n| format!("LicenseRef-a{n}"))
+        .collect();
+    ids.push("LicenseRef-a0".to_owned());
+    v["licences"][0]["spdx"] = Value::from(ids.join(" AND "));
+    let e = timed_sdk("licence ids", &v).unwrap_err();
+    assert!(e.to_string().contains("twice"), "{e}");
+}
+
+/// `requires` with many names, the last one twice.
+#[test]
+fn sdk_json_requires_of_many_check_fast() {
+    let mut v: Value = serde_json::from_str(SDK).unwrap();
+    let mut req: Vec<Value> = (0..crate::quick::MANY)
+        .map(|n| serde_json::json!({"name": format!("p{n}"), "abi": "1.0"}))
+        .collect();
+    req.push(serde_json::json!({"name": "p0", "abi": "1.0"}));
+    v["requires"] = Value::from(req);
+    let e = timed_sdk("requires", &v).unwrap_err();
+    assert!(e.to_string().contains("comes twice"), "{e}");
+}
+
+/// Many paths for [`case_clash`], with and without a pair at the end.
+#[test]
+fn case_clash_of_many_paths_is_fast() {
+    let mut paths: Vec<String> = (0..crate::quick::MANY)
+        .map(|n| format!("d{}/f{n}", n % 100))
+        .collect();
+    let list = |p: &[String]| case_clash(p.iter().map(|s| (s.as_str(), true)));
+    assert_eq!(
+        crate::quick::within_bound("case_clash", || list(&paths)),
+        None
+    );
+    paths.push("D7/x".to_owned());
+    let pair = crate::quick::within_bound("case_clash with a pair", || list(&paths));
+    assert_eq!(pair, Some(("D7".to_owned(), "d7".to_owned())));
 }

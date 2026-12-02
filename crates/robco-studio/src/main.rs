@@ -214,7 +214,19 @@ mod tests {
     /// test and removed after it.
     #[test]
     fn a_persons_theme() {
-        let d = std::env::temp_dir().join(format!("robco-studio-main-{}", std::process::id()));
+        /// Removes the folder when dropped, so a failing test cleans up too.
+        struct Gone(std::path::PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let g = Gone(std::env::temp_dir().join(format!(
+            "robco-studio-main-a-persons-theme-{}",
+            std::process::id()
+        )));
+        let d = &g.0;
+        let _ = std::fs::remove_dir_all(d);
         let themes = d.join(robco_studio::store::THEMES);
         std::fs::create_dir_all(&themes).unwrap();
         std::fs::write(
@@ -223,9 +235,7 @@ mod tests {
         )
         .unwrap();
         let s = Studio::new(None).with_settings(d.clone());
-        let got = find(&s, "ember");
-        std::fs::remove_dir_all(&d).unwrap();
-        assert_eq!(got, Ok(6));
+        assert_eq!(find(&s, "ember"), Ok(6));
     }
 
     #[test]
