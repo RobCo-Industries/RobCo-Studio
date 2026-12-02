@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use studio_core::card::{self, Named, Report, State};
+use studio_core::card::{self, Named, Report, State, Verdict};
 use studio_core::untrusted::{self, ReadError};
 
 use crate::Failure;
@@ -59,34 +59,45 @@ pub fn run(out: &mut Out<'_>, req: &Request<'_>) -> Result<Report, Failure> {
         }),
     );
     for v in &report.verdicts {
-        let mut words = v.check.name().to_owned();
-        if !v.subject.is_empty() {
-            words.push(' ');
-            words.push_str(&one_line(&v.subject));
-        }
-        let mut text = format!("{words}: {}", v.state);
-        if !v.detail.is_empty() {
-            text.push_str(", ");
-            text.push_str(&one_line(&v.detail));
-        }
-        out.line(
-            "verdict",
-            vec![
-                ("check", Val::s(v.check.name())),
-                ("subject", Val::s(v.subject.clone())),
-                ("state", Val::s(v.state.name())),
-                ("detail", Val::s(v.detail.clone())),
-            ],
-            &text,
-        );
+        verdict(out, v);
     }
-    out.text(&format!(
-        "{} held, {} failed, {} not run",
+    summary(
+        out,
         report.count(State::Held),
         report.count(State::Failed),
-        report.count(State::NotRun)
-    ));
+        report.count(State::NotRun),
+    );
     Ok(report)
+}
+
+/// Writes one `verdict` line, or its text: the check, the subject, the
+/// state and the detail. `card check` and `card boot` write them alike.
+pub fn verdict(out: &mut Out<'_>, v: &Verdict) {
+    let mut words = v.check.name().to_owned();
+    if !v.subject.is_empty() {
+        words.push(' ');
+        words.push_str(&one_line(&v.subject));
+    }
+    let mut text = format!("{words}: {}", v.state);
+    if !v.detail.is_empty() {
+        text.push_str(", ");
+        text.push_str(&one_line(&v.detail));
+    }
+    out.line(
+        "verdict",
+        vec![
+            ("check", Val::s(v.check.name())),
+            ("subject", Val::s(v.subject.clone())),
+            ("state", Val::s(v.state.name())),
+            ("detail", Val::s(v.detail.clone())),
+        ],
+        &text,
+    );
+}
+
+/// The text line that ends both commands: the three counts.
+pub fn summary(out: &mut Out<'_>, held: usize, failed: usize, not_run: usize) {
+    out.text(&format!("{held} held, {failed} failed, {not_run} not run"));
 }
 
 /// The keys the `result` line of `card check` adds, always: the chain

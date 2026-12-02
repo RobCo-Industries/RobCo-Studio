@@ -1,0 +1,55 @@
+
+@RC stage=pipos ev=boot midr=0x410fb767 soc=bcm2835 base=0x20000000 board_rev=0x00920092 mem=0x1c000000 entry_mode=svc
+@RC stage=pipos ev=mmu on=1
+@RC stage=pipos ev=heap base=0x00088230 size=3636688
+@RC stage=pipos ev=tick hz=100
+@RC stage=pipos ev=input gpio=0 dials=4 serial=0 mini=0 script=0 expander=absent addr=0x20 mode=none
+@RC stage=pipos ev=audio_init rc=0 backend=trace probe=abort
+@RC stage=pipos ev=clock rtc=absent time=unset
+@RC stage=pipos ev=card rc=ok
+@RC stage=pipos ev=mount part=0 type=0x0c lba=2048 blocks=129024 marker=1
+@RC stage=pipos ev=config rc=ok path=/PIPBOY/PIPOS.CFG line=0 scheme=green line_delay_ms=150 volume=80 beep=1 char_delay_ms=0 key_click=0 radio=30 sfx=100 recordings=80 games=50 long_push_ms=600 power_hold_ms=3000 volume_step=5
+@RC stage=pipos ev=gfx bb=0x00c00000 size=307200 user=0 heap_end=0x00400000
+@RC stage=pipos ev=syscalls served=0000001f01ff07ff000307ff001ffffe
+*************** PIP-OS(R) V7.1.0.8 ***************
+@RC stage=pipos ev=audio op=tone hz=1000 vol=80 t_ms=41
+@RC stage=pipos ev=audio op=stop hz=0 vol=80 t_ms=121
+COPYRIGHT 2075 ROBCO IND.
+**************************************************
+
+LOADER V1.1
+EXEC VERSION 41.10
+64K RAM SYSTEM
+38911 BYTES FREE
+@RC stage=pipos ev=holo count=1
+1 HOLOTAPE FOUND
+@RC stage=pipos ev=load path=/PIPBOY/ROM1.ROM size=246440 crc=0xe2b72d0c addr=0x00400000 name=DEITRIX
+@RC stage=pipos ev=rom rc=ok name=DEITRIX version=0.1.0 size=246440 crc=0xe2b72d0c
+LOAD ROM(1): DEITRIX 0.1.0
+
+**************************************************
+PIP-OS KERNEL INITIALIZED
+PIP-OS READY
+**************************************************
+@RC stage=pipos ev=rng rc=0 us=2201416 wait_us=207
+@RC stage=pipos ev=jump entry=0x00400000
+deitrix: load PROFILE.INI gauges=4 attrs=6 about=3
+deitrix: load ITEMS.INI items=14 categories=4
+deitrix: load NOTES notes=4
+deitrix: load MAP.INI maps=2 lines=16 places=12
+deitrix: load RADIO.INI stations=5
+deitrix: load RADIO/MORNING.TUN notes=49 ms=28800
+deitrix: load RADIO/WALK.TUN notes=56 ms=14530
+deitrix: load RADIO/LULLABY.TUN notes=19 ms=19994
+deitrix: load RADIO/HEARTH.PCM bytes=256000
+deitrix: load RADIO/DRIFT.PCM bytes=256000
+deitrix: load DEITRIX.SAV missing tab=0 volume=80 sound=1 station=0
+deitrix: load INV.SAV missing
+deitrix: tape slot off
+deitrix: tape autorun on
+deitrix: start tab=STAT mode=absent
+deitrix: ready
+@RC stage=pipos ev=control what=mode value=1
+@RC stage=pipos ev=key type=char src=serial code=50 value=0
+deitrix: tab=INV
+@RC stage=pi

@@ -1,0 +1,138 @@
+
+@RC stage=bios ev=boot midr=0x410fc075 soc=bcm2836 base=0x3f000000 board_rev=0x00a21041 mem=0x3c000000 entry_mode=hyp version=0.1.0
+@RC stage=bios ev=init fb=0 console=0 tick=0 hz=100
+@RC stage=bios ev=selfcheck rc=ok size=127296
+@RC stage=bios ev=input serial=0 mini=0 script=0
+RETROS BIOS 0.1.0
+RBIOS-4.02.08.00 52EE5.E7.E8
+Copyright 2201-2203 Robco Ind.
+Uppermem: 983040 KB
+Board: Raspberry Pi 2 Model B, bcm2836, rev 0x00a21041
+
+POWER-ON SELF TEST
+@RC stage=bios ev=post name=memory result=ok base=0x00400000 size=262144 us=983
+@RC stage=bios ev=post name=video result=ok addr=0x3c100000
+@RC stage=bios ev=post name=timer result=ok
+@RC stage=bios ev=post name=sd result=ok rc=0
+@RC stage=bios ev=post name=fat result=ok
+@RC stage=bios ev=mount part=0 lba=2048 blocks=129024
+@RC stage=bios ev=post name=rng result=ok rc=0 us=119 since_us=17627
+@RC stage=bios ev=post name=rtc result=absent rc=-11
+@RC stage=bios ev=post name=audio result=ok rc=0 backend=trace probe=ignored
+@RC stage=bios ev=keyboard result=absent rc=-8 attach=-41 i2c=0 ms=2
+@RC stage=bios ev=post name=keyboard result=absent rc=-8 attach=-41 status=absent
+  MEMORY   OK     256 KiB at 0x00400000
+  VIDEO    OK     640x480x32
+  TIMER    OK     advancing
+  SD CARD  OK     block 0 read
+  FAT      OK     part 0, LBA 2048, 129024 blocks
+  RNG      OK     hardware
+  RTC      ABSENT no clock chip
+  AUDIO    OK     trace
+  KEYBOARD ABSENT no keyboard chip
+POST: 7 OK, 0 FAILED, 2 ABSENT
+@RC stage=bios ev=post_done result=ok ok=7 fail=0 absent=2 skipped=0 us=25776
+@RC stage=bios ev=config result=ok path=/ROBCO/BOOT.CFG applied=3 clamped=0 bad=0 unknown=0
+@RC stage=bios ev=settings delay_ms=1000 beep=1 scheme=green
+Settings: delay 1000 ms, beep on, scheme green (/ROBCO/BOOT.CFG)
+@RC stage=bios ev=beep state=played rc=0
+@RC stage=bios ev=key_window ms=1000
+Press any key for the emergency shell
+@RC stage=bios ev=audio op=tone hz=800 vol=100 t_ms=28
+@RC stage=bios ev=shell_request source=console
+@RC stage=bios ev=key_window_end key=1
+
+RETROS emergency shell. Type HELP for the commands.
+@RC stage=bios ev=shell reason=key available=1
+RETROS> CONTINUE
+Going on with the boot.
+@RC stage=bios ev=shell_cmd name=continue rc=0
+Loading /ROBCO/MFBOOT.SYS
+@RC stage=bios ev=load path=/ROBCO/MFBOOT.SYS size=96684 crc=0x0a57e130 addr=0x00200000 name=MFBOOT
+Loaded MFBOOT: 96684 bytes, CRC 0x0a57e130
+Starting MFBOOT at 0x00200000
+@RC stage=bios ev=audio op=stop hz=0 vol=100 t_ms=178
+@RC stage=bios ev=audio op=tone hz=400 vol=100 t_ms=228
+@RC stage=bios ev=audio op=stop hz=0 vol=100 t_ms=378
+@RC stage=bios ev=audio op=tone hz=600 vol=100 t_ms=428
+@RC stage=bios ev=audio op=stop hz=0 vol=100 t_ms=628
+@RC stage=bios ev=bootinfo flags=0x00000004 caps=0x0000001f dev=1 part_lba=2048 fdt_size=44
+@RC stage=bios ev=jump entry=0x00200000
+
+@RC stage=bootagent ev=boot midr=0x410fc075 soc=bcm2836 base=0x3f000000 board_rev=0x00a21041 mem=0x3c000000 entry_mode=svc version=0.1.0
+@RC stage=bootagent ev=handoff trusted=1
+@RC stage=bootagent ev=screen fb=0 console=0 kept=1 unknown=2400 scheme=0 path=adopt adopt_fb=0 adopt_console=0 grid=ok
+@RC stage=bootagent ev=keyboard result=absent rc=-8 attach=-41 i2c=0 ms=1
+@RC stage=bootagent ev=input serial=0 mini=0 script=0 gpio=0 buttons=disabled_stuck repeat=0 live=serial,script
+@RC stage=bootagent ev=selfcheck rc=ok size=96684
+@RC stage=bootagent ev=mount lba=2048 blocks=129024
+@RC stage=bootagent ev=maint_req result=none rc=0
+@RC stage=bootagent ev=config result=ok path=/ROBCO/BOOT.CFG entries=3 ignored=0 dup=0 unknown=0 bad=0 clamped=0 default_found=1 nopath=0
+@RC stage=bootagent ev=entries count=3 default=UOS timeout=3
+
+ROBCO MFBOOT AGENT V0.1.0
+COPYRIGHT 2075-2077 ROBCO INDUSTRIES
+MULTI-FUNCTION BOOT AGENT. SELECT AN OPERATING IMAGE.
+========================================
+> 1  UOS             DEFAULT  /ROBCO/UOS.SYS
+  2  MAINT                    /ROBCO/MAINT.SYS
+  3  DIAG                     /ROBCO/DIAG.SYS
+UP/DOWN or 1-8: select   ENTER: boot   M: maintenance   R: reboot
+Booting UOS in 3 s. Press any key to stop.
+@RC stage=bootagent ev=countdown state=start seconds=3
+@RC stage=bootagent ev=ready
+Booting UOS in 2 s. Press any key to stop.
+Booting UOS in 1 s. Press any key to stop.
+@RC stage=bootagent ev=choose index=1 name=UOS path=/ROBCO/UOS.SYS via=timeout
+Loading UOS from /ROBCO/UOS.SYS
+@RC stage=bootagent ev=load path=/ROBCO/UOS.SYS size=420696 crc=0x504fc1ca addr=0x00400000 name=UOS subtype=0
+Starting UOS.
+@RC stage=bootagent ev=bootinfo flags=0x00000004 caps=0x0000001f dev=1 part_lba=2048 path=/ROBCO/UOS.SYS cmdline_len=0 scheme=0 cx=0 cy=29
+@RC stage=bootagent ev=jump entry=0x00400000 name=UOS
+
+@RC stage=uos ev=boot version=0.1.0 entry_mode=svc
+@RC stage=uos ev=handoff trusted=1 prev=2 flags=0x00000004
+@RC stage=uos ev=maint mini=0
+@RC stage=uos ev=board midr=0x410fc075 soc=bcm2836 base=0x3f000000 rev=0x00a21041
+@RC stage=uos ev=mbox rc=0 mem_base=0x00000000 mem_size=0x3c000000
+@RC stage=uos ev=mmu result=on rc=0
+@RC stage=uos ev=screen fb=0 console=0 scheme=0 source=bootinfo
+@RC stage=uos ev=tick hz=100 rc=0
+@RC stage=uos ev=heap base=0x01000000 size=989855744
+@RC stage=uos ev=input serial=0 script=0 gpio=later
+@RC stage=uos ev=selfcheck rc=ok
+@RC stage=uos ev=mount result=ok lba=2048
+@RC stage=uos ev=config result=ok line=0 keys=19 bad=0 clamped=0 unknown=0 name=ROBCO_TERMINAL scheme=green retries=3 login_lockout=30 hack=1 user=GUEST attempts=4 difficulty=advanced hack_lockout=60 console=0 brightness=100 buttons=1 keyboard=auto knobs=0 sound=0 fan=0 volume=80 trace=0
+@RC stage=uos ev=buttons result=disabled_stuck rc=0 setting=1 repeat=none ticks=10
+@RC stage=uos ev=knobs result=off rc=0 setting=0 gpio=disabled_stuck
+@RC stage=uos ev=rtc present=0 rc=-11
+@RC stage=uos ev=keyboard result=absent rc=-8 attach=-41 setting=auto ms=1
+@RC stage=uos ev=sound result=off rc=0
+@RC stage=uos ev=service name=sound rc=0
+@RC stage=uos ev=service name=uptime rc=0
+@RC stage=uos ev=service name=vfs rc=0
+@RC stage=uos ev=service name=console rc=0
+@RC stage=uos ev=sesscfg result=ok retries=3 lockout_s=30 idle_s=0
+@RC stage=uos ev=sessdb result=ok users=3 iterations=2000 why=none rec=-1
+@RC stage=uos ev=service name=session rc=0
+@RC stage=uos ev=service name=shell rc=0
+@RC stage=uos ev=devcfg result=ok loaded=4 skipped=0 unknown=0 ignored=0 errors=0 parse=0 warnings=0
+@RC stage=uos ev=devboot count=4 arm=none
+@RC stage=uos ev=wdog result=on timeout_ms=15000 outputs=3 rc=0
+@RC stage=uos ev=hwdog result=off why=setting
+@RC stage=uos ev=service name=devices rc=0
+@RC stage=uos ev=service name=holo rc=0
+@RC stage=uos ev=hack op=rng result=hw rc=0
+@RC stage=uos ev=service name=hack rc=0
+@RC stage=uos ev=service name=menu rc=0
+@RC stage=uos ev=levels volume=80 brightness=100 knobs=0 store=off
+@RC stage=uos ev=service name=levels rc=0
+@RC stage=uos ev=ready screen=login card=ok rtc=0 banner=50
+@RC stage=uos ev=login state=user rc=0
+USERNAME: [KUSERNAME: E[KUSERNAME: E7[KUSERNAME: E7K[KUSERNAME: E7KC[KUSERNAME: E7KCE[KUSERNAME: E7KCEW[KUSERNAME: E7KCEWH[KUSERNAME: E7KCEWH2[KUSERNAME: E7KCEWH2A[KUSERNAME: E7KCEWH2A7[KUSERNAME: E7KCEWH2A7Q[KUSERNAME: E7KCEWH2A7QU[KUSERNAME: E7KCEWH2A7QUQ[KUSERNAME: E7KCEWH2A7QUQA[KUSERNAME: E7KCEWH2A7QUQAM[KUSERNAME: E7KCEWH2A7QUQAM3[K
+@RC stage=uos ev=login state=pass rc=0
+PASSWORD: [KPASSWORD: *[KPASSWORD: **[KPASSWORD: ***[KPASSWORD: ****[KPASSWORD: *****[KPASSWORD: ******[KPASSWORD: *******[KPASSWORD: ********[KPASSWORD: *********[KPASSWORD: **********[KPASSWORD: ***********[KPASSWORD: ************[KPASSWORD: *************[KPASSWORD: **************[KPASSWORD: ***************[KPASSWORD: ****************[KPASSWORD: *****************[KPASSWORD: ******************[KPASSWORD: *******************[KPASSWORD: ********************[KPASSWORD: *********************[KPASSWORD: **********************[KPASSWORD: ***********************[KPASSWORD: ************************[KPASSWORD: *************************[KPASSWORD: **************************[KPASSWORD: ***************************[KPASSWORD: ****************************[KPASSWORD: *****************************[KPASSWORD: ******************************[KPASSWORD: *******************************[KPASSWORD: ********************************[K
+CHECKING CREDENTIALS...
+@RC stage=uos ev=login state=check
+@RC stage=uos ev=login user=E7KCEWH2A7QUQAM3 result=bad left=2 steps=16 ticks=2 us=13824 maxstep_us=1112
+A

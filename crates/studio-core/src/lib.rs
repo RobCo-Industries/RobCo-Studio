@@ -23,6 +23,7 @@
 pub mod boot;
 pub mod bootcheck;
 pub mod card;
+pub mod cardboot;
 pub mod child_env;
 pub mod codes;
 pub mod guard;

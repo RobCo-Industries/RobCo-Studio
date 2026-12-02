@@ -255,3 +255,24 @@ fn guard_stop_kills_a_child_that_ignores_the_polite_signal() {
     assert_eq!(status.signal(), Some(9), "{status}");
     assert!(took >= grace, "{took:?}");
 }
+
+/// A closed start passes only the variables the command sets.
+#[cfg(unix)]
+#[test]
+fn guard_closed_passes_only_the_set_variables() {
+    let _serial = serial();
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "echo \"[${HOME-unset}][${SET_HERE-unset}]\""])
+        .env_clear()
+        .env("SET_HERE", "yes");
+    let mut guarded = guard::spawn_closed(&command, Stdio::piped(), Stdio::null()).expect("spawn");
+    let out = guarded.take_stdout().expect("the output");
+    let line = BufReader::new(out)
+        .lines()
+        .map_while(Result::ok)
+        .next()
+        .unwrap_or_default();
+    assert!(guarded.wait().expect("wait").success());
+    assert_eq!(line, "[unset][yes]");
+}

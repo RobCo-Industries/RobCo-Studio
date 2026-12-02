@@ -56,7 +56,24 @@ pub enum Command {
         /// The path of the sums file, when given.
         sums: Option<String>,
     },
+    /// `robco card boot CARD --boot FILE [--board BOARD] [--timeout
+    /// SECONDS] [--input]`.
+    CardBoot {
+        /// The path of the card image, as given.
+        card: String,
+        /// The path of the `boot.json`, as given.
+        boot: String,
+        /// The board, when given.
+        board: Option<String>,
+        /// The time limit in whole seconds, 1 to 3600.
+        timeout: u64,
+        /// Whether to run the exchanges.
+        input: bool,
+    },
 }
+
+/// The default `--timeout` of `card boot`, in seconds.
+pub const BOOT_TIMEOUT: u64 = 120;
 
 /// A wrong command line: the `usage` error.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,25 +116,33 @@ pub fn parse(args: &[String]) -> Result<Command, Usage> {
         ["build", rest @ ..] => ("build", rest),
         ["new", rest @ ..] => ("new", rest),
         ["card", "check", rest @ ..] => ("card check", rest),
+        ["card", "boot", rest @ ..] => ("card boot", rest),
         [] => {
             return Err(usage(
                 "",
-                "no command: robco build, new, sdk list, sdk install or card check",
+                "no command: robco build, new, sdk list, sdk install, card check or card boot",
             ));
         }
         _ => {
             return Err(usage(
                 "",
-                "unknown command: robco build, new, sdk list, sdk install or card check",
+                "unknown command: robco build, new, sdk list, sdk install, card check or card boot",
             ));
         }
     };
     // The options with a value that this command line shows.
     let shown: &[&str] = match command {
         "card check" => &["--manifest", "--sums"],
+        "card boot" => &["--boot", "--board", "--timeout"],
         "new" => &[],
         _ => &["--index"],
     };
+    // The options with no value that this command line shows.
+    let flags: &[&str] = match command {
+        "card boot" => &["--input"],
+        _ => &[],
+    };
+    let mut set: Vec<&str> = Vec::new();
 
     let mut values: Vec<(&str, String)> = Vec::new();
     let mut json = false;
@@ -132,6 +157,11 @@ pub fn parse(args: &[String]) -> Result<Command, Usage> {
                 return Err(usage(command, "--json is given twice"));
             }
             json = true;
+        } else if let Some(&flag) = flags.iter().find(|f| a == **f) {
+            if set.contains(&flag) {
+                return Err(usage(command, &format!("{flag} is given twice")));
+            }
+            set.push(flag);
         } else if let Some(&option) = named {
             if values.iter().any(|(o, _)| *o == option) {
                 return Err(usage(command, &format!("{option} is given twice")));
@@ -195,6 +225,33 @@ pub fn parse(args: &[String]) -> Result<Command, Usage> {
             }),
             [_, extra, ..] => Err(usage(command, &format!("extra argument {extra}"))),
         },
+        "card boot" => {
+            let card = match positional.as_slice() {
+                [] => return Err(usage(command, "missing argument CARD")),
+                [card] => (*card).to_owned(),
+                [_, extra, ..] => {
+                    return Err(usage(command, &format!("extra argument {extra}")));
+                }
+            };
+            let boot =
+                value("--boot").ok_or_else(|| usage(command, "missing option --boot FILE"))?;
+            let timeout = match value("--timeout") {
+                None => BOOT_TIMEOUT,
+                Some(t) => seconds(&t).ok_or_else(|| {
+                    usage(
+                        command,
+                        &format!("--timeout {t}: whole seconds from 1 to 3600"),
+                    )
+                })?,
+            };
+            Ok(Command::CardBoot {
+                card,
+                boot,
+                board: value("--board"),
+                timeout,
+                input: set.contains(&"--input"),
+            })
+        }
         "build" => match positional.as_slice() {
             [] => Ok(Command::Build { index }),
             [extra, ..] => Err(usage(command, &format!("extra argument {extra}"))),
@@ -215,6 +272,14 @@ pub fn parse(args: &[String]) -> Result<Command, Usage> {
             [_, extra, ..] => Err(usage(command, &format!("extra argument {extra}"))),
         },
     }
+}
+
+/// Whole seconds from 1 to 3600, written with digits only.
+fn seconds(t: &str) -> Option<u64> {
+    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    t.parse().ok().filter(|n| (1..=3600).contains(n))
 }
 
 fn usage(command: &'static str, detail: &str) -> Usage {
@@ -369,6 +434,41 @@ mod tests {
     }
 
     #[test]
+    fn card_boot_takes_a_card_and_its_options_in_any_place() {
+        assert_eq!(
+            p(&["card", "boot", "c.img", "--boot", "b.json"]).unwrap(),
+            Command::CardBoot {
+                card: "c.img".to_owned(),
+                boot: "b.json".to_owned(),
+                board: None,
+                timeout: BOOT_TIMEOUT,
+                input: false,
+            }
+        );
+        assert_eq!(
+            p(&[
+                "card",
+                "boot",
+                "--input",
+                "--timeout=3600",
+                "--board",
+                "raspi0",
+                "--json",
+                "--boot=b.json",
+                "c.img"
+            ])
+            .unwrap(),
+            Command::CardBoot {
+                card: "c.img".to_owned(),
+                boot: "b.json".to_owned(),
+                board: Some("raspi0".to_owned()),
+                timeout: 3600,
+                input: true,
+            }
+        );
+    }
+
+    #[test]
     fn the_three_install_forms() {
         let pick = |a: &str| match p(&["sdk", "install", a]).unwrap() {
             Command::SdkInstall { pick, name, .. } => (name, pick),
@@ -432,7 +532,47 @@ mod tests {
             (&["sdk", "install", "pipos@1.4.0.1"], "sdk install"),
             (&["sdk", "install", "pipos@latest"], "sdk install"),
             (&["card"], ""),
-            (&["card", "boot", "c.img"], ""),
+            (&["card", "boot", "c.img"], "card boot"),
+            (&["card", "boot", "--boot", "b.json"], "card boot"),
+            (&["card", "boot", "c", "d", "--boot", "b"], "card boot"),
+            (&["card", "boot", "c", "--boot"], "card boot"),
+            (
+                &["card", "boot", "c", "--boot", "b", "--boot", "b"],
+                "card boot",
+            ),
+            (
+                &["card", "boot", "c", "--boot", "b", "--input", "--input"],
+                "card boot",
+            ),
+            (
+                &["card", "boot", "c", "--boot", "b", "--input=1"],
+                "card boot",
+            ),
+            (
+                &["card", "boot", "c", "--boot", "b", "--timeout", "0"],
+                "card boot",
+            ),
+            (
+                &["card", "boot", "c", "--boot", "b", "--timeout", "3601"],
+                "card boot",
+            ),
+            (
+                &["card", "boot", "c", "--boot", "b", "--timeout", "+5"],
+                "card boot",
+            ),
+            (
+                &["card", "boot", "c", "--boot", "b", "--timeout=1.5"],
+                "card boot",
+            ),
+            (
+                &["card", "boot", "c", "--boot", "b", "--manifest", "m"],
+                "card boot",
+            ),
+            (
+                &["card", "boot", "c", "--boot", "b", "--index", "i"],
+                "card boot",
+            ),
+            (&["card", "check", "c", "--input"], "card check"),
             (&["card", "check"], "card check"),
             (&["card", "check", "a", "b"], "card check"),
             (&["card", "check", "a", "--index", "i.json"], "card check"),

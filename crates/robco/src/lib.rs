@@ -3,7 +3,7 @@
 //! The `robco` command. `main.rs` only calls [`run`]; the program's tests
 //! call it too, with a transport that trusts a test certificate.
 //!
-//! It implements `robco build`, `robco new`, `robco sdk list`, `robco sdk install` and `robco card check` of RobCo-Core
+//! It implements `robco build`, `robco new`, `robco sdk list`, `robco sdk install`, `robco card check` and `robco card boot` of RobCo-Core
 //! `docs/spec/STUDIO_CLI.md`, and prints the version for `robco --version`
 //! and `robco version`, with the RobCo-Core commit it was built with. Every action is delegated to `studio-core`. It must
 //! never depend on the window program or any window or toolkit crate. It
@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod args;
+mod boot;
 mod build;
 mod cache;
 mod card;
@@ -135,6 +136,9 @@ pub fn run(
         Err(u) if u.command == "card check" => {
             return out.fail_with(u.command, "usage", &u.detail, 2, card::counts(None));
         }
+        Err(u) if u.command == "card boot" => {
+            return out.fail_with(u.command, "usage", &u.detail, 2, boot::keys(None));
+        }
         Err(u) => return out.fail(u.command, "usage", &u.detail, 2),
     };
     let name = match command {
@@ -142,6 +146,7 @@ pub fn run(
         Command::Build { .. } => "build",
         Command::New { .. } => "new",
         Command::CardCheck { .. } => "card check",
+        Command::CardBoot { .. } => "card boot",
         _ => "sdk list",
     };
     // `card check` checks no cache, by "Options" of the spec.
@@ -176,8 +181,38 @@ pub fn run(
     }
     let cache = match cache::folder(var) {
         Ok(c) => c,
+        Err(d) if name == "card boot" => {
+            return out.fail_with(name, "cache: path", &d, 4, boot::keys(None));
+        }
         Err(d) => return out.fail(name, "cache: path", &d, 4),
     };
+    if let Command::CardBoot {
+        card,
+        boot: file,
+        board,
+        timeout,
+        input,
+    } = &command
+    {
+        let req = boot::Request {
+            card,
+            boot: file,
+            board: board.as_deref(),
+            timeout: *timeout,
+            input: *input,
+        };
+        let done = boot::run(&mut out, &cache, &req);
+        return match &done.failure {
+            None => {
+                out.ok(name, boot::keys(Some(&done)));
+                0
+            }
+            Some(f) => {
+                let exit = f.exit();
+                out.fail_with(name, f.code, &f.detail, exit, boot::keys(Some(&done)))
+            }
+        };
+    }
     let result = match &command {
         Command::SdkList { index: given } => list_command(&mut out, &cache, given.as_deref(), net),
         Command::SdkInstall {
@@ -228,7 +263,7 @@ pub fn run(
                 format!("the current folder: {}", e.kind()),
             )),
         },
-        Command::Version | Command::CardCheck { .. } => Ok(()),
+        Command::Version | Command::CardCheck { .. } | Command::CardBoot { .. } => Ok(()),
     };
     match result {
         Ok(()) => 0,

@@ -1002,3 +1002,90 @@ fn a_cut_before_the_tab_line_fails_the_pipos_exchange() {
     assert_eq!(find(&j, Check::Input, "pipos").state, State::NotRun);
     assert_eq!(j.case, Case::TimeLimit);
 }
+
+// Two real boots with `--input`: the serial lines the command printed,
+// cut where the boot ended. The last piece has no line end.
+
+const TERMINAL_INPUT: &[u8] =
+    include_bytes!("../../tests/fixtures/boot/terminal-raspi2b-input.log");
+const PIPBOY_INPUT: &[u8] = include_bytes!("../../tests/fixtures/boot/pipboy-raspi0-input.log");
+
+/// Each send with the line that asked for it.
+type Sends = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// Feeds the whole lines of `log` until the judge ends the boot. Returns
+/// each send with the line that asked for it, and the line it ended at.
+fn replay(judge: &mut Judge, log: &[u8]) -> (Sends, Option<Vec<u8>>) {
+    let mut sends = Vec::new();
+    for line in serial::Lines::new().push(log) {
+        let step = judge.line(&line);
+        if !step.send.is_empty() {
+            sends.push((line.clone(), step.send));
+        }
+        if step.ended {
+            return (sends, Some(line));
+        }
+    }
+    (sends, None)
+}
+
+fn all_held_in(j: &Judgement) {
+    let got: Vec<_> = j
+        .verdicts
+        .iter()
+        .map(|v| (v.check.name(), v.subject.clone(), v.state))
+        .collect();
+    assert!(got.iter().all(|v| v.2 == State::Held), "{got:?}");
+    assert_eq!(j.case, Case::Held);
+}
+
+#[test]
+fn a_real_terminal_boot_with_input_holds_every_check() {
+    // The name of the `login user=` line of the log. The log does not
+    // show the password, only its 32 stars.
+    let login = Login {
+        name: "E7KCEWH2A7QUQAM3".into(),
+        password: "p".repeat(32),
+    };
+    let mut judge = Judge::new(Chain::Terminal, Some(&login)).unwrap();
+    let (sends, end) = replay(&mut judge, TERMINAL_INPUT);
+    let want: Sends = vec![
+        (
+            b"@RC stage=bios ev=key_window ms=1000".to_vec(),
+            b"k".to_vec(),
+        ),
+        (
+            b"@RC stage=bios ev=shell reason=key available=1".to_vec(),
+            b"CONTINUE\r".to_vec(),
+        ),
+        (
+            b"@RC stage=uos ev=login state=user rc=0".to_vec(),
+            b"E7KCEWH2A7QUQAM3\r".to_vec(),
+        ),
+        (
+            b"@RC stage=uos ev=login state=pass rc=0".to_vec(),
+            [login.password.as_bytes(), b"\r"].concat(),
+        ),
+    ];
+    assert_eq!(sends, want);
+    let end = end.expect("the judge never ended the boot");
+    assert!(
+        end.starts_with(b"@RC stage=uos ev=login user=E7KCEWH2A7QUQAM3 result=bad"),
+        "{}",
+        String::from_utf8_lossy(&end)
+    );
+    let j = judge.finish(None);
+    all_held_in(&j);
+    assert_eq!(j.verdicts.len(), 8);
+}
+
+#[test]
+fn a_real_pipboy_boot_with_input_holds_every_check() {
+    let mut judge = Judge::new(Chain::Pipboy, Some(&random_login())).unwrap();
+    let (sends, end) = replay(&mut judge, PIPBOY_INPUT);
+    assert_eq!(sends, [(b"deitrix: ready".to_vec(), b"2".to_vec())]);
+    assert_eq!(end.as_deref(), Some(&b"deitrix: tab=INV"[..]));
+    let j = judge.finish(None);
+    all_held_in(&j);
+    assert_eq!(j.verdicts.len(), 5);
+}

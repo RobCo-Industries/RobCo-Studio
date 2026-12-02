@@ -297,6 +297,103 @@ pub fn check(card: &[u8], manifest: Option<Named<'_>>, sums: Option<Named<'_>>) 
     }
 }
 
+/// What [`first_stage`] found: the checks `layout`, `chain` and `image`
+/// for the first-stage image alone, and that image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirstStage {
+    /// The chain of the card, or `None` when `chain` did not hold.
+    pub chain: Option<Chain>,
+    /// The `layout`, `chain` and `image` verdicts, in that order. One
+    /// `image` line with an empty subject when the chain is not known.
+    pub verdicts: Vec<Verdict>,
+    /// The path of the first-stage image on the card, such as
+    /// `/RETROS.IMG`, and its bytes, when its `image` line held.
+    pub image: Option<(String, Vec<u8>)>,
+}
+
+impl FirstStage {
+    /// Whether every check held, so a machine may start.
+    pub fn held(&self) -> bool {
+        self.verdicts.iter().all(|v| v.state == State::Held)
+    }
+}
+
+/// The checks of a card that `robco card boot` makes before it starts a
+/// machine: `layout`, `chain`, and `image` for the first-stage image of
+/// the chain alone, `/RETROS.IMG` or `/PIPOS.IMG`. They give the same
+/// verdicts as [`check`] gives for the same lines. It returns the bytes
+/// of that image when they passed, for the run's folder. It never
+/// changes `card`.
+pub fn first_stage(card: &[u8]) -> FirstStage {
+    let mut copy = card.to_vec();
+    let mut verdicts = Vec::new();
+    let entries = match layout(&mut copy) {
+        Ok(e) => {
+            verdicts.push(Verdict::new(Check::Layout, "", State::Held, ""));
+            Some(e)
+        }
+        Err(d) => {
+            verdicts.push(Verdict::new(Check::Layout, "", State::Failed, d));
+            None
+        }
+    };
+    let chain = match &entries {
+        None => {
+            verdicts.push(Verdict::not_run(Check::Chain, "layout failed"));
+            None
+        }
+        Some(e) => {
+            let c = chain_of(e);
+            verdicts.push(Verdict::of(
+                Check::Chain,
+                "",
+                c.clone().map(|c| c.name().to_string()),
+            ));
+            c.ok()
+        }
+    };
+    let (Some(entries), Some(chain)) = (entries, chain) else {
+        verdicts.push(Verdict::not_run(Check::Image, "chain did not hold"));
+        return FirstStage {
+            chain,
+            verdicts,
+            image: None,
+        };
+    };
+    // The first row of each chain is its first-stage image.
+    let Some(row) = ROWS.iter().find(|r| r.chain == chain) else {
+        verdicts.push(Verdict::not_run(Check::Image, "no first-stage row"));
+        return FirstStage {
+            chain: Some(chain),
+            verdicts,
+            image: None,
+        };
+    };
+    let subject = format!("/{}", row.path);
+    let bytes = file(&entries, row.path)
+        .ok_or_else(|| "nofile: the card lacks this required file".to_string())
+        .and_then(|entry| {
+            studio_sys::card_file(&mut copy, &entry.path)
+                .map(|b| (entry.size, b))
+                .map_err(|e| format!("io: {}", e.text))
+        });
+    let (verdict, image) = match bytes {
+        Err(d) => (Verdict::new(Check::Image, subject, State::Failed, d), None),
+        Ok((size, b)) => {
+            let (_, res) = validate(&b, size, &What::Image(row));
+            let held = res.is_ok();
+            let v = Verdict::of(Check::Image, subject.clone(), res);
+            (v, held.then_some((subject, b)))
+        }
+    };
+    verdicts.push(verdict);
+    FirstStage {
+        chain: Some(chain),
+        verdicts,
+        image,
+    }
+}
+
 /// A file the caller read: its name and its bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Named<'a> {

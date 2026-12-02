@@ -630,12 +630,11 @@ fn every_wrong_command_line_is_usage() {
     let r = result_line(&out);
     assert_eq!(r["chain"], "");
     assert_eq!(r["held"], 0);
-    // `card boot` is not built: an unknown command.
-    let out = robco(&["card", "boot", &c, "--boot", "b.json", "--json"]);
+    // An option of `card boot` is unknown to `card check`.
+    let out = robco(&["card", "check", &c, "--boot", "b.json", "--json"]);
     assert_eq!(out.status.code(), Some(2));
     let r = result_line(&out);
-    assert_eq!(r["command"], "");
-    assert_eq!(keys(&r), ["command", "ok", "exit"]);
+    assert_eq!(r["command"], "card check");
 }
 
 #[test]
