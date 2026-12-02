@@ -3,7 +3,7 @@
 //! The `robco` command. `main.rs` only calls [`run`]; the program's tests
 //! call it too, with a transport that trusts a test certificate.
 //!
-//! It implements `robco build`, `robco new`, `robco sdk list` and `robco sdk install` of RobCo-Core
+//! It implements `robco build`, `robco new`, `robco sdk list`, `robco sdk install` and `robco card check` of RobCo-Core
 //! `docs/spec/STUDIO_CLI.md`, and prints the version for `robco --version`
 //! and `robco version`, with the RobCo-Core commit it was built with. Every action is delegated to `studio-core`. It must
 //! never depend on the window program or any window or toolkit crate. It
@@ -13,6 +13,7 @@
 mod args;
 mod build;
 mod cache;
+mod card;
 mod index;
 mod install;
 mod lines;
@@ -67,6 +68,7 @@ pub use net::Net;
 /// had no git files.
 pub const ROBCO_CORE_COMMIT: &str = env!("ROBCO_CORE_COMMIT");
 
+use studio_core::card::State;
 use studio_core::codes::{self, ErrorCode};
 
 use crate::args::Command;
@@ -130,14 +132,48 @@ pub fn run(
             return 0;
         }
         Ok(c) => c,
+        Err(u) if u.command == "card check" => {
+            return out.fail_with(u.command, "usage", &u.detail, 2, card::counts(None));
+        }
         Err(u) => return out.fail(u.command, "usage", &u.detail, 2),
     };
     let name = match command {
         Command::SdkInstall { .. } => "sdk install",
         Command::Build { .. } => "build",
         Command::New { .. } => "new",
+        Command::CardCheck { .. } => "card check",
         _ => "sdk list",
     };
+    // `card check` checks no cache, by "Options" of the spec.
+    if let Command::CardCheck {
+        card,
+        manifest,
+        sums,
+    } = &command
+    {
+        let req = card::Request {
+            card,
+            manifest: manifest.as_deref(),
+            sums: sums.as_deref(),
+        };
+        return match card::run(&mut out, &req) {
+            Ok(report) if report.verdicts.iter().all(|v| v.state == State::Held) => {
+                out.ok(name, card::counts(Some(&report)));
+                0
+            }
+            Ok(report) => out.fail_with(
+                name,
+                "card: failed",
+                &card::failed_detail(&report),
+                1,
+                card::counts(Some(&report)),
+            ),
+            Err(f) => {
+                let exit = f.exit();
+                out.fail_with(name, f.code, &f.detail, exit, card::counts(None))
+            }
+        };
+    }
     let cache = match cache::folder(var) {
         Ok(c) => c,
         Err(d) => return out.fail(name, "cache: path", &d, 4),
@@ -192,7 +228,7 @@ pub fn run(
                 format!("the current folder: {}", e.kind()),
             )),
         },
-        Command::Version => Ok(()),
+        Command::Version | Command::CardCheck { .. } => Ok(()),
     };
     match result {
         Ok(()) => 0,
