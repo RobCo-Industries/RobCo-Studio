@@ -558,15 +558,16 @@ impl Machine {
     /// As the spec says, the limit of the first run counts from the
     /// instant `cont` was answered, not from this call. The limit of a
     /// later run counts from the instant the run before it returned. A
-    /// limit that passed already gives `Timeout` before any read. Call
+    /// limit that passed already gives `Timeout` before any read and
+    /// before any held line is judged. Call
     /// [`Machine::cont`] first. A silent machine is not a dead one: only a closed
     /// connection is `sim: died`. A late or `error` answer to
     /// `query-status` is `sim: qmp`. No one waits for that answer: the
     /// next `query-status` goes out meanwhile, and the run's own limit,
     /// when it passes first, ends the run with `Timeout`.
     ///
-    /// On `Timeout` or a failure, the bytes of the unfinished line go to
-    /// `line` once, as the last line, and never to `run`. After `Ended`
+    /// On `Timeout` or a failure, the whole lines still held, then the
+    /// bytes of the unfinished line, go to `line` once and never to `run`. After `Ended`
     /// or `Timeout` this may be called again with a new `Run`: the lines
     /// read after the one that ended the run come first. After the last
     /// run, [`Machine::quit`] hands over what is still held.
@@ -579,10 +580,13 @@ impl Machine {
         let deadline = self.since + limit;
         let stop = self.read_run(run, deadline, line);
         self.since = Instant::now();
-        if !matches!(stop, Ok(Stop::Ended(_)))
-            && let Some(rest) = std::mem::take(&mut self.lines).finish()
-        {
-            line(&rest);
+        if !matches!(stop, Ok(Stop::Ended(_))) {
+            for whole in std::mem::take(&mut self.pending) {
+                line(&whole);
+            }
+            if let Some(rest) = std::mem::take(&mut self.lines).finish() {
+                line(&rest);
+            }
         }
         stop
     }
@@ -595,15 +599,15 @@ impl Machine {
     ) -> Result<Stop, SimError> {
         let mut chunk = [0u8; 4096];
         loop {
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(Stop::Timeout);
+            }
             while let Some(whole) = self.pending.pop_front() {
                 line(&whole);
                 if let Some(end) = run.line(&whole) {
                     return Ok(Stop::Ended(end));
                 }
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return Ok(Stop::Timeout);
             }
             if let Some(f) = self.keeper.as_ref().and_then(Keeper::failure) {
                 return Err(f.into_sim(self.running));

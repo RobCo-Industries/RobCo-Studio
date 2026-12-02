@@ -811,6 +811,32 @@ fn run_limit_counts_from_cont() {
 }
 
 #[test]
+fn run_limit_passed_times_out_before_held_lines() {
+    // The second line waits in `pending` after the first run. The limit of
+    // the second run passed before the call, so it never judges that line.
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![Step::Bytes(b"the end\nsecond\n".to_vec())])),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(Some(b"the end"));
+    let (stop, got) = run_lines(&mut m, &mut run, LIMIT);
+    assert_eq!(ended(&stop).outcome, crate::serial::Outcome::Matched);
+    assert_eq!(got, [b"the end".to_vec()]);
+    std::thread::sleep(ms(400));
+    let mut next = crate::serial::Run::new(Some(b"second"));
+    let (stop, got) = run_lines(&mut m, &mut next, ms(200));
+    assert!(matches!(stop, Ok(Stop::Timeout)), "{stop:?}");
+    // Like the unfinished line, a held line goes to `line`, never to `run`.
+    assert_eq!(got, [b"second".to_vec()]);
+    assert!(next.line(b"second").is_some());
+    let mut rest = Vec::new();
+    m.quit(&mut |l| rest.push(l.to_vec()));
+    assert!(rest.is_empty(), "{rest:?}");
+}
+
+#[test]
 fn run_hands_over_the_unfinished_line() {
     let stand = Stand::new(
         Some(qmp_running()),
