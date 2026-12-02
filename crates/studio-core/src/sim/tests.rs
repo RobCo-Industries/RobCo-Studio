@@ -1055,8 +1055,11 @@ fn run_keeps_the_machine_alive() {
     };
     let mut m = started(&stand, t);
     let mut run = crate::serial::Run::new(None);
-    let (stop, _) = run_lines(&mut m, &mut run, ms(500));
+    let (stop, _) = run_lines(&mut m, &mut run, ms(100));
     assert!(matches!(stop, Ok(Stop::Timeout)), "{stop:?}");
+    // The keep-alive goes on after the run. Wait for five pings, however
+    // slow the host is, before the machine goes.
+    stand.wait_mark_with(|s| Shared::count(s, "query-status") >= 5);
     drop(m);
     let seen = stand.finish();
     let ids: Vec<u64> = seen
@@ -1065,7 +1068,6 @@ fn run_keeps_the_machine_alive() {
         .filter(|c| c["execute"] == "query-status")
         .map(|c| c["id"].as_u64().unwrap())
         .collect();
-    assert!(ids.len() >= 5, "{} query-status", ids.len());
     let mut unique = ids.clone();
     unique.sort_unstable();
     unique.dedup();
