@@ -419,3 +419,161 @@ fn a_check_before_the_boot_that_failed_runs_no_check_of_the_boot() {
             .all(|v| v.detail == "a check before the boot failed")
     );
 }
+
+/// Judges `lines` with `line` put in before the line that holds `needle`,
+/// and checks that the boot ended at that line.
+fn with_line(chain: Chain, lines: &[String], needle: &str, line: &str) -> Judgement {
+    let lines = put(lines, needle, line);
+    let fed = feed(chain, false, &lines);
+    assert_eq!(fed.ended_at, Some(at(&lines, needle) - 1), "{line}");
+    fed.judge.finish(None)
+}
+
+#[test]
+fn a_marker_from_a_stage_its_row_does_not_name_fails() {
+    let lines = log(TERMINAL);
+    let bad = "@RC stage=bootagent ev=post name=memory result=ok";
+    let j = with_line(Chain::Terminal, &lines, "stage=bootagent ev=ready", bad);
+    let v = find(&j, Check::Marker, "");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(v.detail, bad);
+    assert_eq!(find(&j, Check::Clean, "").state, State::Held);
+    assert_eq!(find(&j, Check::End, "uos").state, State::NotRun);
+    assert_eq!(find(&j, Check::End, "uos").detail, "a check failed first");
+    assert_eq!(j.case, Case::Failed);
+}
+
+#[test]
+fn the_first_bad_marker_is_the_detail() {
+    let lines = put(
+        &log(PIPBOY),
+        "deitrix: ready",
+        "@RC stage=pipos ev=login state=user rc=0",
+    );
+    let lines = put(&lines, "deitrix: ready", "@RC stage=pipos ev=tool name=x");
+    let fed = feed(Chain::Pipboy, false, &lines);
+    let j = fed.judge.finish(None);
+    assert_eq!(
+        find(&j, Check::Marker, "").detail,
+        "@RC stage=pipos ev=login state=user rc=0"
+    );
+}
+
+#[test]
+fn an_event_outside_the_table_is_ignored() {
+    let lines = put(
+        &log(TERMINAL),
+        "stage=uos ev=ready",
+        "@RC stage=nobody ev=something_new key=1",
+    );
+    let fed = feed(Chain::Terminal, false, &lines);
+    assert_eq!(fed.judge.finish(None).case, Case::Held);
+}
+
+#[test]
+fn the_extra_printers_of_three_rows() {
+    let lines = log(TERMINAL);
+    for (line, holds) in [
+        (
+            "@RC stage=uos ev=error code=unsupported_board midr=0x0",
+            true,
+        ),
+        ("@RC stage=uos ev=error code=io path=/X", false),
+        (
+            "@RC stage=conform ev=exception type=undef pc=0x00000000",
+            true,
+        ),
+        (
+            "@RC stage=bios ev=screen cols=80 rows=30 cx=0 cy=0 scheme=0",
+            true,
+        ),
+        ("@RC stage=bios ev=screen fb=0 console=0", false),
+    ] {
+        let lines = put(&lines, "stage=uos ev=ready", line);
+        let j = feed(Chain::Terminal, false, &lines).judge.finish(None);
+        let want = if holds { State::Held } else { State::Failed };
+        assert_eq!(find(&j, Check::Marker, "").state, want, "{line}");
+    }
+}
+
+#[test]
+fn each_of_the_six_bad_events_fails_clean_at_its_line() {
+    for (chain, text, needle, bad) in [
+        (
+            Chain::Terminal,
+            TERMINAL,
+            "stage=bios ev=jump",
+            "@RC stage=bios ev=error code=crc path=/ROBCO/MFBOOT.SYS",
+        ),
+        (
+            Chain::Terminal,
+            TERMINAL,
+            "stage=uos ev=ready",
+            "@RC stage=uos ev=panic kind=x reason=y",
+        ),
+        (
+            Chain::Terminal,
+            TERMINAL,
+            "stage=bios ev=jump",
+            "@RC stage=bios ev=exception type=undef pc=0x00000000",
+        ),
+        (
+            Chain::Terminal,
+            TERMINAL,
+            "stage=bios ev=jump",
+            "@RC stage=bios ev=shell reason=key available=1",
+        ),
+        (
+            Chain::Terminal,
+            TERMINAL,
+            "stage=uos ev=ready",
+            "@RC stage=uos ev=halt",
+        ),
+        (
+            Chain::Pipboy,
+            PIPBOY,
+            "deitrix: ready",
+            "@RC stage=pipos ev=rom_kill reason=undef pc=0x00400000",
+        ),
+    ] {
+        let j = with_line(chain, &log(text), needle, bad);
+        let v = find(&j, Check::Clean, "");
+        assert_eq!(v.state, State::Failed, "{bad}");
+        assert_eq!(v.detail, bad);
+        assert_eq!(find(&j, Check::Marker, "").state, State::Held, "{bad}");
+        assert_eq!(j.case, Case::Failed);
+    }
+}
+
+#[test]
+fn a_fault_that_stops_the_machine_is_a_failed_boot() {
+    let lines = log(TERMINAL);
+    let mut cut = lines[..at(&lines, "stage=uos ev=ready")].to_vec();
+    cut.push("@RC stage=uos ev=panic kind=x reason=y".to_string());
+    let j = judged(Chain::Terminal, &cut, Some(Cut::Machine));
+    assert_eq!(j.case, Case::Failed);
+}
+
+#[test]
+fn lines_no_stage_printed_in_the_form_of_a_marker() {
+    let lines = log(PIPBOY);
+    // Lines of the runner, or of a tape in its name, are text by `serial`.
+    for line in [
+        "@RC stage=runner ev=panic msg=x",
+        "tape text @RC stage=runner ev=exception type=undef",
+        "@RC stage=runner ev=done result=config rc=-2 why=open",
+    ] {
+        let lines = put(&lines, "deitrix: ready", line);
+        let j = feed(Chain::Pipboy, false, &lines).judge.finish(None);
+        assert_eq!(j.case, Case::Held, "{line}");
+    }
+    // Any other line that holds `@RC ` is a marker, wherever it starts. A
+    // tape can print it, and bad news is taken from any line.
+    let tape = "deitrix: @RC stage=pipos ev=panic msg=x";
+    let j = with_line(Chain::Pipboy, &lines, "deitrix: ready", tape);
+    assert_eq!(find(&j, Check::Clean, "").detail, tape);
+    let rom = "@RC stage=deitrix ev=boot";
+    let j = with_line(Chain::Pipboy, &lines, "deitrix: ready", rom);
+    assert_eq!(find(&j, Check::Marker, "").detail, rom);
+    assert_eq!(find(&j, Check::Stage, "pipos").state, State::Held);
+}

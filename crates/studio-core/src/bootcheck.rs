@@ -154,6 +154,9 @@ pub fn end_subject(chain: Chain) -> &'static str {
 /// the nightly run asks.
 const TRUSTED: &[&str] = &["bootagent", "uos"];
 
+/// The events that fail `clean`. None comes in a clean boot by design.
+const CLEAN: [&str; 6] = ["error", "panic", "exception", "shell", "halt", "rom_kill"];
+
 /// The last line of the Pip-Boy chain.
 const DEITRIX_READY: &[u8] = b"deitrix: ready";
 
@@ -284,6 +287,10 @@ pub struct Judge {
     last: bool,
     /// The line that failed `end`.
     end_failed: Option<String>,
+    /// The first line that failed `marker`.
+    marker_failed: Option<String>,
+    /// The first line that failed `clean`.
+    clean_failed: Option<String>,
     /// The boot ended at a line.
     ended: bool,
 }
@@ -306,6 +313,8 @@ impl Judge {
                 .collect(),
             last: false,
             end_failed: None,
+            marker_failed: None,
+            clean_failed: None,
             ended: false,
         }
     }
@@ -329,6 +338,11 @@ impl Judge {
         };
         if let Some(m) = marker {
             self.stage_line(m, line);
+            let bad_marker = self.marker_line(m, line);
+            let bad_clean = self.clean_line(m, line);
+            if bad_marker || bad_clean {
+                self.ended = true;
+            }
         }
         if !self.last && self.end_line(marker, line) {
             self.ended = true;
@@ -379,6 +393,46 @@ impl Judge {
                 )),
             }
         }
+    }
+
+    /// Whether this marker fails `marker`: its event is a row of the
+    /// Events table, and the row does not name its stage.
+    fn marker_line(&mut self, m: &Marker<'_>, line: &[u8]) -> bool {
+        let Some(row) = m
+            .ev()
+            .and_then(|ev| std::str::from_utf8(ev).ok())
+            .and_then(row_of)
+        else {
+            return false;
+        };
+        let stage = m.stage().unwrap_or_default();
+        let named = row.printed_by.iter().any(|s| s.as_bytes() == stage);
+        let also = match row.also {
+            Also::None => false,
+            Also::AnyImage => true,
+            Also::UnsupportedBoard => m.get("code") == Some(b"unsupported_board".as_slice()),
+            Also::Dump => m.get("cx").is_some(),
+        };
+        if named || also {
+            return false;
+        }
+        if self.marker_failed.is_none() {
+            self.marker_failed = Some(serial::text(line));
+        }
+        true
+    }
+
+    /// Whether this marker fails `clean`: one of the six events of a fault,
+    /// a shell or a halt.
+    fn clean_line(&mut self, m: &Marker<'_>, line: &[u8]) -> bool {
+        let Some(ev) = m.ev() else { return false };
+        if !CLEAN.iter().any(|c| c.as_bytes() == ev) {
+            return false;
+        }
+        if self.clean_failed.is_none() {
+            self.clean_failed = Some(serial::text(line));
+        }
+        true
     }
 
     /// Whether this line ends the boot by `end`: the last line of the
@@ -440,8 +494,15 @@ impl Judge {
             None if self.last => verdict(Check::End, subject, State::Held, ""),
             None => verdict(Check::End, subject, State::NotRun, why),
         });
-        verdicts.push(verdict(Check::Marker, "", State::Held, ""));
-        verdicts.push(verdict(Check::Clean, "", State::Held, ""));
+        for (check, failed) in [
+            (Check::Marker, &self.marker_failed),
+            (Check::Clean, &self.clean_failed),
+        ] {
+            verdicts.push(match failed {
+                Some(line) => verdict(check, "", State::Failed, line.clone()),
+                None => verdict(check, "", State::Held, ""),
+            });
+        }
         let case = if verdicts.iter().any(|v| v.state == State::Failed) {
             Case::Failed
         } else {
