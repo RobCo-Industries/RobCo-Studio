@@ -240,7 +240,7 @@ impl std::io::Read for Endless {
         for b in &mut buf[..n] {
             self.at += 1;
             *b = match self.every {
-                Some(e) if self.at % e == 0 => b'\n',
+                Some(e) if self.at.is_multiple_of(e) => b'\n',
                 _ => b'x',
             };
         }

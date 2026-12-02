@@ -1010,9 +1010,12 @@ const TERMINAL_INPUT: &[u8] =
     include_bytes!("../../tests/fixtures/boot/terminal-raspi2b-input.log");
 const PIPBOY_INPUT: &[u8] = include_bytes!("../../tests/fixtures/boot/pipboy-raspi0-input.log");
 
+/// Each send with the line that asked for it.
+type Sends = Vec<(Vec<u8>, Vec<u8>)>;
+
 /// Feeds the whole lines of `log` until the judge ends the boot. Returns
 /// each send with the line that asked for it, and the line it ended at.
-fn replay(judge: &mut Judge, log: &[u8]) -> (Vec<(Vec<u8>, Vec<u8>)>, Option<Vec<u8>>) {
+fn replay(judge: &mut Judge, log: &[u8]) -> (Sends, Option<Vec<u8>>) {
     let mut sends = Vec::new();
     for line in serial::Lines::new().push(log) {
         let step = judge.line(&line);
@@ -1046,7 +1049,7 @@ fn a_real_terminal_boot_with_input_holds_every_check() {
     };
     let mut judge = Judge::new(Chain::Terminal, Some(&login)).unwrap();
     let (sends, end) = replay(&mut judge, TERMINAL_INPUT);
-    let want: Vec<(Vec<u8>, Vec<u8>)> = vec![
+    let want: Sends = vec![
         (
             b"@RC stage=bios ev=key_window ms=1000".to_vec(),
             b"k".to_vec(),
