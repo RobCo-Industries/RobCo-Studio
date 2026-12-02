@@ -13,11 +13,13 @@
 //! and [`serial`], which splits, sorts and judges the serial lines of a run,
 //! and [`sim`], which talks to a waiting QEMU over QMP and its serial ports.
 //! [`suite`] reads the manifest of a suite release.
+//! [`card`] judges the image of a released card.
 //! It must never depend on a window or toolkit crate, nor on the two
 //! programs. It holds no `unsafe` code.
 #![forbid(unsafe_code)]
 
 pub mod boot;
+pub mod card;
 pub mod codes;
 pub mod guard;
 pub mod install;

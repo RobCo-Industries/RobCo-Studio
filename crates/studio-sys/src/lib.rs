@@ -802,6 +802,11 @@ pub struct CardEntry {
     pub size: u32,
     /// The FAT attribute bits.
     pub attr: u8,
+    /// The 8.3 name of the directory entry, upper case, with a `.` before
+    /// the extension when there is one, such as `LONGNA~1.TXT`. Empty when
+    /// the entry has no long name and no case bits: the last part of `path`
+    /// is then the 8.3 name itself.
+    pub short_name: String,
 }
 
 /// The deepest folder [`card_entries`] walks into. The root is level 0.
@@ -846,6 +851,17 @@ pub fn card_entries_within(
                             "a name in this folder is not UTF-8",
                         )
                     })?;
+                let short_name = CStr::from_bytes_until_nul(&st.short_name)
+                    .ok()
+                    .and_then(|c| c.to_str().ok())
+                    .ok_or_else(|| {
+                        Error::new(
+                            format!("/{folder}"),
+                            -1,
+                            "a short name in this folder is not UTF-8",
+                        )
+                    })?
+                    .to_string();
                 let path = if folder.is_empty() {
                     name.to_string()
                 } else {
@@ -874,6 +890,7 @@ pub fn card_entries_within(
                     is_dir,
                     size: if is_dir { 0 } else { st.size },
                     attr: st.attr,
+                    short_name,
                 });
                 Ok(())
             })?;
@@ -885,6 +902,7 @@ pub fn card_entries_within(
 /// A folder entry as `fs_readdir` fills it, its name as bytes.
 struct DirEntry {
     name: Vec<u8>,
+    short_name: Vec<u8>,
     is_dir: u8,
     size: u32,
     attr: u8,
@@ -914,6 +932,7 @@ fn read_folder(
         let entry = DirEntry {
             // The C's `char` may be signed: take the raw bytes.
             name: st.name.iter().map(|&c| c as u8).collect(),
+            short_name: st.short_name.iter().map(|&c| c as u8).collect(),
             is_dir: st.is_dir,
             size: st.size,
             attr: st.attr,
