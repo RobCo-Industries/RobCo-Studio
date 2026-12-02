@@ -359,6 +359,9 @@ pub struct Machine {
     pending: VecDeque<Vec<u8>>,
     /// When the last `query-status` went out, or `cont`.
     last_ping: Instant,
+    /// The instant the limit of the next run counts from: the answer to
+    /// `cont`, then the return of the last run.
+    since: Instant,
     /// Each `query-status` with no answer yet: its `id`, and when the
     /// answer limit passes.
     waiting: VecDeque<(u64, Instant)>,
@@ -399,6 +402,7 @@ impl Machine {
             lines: Lines::new(),
             pending: VecDeque::new(),
             last_ping: Instant::now(),
+            since: Instant::now(),
             waiting: VecDeque::new(),
             running: false,
         })
@@ -413,6 +417,7 @@ impl Machine {
             .map_err(|f| f.into_sim(self.running))?;
         self.running = true;
         self.last_ping = Instant::now();
+        self.since = self.last_ping;
         Ok(())
     }
 
@@ -431,14 +436,16 @@ impl Machine {
         result.map_err(|f| f.into_sim(self.running))
     }
 
-    /// Reads the PL011 until a line ends the run or `limit` passes, counted
-    /// from this call. Hands each whole line to `line` first, then to
-    /// `run`. Sends `query-status` every `keepalive`, and reads the mini
-    /// UART and throws its bytes away, so QEMU never waits on it.
+    /// Reads the PL011 until a line ends the run or `limit` passes. Hands
+    /// each whole line to `line` first, then to `run`. Sends `query-status`
+    /// every `keepalive`, and reads the mini UART and throws its bytes
+    /// away, so QEMU never waits on it.
     ///
-    /// The spec counts the limit from `cont`, so a caller that wants the
-    /// spec's limit calls this right after [`Machine::cont`], which it
-    /// must call first. A silent machine is not a dead one: only a closed
+    /// As the spec says, the limit of the first run counts from the
+    /// instant `cont` was answered, not from this call. The limit of a
+    /// later run counts from the instant the run before it returned. A
+    /// limit that passed already gives `Timeout` before any read. Call
+    /// [`Machine::cont`] first. A silent machine is not a dead one: only a closed
     /// connection is `sim: died`. A late or `error` answer to
     /// `query-status` is `sim: qmp`. The loop never waits for that
     /// answer: it reads the serial ports and sends the next `query-status`
@@ -456,8 +463,9 @@ impl Machine {
         limit: Duration,
         line: &mut dyn FnMut(&[u8]),
     ) -> Result<Stop, SimError> {
-        let deadline = Instant::now() + limit;
+        let deadline = self.since + limit;
         let stop = self.read_run(run, deadline, line);
+        self.since = Instant::now();
         if !matches!(stop, Ok(Stop::Ended(_)))
             && let Some(rest) = std::mem::take(&mut self.lines).finish()
         {

@@ -774,6 +774,23 @@ fn run_times_out() {
 }
 
 #[test]
+fn run_limit_counts_from_cont() {
+    // A line waits from the start, and the limit passed before `run`, so
+    // the run never reads it.
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![Step::Bytes(b"late\n".to_vec())])),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    std::thread::sleep(ms(400));
+    let mut run = crate::serial::Run::new(Some(b"late"));
+    let (stop, got) = run_lines(&mut m, &mut run, ms(200));
+    assert!(matches!(stop, Ok(Stop::Timeout)), "{stop:?}");
+    assert!(got.is_empty(), "{got:?}");
+}
+
+#[test]
 fn run_hands_over_the_unfinished_line() {
     let stand = Stand::new(
         Some(qmp_running()),
