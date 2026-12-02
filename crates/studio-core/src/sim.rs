@@ -165,19 +165,48 @@ fn peer_left(stream: &TcpStream) -> bool {
     if stream.set_nonblocking(true).is_err() {
         return true;
     }
-    let left = peer_left_now(stream);
+    let left = match stream.peek(&mut [0u8; 1]) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(e) => !is_wait(e.kind()) && e.kind() != ErrorKind::Interrupted,
+    };
     let _ = stream.set_nonblocking(false);
     left
 }
 
-/// [`peer_left`] for a stream that does not block already, such as the
-/// mini UART. It leaves the stream as it was.
-fn peer_left_now(stream: &TcpStream) -> bool {
-    match stream.peek(&mut [0u8; 1]) {
-        Ok(0) => true,
-        Ok(_) => false,
-        Err(e) => !is_wait(e.kind()) && e.kind() != ErrorKind::Interrupted,
-    }
+/// Reads what waits on `stream`, without blocking, until it would block
+/// or ends, and hands each piece to `keep`. It stops after [`SERIAL_CAP`]
+/// bytes. An end or a broken read fails with what happened. It leaves
+/// the stream blocking when `blocking` says it was.
+fn read_now(
+    stream: &mut TcpStream,
+    blocking: bool,
+    chunk: &mut [u8],
+    keep: &mut dyn FnMut(&[u8]),
+) -> Result<(), String> {
+    stream
+        .set_nonblocking(true)
+        .map_err(|e| format!("broke: {e}"))?;
+    let mut taken = 0;
+    let read = loop {
+        if taken > SERIAL_CAP {
+            break Ok(());
+        }
+        match stream.read(chunk) {
+            Ok(0) => break Err("closed".to_string()),
+            Ok(n) => {
+                taken += n;
+                keep(chunk.get(..n).unwrap_or_default());
+            }
+            Err(e) if is_wait(e.kind()) => break Ok(()),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => break Err(format!("broke: {e}")),
+        }
+    };
+    stream
+        .set_nonblocking(!blocking)
+        .map_err(|e| format!("broke: {e}"))?;
+    read
 }
 
 /// The QMP connection, after the greeting and `qmp_capabilities`.
@@ -758,9 +787,10 @@ impl Machine {
     /// thread of the session sends `query-status` every `keepalive`, and
     /// another reads both serial ports. A
     /// closed connection is `sim: start`, and an `error` answer or none
-    /// in time is `sim: qmp`. Once `cont` is answered, it checks that both
-    /// serial ports are still open, so a port that closed before the
-    /// answer is `sim: start` too.
+    /// in time is `sim: qmp`. Once `cont` is answered, it reads what each
+    /// serial port has, without blocking, so a port that closed before
+    /// the answer is `sim: start` too, even behind bytes. The PL011 bytes
+    /// read so wait for the next run, ahead of what the reader reads.
     pub fn cont(&mut self) -> Result<(), SimError> {
         lock(&self.qmp)
             .and_then(|mut q| q.command("cont"))
@@ -768,16 +798,8 @@ impl Machine {
         let answered = Instant::now();
         // A serial port that closed before the answer was never running.
         if !self.running {
-            if peer_left(&self.pl011) {
-                return Err(SimError::Start(
-                    "the PL011 serial port closed before `cont` was answered".into(),
-                ));
-            }
-            if self.mini_uart.as_ref().is_some_and(peer_left_now) {
-                return Err(SimError::Start(
-                    "the mini UART closed before `cont` was answered".into(),
-                ));
-            }
+            self.read_before_running()
+                .map_err(|f| f.into_sim(self.running))?;
         }
         self.running = true;
         self.since = answered;
@@ -791,6 +813,35 @@ impl Machine {
         let reader = Reader::start(&self.pl011, self.mini_uart.as_ref(), self.timing.poll)
             .map_err(|f| f.into_sim(self.running))?;
         self.reader = Some(reader);
+        Ok(())
+    }
+
+    /// Reads what each serial port has, without blocking, until it would
+    /// block or ends. An end is a port that closed before `cont` was
+    /// answered. The PL011 bytes become held lines, in order, ahead of
+    /// what the reader sends later. The mini UART bytes are thrown away.
+    /// It reads at most [`SERIAL_CAP`] bytes of each port, so a fast
+    /// writer cannot hold it: the reader takes the rest.
+    fn read_before_running(&mut self) -> Result<(), Fail> {
+        let mut chunk = vec![0u8; 65536];
+        let mut held = Vec::new();
+        let pl011 = read_now(&mut self.pl011, true, &mut chunk, &mut |b| {
+            held.extend_from_slice(b)
+        });
+        let whole = self.lines.push(&held);
+        self.pending.extend(whole);
+        if let Err(e) = pl011 {
+            return Err(Fail::Closed(format!(
+                "the PL011 serial port {e} before `cont` was answered"
+            )));
+        }
+        if let Some(m) = self.mini_uart.as_mut()
+            && let Err(e) = read_now(m, false, &mut chunk, &mut |_| {})
+        {
+            return Err(Fail::Closed(format!(
+                "the mini UART {e} before `cont` was answered"
+            )));
+        }
         Ok(())
     }
 

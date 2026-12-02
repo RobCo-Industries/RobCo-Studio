@@ -828,7 +828,8 @@ fn run_limit_counts_from_cont() {
     );
     let mut m = started(&stand, timing());
     let waited = Instant::now() + LIMIT;
-    while m.reader.as_ref().unwrap().queued.load(Ordering::SeqCst) < 5 {
+    // `cont` may have read the line itself, before the reader started.
+    while m.pending.is_empty() && m.reader.as_ref().unwrap().queued.load(Ordering::SeqCst) < 5 {
         assert!(Instant::now() < waited, "the line never came");
         std::thread::sleep(ms(5));
     }
@@ -1621,4 +1622,65 @@ fn run_a_closed_port_beats_a_line_not_judged_yet() {
     assert!(matches!(stop, Err(SimError::Died(_))), "{stop:?}");
     assert_eq!(got, [b"one".to_vec(), b"two".to_vec()]);
     assert!(run.line(b"two").is_some());
+}
+
+#[test]
+fn cont_with_the_pl011_closed_after_bytes_is_a_start_failure() {
+    // The PL011 sends a line, then closes, before `cont` is answered.
+    let stand = Stand::new(
+        Some(qmp_cont_after("closed")),
+        Some(vec![
+            Step::WaitCmd("cont", 1),
+            Step::Bytes(b"early\n".to_vec()),
+            Step::Close,
+            Step::Mark("closed"),
+        ]),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
+    let e = m.cont().unwrap_err();
+    assert!(matches!(e, SimError::Start(_)), "{e}");
+}
+
+#[test]
+fn cont_with_the_mini_uart_closed_after_bytes_is_a_start_failure() {
+    let stand = Stand::new(
+        Some(qmp_cont_after("closed")),
+        Some(vec![Step::Drain]),
+        Some(vec![
+            Step::WaitCmd("cont", 1),
+            Step::Bytes(b"mini\n".to_vec()),
+            Step::Close,
+            Step::Mark("closed"),
+        ]),
+    );
+    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
+    let e = m.cont().unwrap_err();
+    assert!(matches!(e, SimError::Start(_)), "{e}");
+}
+
+#[test]
+fn cont_keeps_the_pl011_bytes_it_read_in_order() {
+    // The PL011 sends a line before `cont` is answered, and a second one
+    // once `cont` returned. Both reach the run, in order.
+    let stand = Stand::new(
+        Some(qmp_cont_after("early sent")),
+        Some(vec![
+            Step::WaitCmd("cont", 1),
+            Step::Bytes(b"early\nhal".to_vec()),
+            Step::Mark("early sent"),
+            Step::WaitMark("cont returned"),
+            Step::Bytes(b"f\nlater\n".to_vec()),
+            Step::Drain,
+        ]),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(Some(b"later"));
+    let (stop, got) = run_lines(&mut m, &mut run, LIMIT);
+    assert_eq!(ended(&stop).outcome, crate::serial::Outcome::Matched);
+    assert_eq!(
+        got,
+        [b"early".to_vec(), b"half".to_vec(), b"later".to_vec()]
+    );
 }
