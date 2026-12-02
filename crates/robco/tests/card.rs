@@ -134,6 +134,11 @@ fn program(title: &str) -> Vec<u8> {
 /// A text item, kind 4, laid out by the spec's header table and sealed
 /// with the CRC of the linked library.
 fn text_item(title: &str) -> Vec<u8> {
+    data_item(4, title)
+}
+
+/// A data item of `kind`, laid out as [`text_item`].
+fn data_item(kind: u32, title: &str) -> Vec<u8> {
     let payload = b"HELLO";
     let size = 0x140 + payload.len();
     let mut b = vec![0u8; size];
@@ -145,7 +150,7 @@ fn text_item(title: &str) -> Vec<u8> {
     b[0x34..0x38].copy_from_slice(&(size as u32).to_le_bytes());
     b[0x38..0x3C].copy_from_slice(&(size as u32).to_le_bytes());
     b[0x40..0x44].copy_from_slice(&0x0001_0000u32.to_le_bytes());
-    b[0x48..0x4C].copy_from_slice(&4u32.to_le_bytes());
+    b[0x48..0x4C].copy_from_slice(&kind.to_le_bytes());
     b[0x60..0x60 + title.len()].copy_from_slice(title.as_bytes());
     b[0x120..0x124].copy_from_slice(&0x140u32.to_le_bytes());
     b[0x124..0x128].copy_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -390,6 +395,51 @@ fn a_good_terminal_card_holds_in_json() {
         ]
     );
     assert_eq!(result_line(&out)["chain"], "terminal");
+}
+
+#[test]
+fn a_terminal_card_with_a_tape_folder_holds_in_json() {
+    let d = Scratch::new("term-tape");
+    let img = card(&[
+        ("RETROS.IMG", boot(5, 0x8000, v(0, 1, 0))),
+        ("ROBCO/MFBOOT.SYS", boot(4, 0x20_0000, v(0, 1, 0))),
+        ("ROBCO/UOS.SYS", boot(0, 0x40_0000, v(0, 1, 0))),
+        ("ROBCO/VERSIONS.TXT", versions_txt().into_bytes()),
+        ("UOS/HOLO/STORY.HTP", text_item("Story")),
+        ("UOS/HOLO/LOGS/DAY1.HTP", text_item("Day one")),
+        ("UOS/HOLO/LOGS/DAY2.HTP", text_item("Day two")),
+        ("UOS/HOLO/LOGS/TAPE.HTP", data_item(5, "Overseer logs")),
+    ]);
+    let c = d.put("robco-terminal.img", &img);
+    let out = robco(&["card", "check", &c, "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        shape(&out),
+        [
+            row("layout", "", "held"),
+            row("chain", "", "held"),
+            row("image", "/RETROS.IMG", "held"),
+            row("image", "/ROBCO/MFBOOT.SYS", "held"),
+            row("image", "/ROBCO/UOS.SYS", "held"),
+            row("image", "/UOS/HOLO/STORY.HTP", "held"),
+            row("image", "/UOS/HOLO/LOGS/DAY1.HTP", "held"),
+            row("image", "/UOS/HOLO/LOGS/DAY2.HTP", "held"),
+            row("image", "/UOS/HOLO/LOGS/TAPE.HTP", "held"),
+            row("item", "/UOS/HOLO/STORY.HTP", "held"),
+            row("item", "/UOS/HOLO/LOGS/DAY1.HTP", "held"),
+            row("item", "/UOS/HOLO/LOGS/DAY2.HTP", "held"),
+            row("item", "/UOS/HOLO/LOGS/TAPE.HTP", "held"),
+            row("firmware", "", "held"),
+        ]
+    );
+    let label = lines(&out)
+        .into_iter()
+        .find(|l| l["check"] == "item" && l["subject"] == "/UOS/HOLO/LOGS/TAPE.HTP")
+        .unwrap();
+    assert_eq!(
+        label["detail"],
+        "kind label, title \"Overseer logs\", no icon"
+    );
 }
 
 #[test]

@@ -170,7 +170,7 @@ A refusal is one of three kinds. `NotJson` breaks rule 1. `KeyTwice` breaks rule
 | `layout` | The MBR, read in Rust, a partition of at least the sectors its FAT32 volume states, and a volume that mounts and lists |
 | `chain` | `/RETROS.IMG` or `/PIPOS.IMG`, exactly one |
 | `image` | Each file of the chain's table, validated by `rimg_validate` with the magic, subtype and slot of its row |
-| `item` | Each `.HTP` file: its kind, the title and whether it has an icon. A title that breaks the META rules fails |
+| `item` | Each `.HTP` file of the item folder: its kind, the title and whether it has an icon. A title that breaks the META rules fails |
 | `firmware` | No `bootcode.bin`, `start.elf` or `fixup.dat` in any folder or case |
 | `manifest` | `suite::parse` of the manifest |
 | `version` | The `image_version` of each image against the manifest's version of the repository that builds it |
@@ -178,6 +178,8 @@ A refusal is one of three kinds. `NotJson` breaks rule 1. `KeyTwice` breaks rule
 | `sums` | One line for the card's file name, with the card's SHA-256 |
 
 Every check runs, also after another failed. A check that an earlier failure blocks is `not run`. Bytes that are no card fail `layout`. The module mounts a copy, so the card's bytes never change. It reads no file and runs no command: the caller reads the files and passes the bytes. `robco card check` uses it.
+
+On a terminal card the module reads the `.HTP` files right inside `/UOS/HOLO`, then those right inside each tape folder of `/UOS/HOLO`, by "Stored tapes of a terminal" in [IMAGE_FORMAT.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/IMAGE_FORMAT.md). A tape folder has a name of 1 to 8 characters from `A-Z`, `0-9`, `_` and `-`, in any case, starting with a letter or a digit. It allows kind 4, and kind 5 only in `TAPE.HTP`. The tape folders come in the order of the bytes of their names. A folder inside a tape folder, or one of another name, gets no line. `/PIPBOY/HOLO` stays flat.
 
 A data item, kinds 2 to 5, is validated by the library with no slot, so the library runs every step on it, the data block and the ABI major included. The module holds no offset of the data block and no ABI number of its own.
 
