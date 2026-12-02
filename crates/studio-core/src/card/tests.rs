@@ -1180,3 +1180,25 @@ fn an_empty_title_holds_item() {
     assert_eq!(item.state, State::Held);
     assert_eq!(item.detail, "kind audio, title \"\", no icon");
 }
+
+#[test]
+fn each_item_line_names_its_own_kind_title_and_icon() {
+    let files = with(
+        with(
+            pipboy_files(),
+            "PIPBOY/HOLO/A.HTP",
+            Some(data_item(4, "Alpha", true)),
+        ),
+        "PIPBOY/HOLO/B.HTP",
+        Some(program(1, "Beta")),
+    );
+    let r = run(&card(&files));
+    assert_eq!(
+        find(&r, Check::Item, "/PIPBOY/HOLO/A.HTP").detail,
+        "kind text, title \"Alpha\", icon"
+    );
+    assert_eq!(
+        find(&r, Check::Item, "/PIPBOY/HOLO/B.HTP").detail,
+        "kind utility, title \"Beta\", no icon"
+    );
+}

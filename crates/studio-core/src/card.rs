@@ -185,7 +185,8 @@ impl Report {
 /// file. It returns every verdict, in the order of the spec's table: a
 /// check runs also after another failed, and a check that an earlier
 /// failure blocks is `not run`. Bytes that are no card at all fail
-/// `layout`. The function never changes `card`: it mounts a copy.
+/// `layout`. The function never changes `card`: it mounts a copy. So it
+/// needs memory for one more copy of the card, plus the largest file on it.
 ///
 /// With `manifest`, a suite manifest, it adds the checks `manifest`,
 /// `version` and `commits`. With `sums`, the text of a `SHA256SUMS` file
@@ -434,7 +435,7 @@ fn version(f: &CardFile, manifest: Option<&crate::suite::Manifest>) -> Option<Ve
             "manifest failed",
         ));
     };
-    let (true, Some(h)) = (f.held(), f.header) else {
+    let (true, Some(sealed)) = (f.held(), f.sealed) else {
         return Some(Verdict::new(
             Check::Version,
             subject,
@@ -442,7 +443,6 @@ fn version(f: &CardFile, manifest: Option<&crate::suite::Manifest>) -> Option<Ve
             "the image line did not hold",
         ));
     };
-    let sealed = h.image_version;
     let res = match m.entry(row.built_by) {
         Some(e) if e.version.image_version() == sealed => Ok(String::new()),
         Some(e) => Err(format!(
@@ -604,14 +604,27 @@ enum What {
     Item(&'static Folder),
 }
 
-/// One file of the card's chain and its `image` verdict.
+/// One file of the card's chain and its `image` verdict. It keeps only
+/// what a later check reads, never the bytes of the file.
 struct CardFile {
     what: What,
-    /// The bytes of the file, when it was read.
-    bytes: Option<Vec<u8>>,
-    /// The header, when the library passed every validation step.
-    header: Option<studio_sys::RimgHeader>,
+    /// The sealed `image_version`, when the library passed every
+    /// validation step. The check `version` reads it.
+    sealed: Option<u32>,
+    /// The kind, title and icon of an item whose `image` line held. The
+    /// check `item` reads it.
+    meta: Option<ItemMeta>,
     verdict: Verdict,
+}
+
+/// What the check `item` says of an item.
+struct ItemMeta {
+    /// The kind by name, or by number when it is unknown.
+    kind: String,
+    /// The META title, or why it breaks the META rules.
+    title: Result<String, String>,
+    /// Whether one of the 128 icon bytes is not 0.
+    icon: bool,
 }
 
 impl CardFile {
@@ -640,8 +653,8 @@ fn images(copy: &mut [u8], entries: &[CardEntry], chain: Chain) -> Vec<CardFile>
             if row.required {
                 out.push(CardFile {
                     what: What::Image(row),
-                    bytes: None,
-                    header: None,
+                    sealed: None,
+                    meta: None,
                     verdict: Verdict::new(
                         Check::Image,
                         subject,
@@ -685,15 +698,16 @@ fn is_item_of(path: &str, folder: &str) -> bool {
             .is_some_and(|x| x.eq_ignore_ascii_case(".HTP"))
 }
 
-/// Reads one file and validates it by its row or folder.
+/// Reads one file and validates it by its row or folder. The bytes of the
+/// file are dropped on return, once the verdict and the metadata are made.
 fn read_and_validate(copy: &mut [u8], entry: &CardEntry, subject: String, what: What) -> CardFile {
     let bytes = match studio_sys::card_file(copy, &entry.path) {
         Ok(b) => b,
         Err(e) => {
             return CardFile {
                 what,
-                bytes: None,
-                header: None,
+                sealed: None,
+                meta: None,
                 verdict: Verdict::new(
                     Check::Image,
                     subject,
@@ -704,11 +718,16 @@ fn read_and_validate(copy: &mut [u8], entry: &CardEntry, subject: String, what: 
         }
     };
     let (header, res) = validate(&bytes, entry.size, &what);
+    let verdict = Verdict::of(Check::Image, subject, res);
+    let meta = match what {
+        What::Item(_) if verdict.state == State::Held => Some(item_meta(&bytes)),
+        _ => None,
+    };
     CardFile {
         what,
-        bytes: Some(bytes),
-        header,
-        verdict: Verdict::of(Check::Image, subject, res),
+        sealed: header.map(|h| h.image_version),
+        meta,
+        verdict,
     }
 }
 
@@ -717,15 +736,12 @@ fn read_and_validate(copy: &mut [u8], entry: &CardEntry, subject: String, what: 
 const KIND_NAMES: [&str; 6] = ["game", "utility", "data", "audio", "text", "label"];
 
 /// The `item` verdict of a card file, or `None` when it is no item.
-/// The META block is read here in Rust, by the spec's META table: the
-/// title at file offset `0x60`, 64 bytes NUL-padded, and the icon at
-/// `0xA0`, 128 bytes. The library has no call that gives either.
 fn item(f: &CardFile) -> Option<Verdict> {
     let What::Item(_) = f.what else {
         return None;
     };
     let subject = f.verdict.subject.clone();
-    let (true, Some(bytes)) = (f.held(), f.bytes.as_deref()) else {
+    let (true, Some(m)) = (f.held(), f.meta.as_ref()) else {
         return Some(Verdict::new(
             Check::Item,
             subject,
@@ -733,22 +749,34 @@ fn item(f: &CardFile) -> Option<Verdict> {
             "the image line failed",
         ));
     };
+    let res = m.title.clone().map(|title| {
+        format!(
+            "kind {}, title {title:?}, {}",
+            m.kind,
+            if m.icon { "icon" } else { "no icon" }
+        )
+    });
+    Some(Verdict::of(Check::Item, subject, res))
+}
+
+/// The kind, title and icon of an item. The META block is read here in
+/// Rust, by the spec's META table: the title at file offset `0x60`, 64
+/// bytes NUL-padded, and the icon at `0xA0`, 128 bytes. The library has no
+/// call that gives either.
+fn item_meta(bytes: &[u8]) -> ItemMeta {
     let kind = match raw_subtype(bytes) {
         Some(k) => KIND_NAMES
             .get(k as usize)
             .map_or_else(|| k.to_string(), |n| (*n).to_string()),
         None => "unknown".into(),
     };
-    let icon = bytes
-        .get(0xA0..0x120)
-        .is_some_and(|i| i.iter().any(|b| *b != 0));
-    let res = meta_title(bytes.get(0x60..0xA0).unwrap_or_default()).map(|title| {
-        format!(
-            "kind {kind}, title {title:?}, {}",
-            if icon { "icon" } else { "no icon" }
-        )
-    });
-    Some(Verdict::of(Check::Item, subject, res))
+    ItemMeta {
+        kind,
+        title: meta_title(bytes.get(0x60..0xA0).unwrap_or_default()),
+        icon: bytes
+            .get(0xA0..0x120)
+            .is_some_and(|i| i.iter().any(|b| *b != 0)),
+    }
 }
 
 /// The META title of `field`, its 64 bytes, by the spec's META table:
