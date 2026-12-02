@@ -311,10 +311,27 @@ fn a_missing_compiler_is_tool_program() {
     };
     let f = Fixture::new("no-program");
     f.older_tape();
-    f.index(&fs::read(pkg).unwrap(), &empty_tool_zip(), "");
+    let pkg = fs::read(pkg).unwrap();
+    target_abi_of(&f, &pkg);
+    f.index(&pkg, &empty_tool_zip(), "");
     let o = f.robco(&["build", "--index", "../index.json", "--json"]);
     assert_eq!(failure(&o), ("tool: program".to_owned(), 4));
     assert!(!f.tape().exists());
+}
+
+/// Writes the manifest with the ABI of the real package `pkg` as its
+/// target, so the package resolves whatever minor it has.
+fn target_abi_of(f: &Fixture, pkg: &[u8]) -> String {
+    let abi = sdk_json_of(pkg)["abi"].as_str().unwrap().to_owned();
+    let m = MANIFEST.replace("abi = \"1.4\"", &format!("abi = \"{abi}\""));
+    f.put("proj/robco.toml", m.as_bytes());
+    abi
+}
+
+/// `MAJOR.MINOR` as the header holds it.
+fn abi_word(abi: &str) -> u32 {
+    let (major, minor) = abi.split_once('.').unwrap();
+    (major.parse::<u32>().unwrap() << 16) | minor.parse::<u32>().unwrap()
 }
 
 fn skip(name: &str) {
@@ -331,7 +348,7 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 
 /// Checks the header against the table of "What a holotape build
 /// produces", reading the bytes itself.
-fn check_header(tape: &[u8]) {
+fn check_header(tape: &[u8], abi: u32) {
     // The header starts after the 32-byte branch stub.
     const H: usize = 0x20;
     assert_eq!(&tape[H..H + 8], b"ROBCO78\0", "magic");
@@ -340,11 +357,7 @@ fn check_header(tape: &[u8]) {
     assert_eq!(u32_at(tape, H + 20) as usize, tape.len(), "file_size");
     let mem = u32_at(tape, H + 24) as usize;
     assert!(mem >= tape.len(), "mem_size {mem} holds the file");
-    assert_eq!(
-        u32_at(tape, H + 32),
-        0x0001_0004,
-        "abi_version of target.abi"
-    );
+    assert_eq!(u32_at(tape, H + 32), abi, "abi_version of target.abi");
     assert_eq!(
         u32_at(tape, H + 36),
         (1 << 16) | (2 << 8) | 3,
@@ -387,6 +400,7 @@ fn build_a_tape_from_a_fixture_index() {
     let sdk = sdk_json_of(&pkg);
     let gcc_version = sdk["tools"][0]["version"].as_str().unwrap().to_owned();
     let f = Fixture::new("full");
+    let abi = target_abi_of(&f, &pkg);
     f.index(&pkg, &fs::read(gcc).unwrap(), &root);
     f.older_tape();
 
@@ -424,7 +438,7 @@ fn build_a_tape_from_a_fixture_index() {
     assert_eq!(steps(&o), want);
 
     let tape = fs::read(f.tape()).unwrap();
-    check_header(&tape);
+    check_header(&tape, abi_word(&abi));
     let result = lines(&o).pop().unwrap();
     assert_eq!(
         result,
@@ -432,7 +446,7 @@ fn build_a_tape_from_a_fixture_index() {
             "v": 1, "kind": "result", "command": "build", "ok": true, "exit": 0,
             "tape": "build/TINY.HTP", "elf": "build/TINY.elf",
             "size": tape.len(), "sha256": sha256_hex(&tape),
-            "abi": "1.4", "gcc": gcc_version, "sources": ["src/main.c"]
+            "abi": abi, "gcc": gcc_version, "sources": ["src/main.c"]
         })
     );
     assert!(f.proj().join("build/TINY.elf").is_file());
