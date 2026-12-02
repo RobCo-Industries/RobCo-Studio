@@ -223,7 +223,7 @@ fn find<'a>(r: &'a Report, check: Check, subject: &str) -> &'a Verdict {
 }
 
 fn run(img: &[u8]) -> Report {
-    check(img, None)
+    check(img, None, None)
 }
 
 /// The path the tests give a manifest.
@@ -236,6 +236,7 @@ fn run_m(img: &[u8], manifest: &str) -> Report {
             name: MANIFEST,
             bytes: manifest.as_bytes(),
         }),
+        None,
     )
 }
 
@@ -887,4 +888,119 @@ fn without_a_chain_commits_gives_one_line_not_run() {
         &manifest_json(),
     );
     assert_eq!(lines(&r, Check::Commits), [(String::new(), State::NotRun)]);
+}
+
+/// The name the tests give a card file.
+const CARD: &str = "robco-pipboy.img";
+
+fn run_s(img: &[u8], sums: &str) -> Report {
+    check(
+        img,
+        None,
+        Some(Named {
+            name: CARD,
+            bytes: sums.as_bytes(),
+        }),
+    )
+}
+
+/// The SHA-256 of `bytes` in lower case hex.
+fn sha(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[test]
+fn a_sums_line_with_the_right_sum_holds_sums() {
+    let img = card(&pipboy_files());
+    let other = "0".repeat(64);
+    let sums = format!("{other}  VERSIONS.txt\n{}  {CARD}\n", sha(&img));
+    let r = run_s(&img, &sums);
+    assert_eq!(lines(&r, Check::Sums), held(&[CARD]));
+    assert_eq!(r.verdicts.last().unwrap().check, Check::Sums);
+    assert!(lines(&r, Check::Manifest).is_empty());
+}
+
+#[test]
+fn a_sums_text_with_no_line_for_the_card_fails_sums() {
+    let img = card(&pipboy_files());
+    let sums = format!("{}  robco-terminal.img\n", sha(&img));
+    let v = find(&run_s(&img, &sums), Check::Sums, CARD).clone();
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(v.detail, "the sums file has 0 lines for robco-pipboy.img");
+}
+
+#[test]
+fn a_sums_text_with_two_lines_for_the_card_fails_sums() {
+    let img = card(&pipboy_files());
+    let line = format!("{}  {CARD}\n", sha(&img));
+    let v = find(&run_s(&img, &line.repeat(2)), Check::Sums, CARD).clone();
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(v.detail, "the sums file has 2 lines for robco-pipboy.img");
+}
+
+#[test]
+fn a_wrong_sum_fails_sums() {
+    let img = card(&pipboy_files());
+    let wrong = "a".repeat(64);
+    let v = find(
+        &run_s(&img, &format!("{wrong}  {CARD}\n")),
+        Check::Sums,
+        CARD,
+    )
+    .clone();
+    assert_eq!(v.state, State::Failed);
+    assert!(
+        v.detail
+            .starts_with(&format!("the card has SHA-256 {}", sha(&img))),
+        "{}",
+        v.detail
+    );
+}
+
+#[test]
+fn sums_run_also_when_the_card_is_no_card() {
+    let img = b"no card".to_vec();
+    let r = run_s(&img, &format!("{}  {CARD}\n", sha(&img)));
+    assert_eq!(find(&r, Check::Sums, CARD).state, State::Held);
+    assert_eq!(find(&r, Check::Layout, "").state, State::Failed);
+}
+
+#[test]
+fn every_check_holds_on_good_cards_in_the_order_of_the_table() {
+    for (files, chain) in [
+        (terminal_files(), Chain::Terminal),
+        (pipboy_files(), Chain::Pipboy),
+    ] {
+        let img = card(&files);
+        let before = img.clone();
+        let sums = format!("{}  {CARD}\n", sha(&img));
+        let m = manifest_json();
+        let r = check(
+            &img,
+            Some(Named {
+                name: MANIFEST,
+                bytes: m.as_bytes(),
+            }),
+            Some(Named {
+                name: CARD,
+                bytes: sums.as_bytes(),
+            }),
+        );
+        assert!(img == before, "check changed the card");
+        assert_eq!(r.chain, Some(chain));
+        assert_eq!(r.count(State::Held), r.verdicts.len(), "{r:#?}");
+        let order: Vec<usize> = r
+            .verdicts
+            .iter()
+            .map(|v| Check::ALL.iter().position(|c| *c == v.check).unwrap())
+            .collect();
+        assert!(order.is_sorted(), "{order:?}");
+        let mut seen: Vec<Check> = r.verdicts.iter().map(|v| v.check).collect();
+        seen.dedup();
+        assert_eq!(seen, Check::ALL);
+    }
 }

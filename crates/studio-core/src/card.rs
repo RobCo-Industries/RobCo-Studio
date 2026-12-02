@@ -186,7 +186,11 @@ impl Report {
 /// check runs also after another failed, and a check that an earlier
 /// failure blocks is `not run`. Bytes that are no card at all fail
 /// `layout`. The function never changes `card`: it mounts a copy.
-pub fn check(card: &[u8], manifest: Option<Named<'_>>) -> Report {
+///
+/// With `manifest`, a suite manifest, it adds the checks `manifest`,
+/// `version` and `commits`. With `sums`, the text of a `SHA256SUMS` file
+/// named by the card's file name, it adds the check `sums`.
+pub fn check(card: &[u8], manifest: Option<Named<'_>>, sums: Option<Named<'_>>) -> Report {
     let mut copy = card.to_vec();
     let mut out = Vec::new();
     let entries = match layout(&mut copy) {
@@ -257,6 +261,9 @@ pub fn check(card: &[u8], manifest: Option<Named<'_>>) -> Report {
             ),
         });
     }
+    if let Some(sm) = sums {
+        out.push(Verdict::of(Check::Sums, sm.name, sum(card, sm)));
+    }
     Report {
         chain,
         verdicts: out,
@@ -267,6 +274,8 @@ pub fn check(card: &[u8], manifest: Option<Named<'_>>) -> Report {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Named<'a> {
     /// For a manifest, the path of the file, the subject of `manifest`.
+    /// For a sums file, the last component of the path of the card: the
+    /// name its line must give, and the subject of `sums`.
     pub name: &'a str,
     /// The bytes of the file.
     pub bytes: &'a [u8],
@@ -287,6 +296,38 @@ fn refusal(r: &crate::suite::Refusal) -> String {
             )
         }
         Refusal::NotJson(_) | Refusal::KeyTwice(_) => r.to_string().replace('\n', " "),
+    }
+}
+
+/// Checks the card against a sums file: exactly one line for the card's
+/// file name, and its SHA-256 equals the SHA-256 of `card`. A line is
+/// `HASH  NAME`, as `sha256sum` writes it. Other lines are not judged.
+fn sum(card: &[u8], sums: Named<'_>) -> Result<String, String> {
+    use sha2::Digest;
+    let text = String::from_utf8_lossy(sums.bytes);
+    let want: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.split_once("  "))
+        .filter(|(_, name)| *name == sums.name)
+        .map(|(hash, _)| hash)
+        .collect();
+    let [want] = want.as_slice() else {
+        return Err(format!(
+            "the sums file has {} lines for {}",
+            want.len(),
+            sums.name
+        ));
+    };
+    let got: String = sha2::Sha256::digest(card)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if got == *want {
+        Ok(String::new())
+    } else {
+        Err(format!(
+            "the card has SHA-256 {got}, the sums file says {want}"
+        ))
     }
 }
 
