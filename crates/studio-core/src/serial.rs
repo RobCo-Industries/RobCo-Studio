@@ -312,10 +312,9 @@ const AT_RC: &[u8] = b"@RC ";
 /// Sorts a whole line, by "When a run is over". The table is read from
 /// the top: a runner line first, then a kernel marker, then text.
 ///
-/// Two readings of the spec. A line whose marker has the stage `runner`
-/// and that is no exact runner line is text, whatever comes before its
-/// first `@RC `. A `done result=config` line with a key is no runner
-/// line, so it is text.
+/// A line whose marker has the stage `runner` and that is no runner line
+/// is text, wherever its first `@RC ` starts. One reading of the spec: a
+/// `done result=config` line with a key is no runner line, so it is text.
 pub fn kind(line: &[u8]) -> Kind<'_> {
     if let Some(runner) = runner_line(line) {
         return Kind::Runner(runner);
