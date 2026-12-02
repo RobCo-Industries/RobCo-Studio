@@ -176,6 +176,31 @@ A data item, kinds 2 to 5, is validated by the library with no slot, so the libr
 
 The title and the icon of an item and the `subtype` of an image that failed are read in Rust too, since the library gives the header only to an image that passed. The library lists each file by its stored name, the long one when there is one, and gives its 8.3 short name beside it. `firmware` compares both, since the first boot stage reads its files by short name.
 
+#### bootcheck
+
+`bootcheck` judges the boot of a card from the lines of its PL011, by "robco card boot" of [STUDIO_CLI.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/STUDIO_CLI.md#robco-card-boot) and "Serial markers", "Events" and "Console input a tool may rely on" of [BOOT_PROTOCOL.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/BOOT_PROTOCOL.md). A `Judge` is made for a chain, with or without the input exchanges. It takes the lines one by one, as `serial` gives them, and for each says what bytes to send and whether the boot ended. `finish` takes how the caller ended the boot and gives a `Judgement`: one `Verdict` per check and subject, in the order of the spec's table, and the `Case` of "What ends a boot". `not_started` gives the verdicts of a boot that a failed card check stopped. The verdicts use the check, state and chain types of `card`, so one command prints both kinds the same way.
+
+| Check | What it follows |
+|---|---|
+| `stage` | Each stage of the chain: its first marker is `boot`, no line of the stage before it comes after that, and `bootagent` and `uos` print `handoff trusted=1` |
+| `end` | `@RC stage=uos ev=ready screen=login`, or the line `deitrix: ready` |
+| `marker` | Each marker whose event is a row of the Events table comes from a stage that the row names |
+| `clean` | No `error`, `panic`, `exception`, `shell`, `halt` or `rom_kill`, but the `shell` of the BIOS exchange |
+| `input` | The key window of RETROS-BIOS, a refused login of UOS and the mode selector of Pip-OS, each a small state machine |
+
+The Events table is data in the code, with the three rows that other images may print too. A test reads the table out of the pinned spec, with its line ends made LF, and compares. The module sorts lines with `serial::kind`, so a runner line, or a line whose marker names `stage=runner`, is text, and any other line that holds `@RC ` is a marker, also when a ROM or a tape printed it. It opens no port, starts nothing and has no clock. Its tests run on two serial logs of real boots, one per chain, and on lines changed from them. No real log holds an input exchange yet: the lines of those tests follow the spec's text.
+
+The spec leaves some points open. The module reads them so:
+
+| Point | Reading |
+|---|---|
+| A stage that printed a marker and no `handoff trusted=1` when the boot ends early | `stage` fails |
+| A `handoff` after the first | Ignored |
+| The BIOS exchange after `shell_cmd name=continue rc=0` | It holds there. The load lines that follow are the other checks' matter. |
+| An exchange that did not end, or did not begin, when the last line of the chain came | It fails, since no check but an `input` line of "Exchanges that do not run" is `not run` after that line |
+| A screen dump of any image | A `screen` marker with a `cx` key |
+| A `ready` of `uos` after the first | Ignored |
+
 ### studio-net
 
 The `https` transport. It implements `studio-core`'s `Transport` trait, so the installer still counts, hashes and bounds every byte and decides every error code. It is a crate of its own so that the TLS stack stays out of `studio-core`, and out of any program that downloads nothing. It is a small HTTP/1.1 client over `rustls`, so each rule below is in one file, `crates/studio-net/src/lib.rs`:
