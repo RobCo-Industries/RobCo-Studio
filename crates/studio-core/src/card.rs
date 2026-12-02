@@ -465,6 +465,9 @@ const ROBCO78: [u8; 8] = *b"ROBCO78\0";
 /// The ABI major of a data item, by the spec's table of magics. The
 /// library checks every other image against its own major for the magic:
 /// the pinned one takes 1 for `ROM1` and `ROBCO78`, where the spec says 2.
+/// This number must follow the library's: the `ROBCO78` entry of
+/// `abi_majors` in RobCo-Core's `src/lib/rimg.c`. `studio-sys` does not
+/// give that table, so the number is written here. Change both together.
 const DATA_ABI_MAJOR: u32 = 2;
 /// `RIMG_E_BOUNDS`, the code of validation step 4.
 const RC_BOUNDS: i32 = 6;
@@ -826,7 +829,9 @@ fn validate(
         magic: Some(magic),
         slot_base: slot.0,
         slot_size: slot.1,
-        // 0: the library's own major for the magic.
+        // 0 is on purpose: the library judges the image by its own major
+        // for the magic. The tool is right for the cards of the library it
+        // pins, so a new major comes with a new pin, not a number here.
         abi_major: 0,
         file_size: fat_size,
     };
