@@ -226,6 +226,10 @@ pub fn check(card: &[u8]) -> Report {
         None => out.push(Verdict::not_run(Check::Item, "chain did not hold")),
         Some(fs) => out.extend(fs.iter().filter_map(item)),
     }
+    out.push(match &entries {
+        None => Verdict::not_run(Check::Firmware, "layout failed"),
+        Some(e) => Verdict::of(Check::Firmware, "", firmware(e)),
+    });
     Report {
         chain,
         verdicts: out,
@@ -632,6 +636,31 @@ fn validate(
     match res {
         Ok(h) => (h, Ok(String::new())),
         Err((_, name)) => (None, Err(name)),
+    }
+}
+
+/// The firmware files a released card must not hold: the names of the
+/// `FILES` line of RobCo-Core's `tools/fetch_firmware.sh`.
+const FIRMWARE: [&str; 3] = ["bootcode.bin", "start.elf", "fixup.dat"];
+
+/// Fails when a file in any folder has a firmware name, in any case.
+/// The library lists each file by the name it stores, the long name when
+/// there is one, so a short name that differs from its long name is not
+/// seen.
+fn firmware(entries: &[CardEntry]) -> Result<String, String> {
+    let found: Vec<String> = entries
+        .iter()
+        .filter(|e| !e.is_dir)
+        .filter(|e| {
+            let name = e.path.rsplit('/').next().unwrap_or_default();
+            FIRMWARE.iter().any(|f| f.eq_ignore_ascii_case(name))
+        })
+        .map(|e| format!("/{}", e.path))
+        .collect();
+    if found.is_empty() {
+        Ok(String::new())
+    } else {
+        Err(format!("the card holds firmware: {}", found.join(", ")))
     }
 }
 

@@ -424,7 +424,7 @@ fn a_file_the_table_does_not_know_is_no_fault() {
 /// verdict of `subject`, after checking that every other check reports.
 fn image_fault(path: &str, data: Option<Vec<u8>>, subject: &str) -> Verdict {
     let r = run(&card(&with(terminal_files(), path, data)));
-    for c in [Check::Layout, Check::Chain, Check::Item] {
+    for c in [Check::Layout, Check::Chain, Check::Item, Check::Firmware] {
         assert!(r.verdicts.iter().any(|v| v.check == c), "{c} is missing");
     }
     let v = find(&r, Check::Image, subject).clone();
@@ -626,4 +626,35 @@ fn each_fault_of_a_data_item_fails_its_step() {
         let v = image_fault("UOS/HOLO/NOTE.HTP", Some(item), "/UOS/HOLO/NOTE.HTP");
         assert_eq!(v.detail, want);
     }
+}
+
+#[test]
+fn a_good_card_holds_firmware() {
+    let r = run(&card(&pipboy_files()));
+    assert_eq!(lines(&r, Check::Firmware), held(&[""]));
+}
+
+#[test]
+fn a_firmware_file_in_any_folder_and_case_fails_firmware() {
+    for path in ["bootcode.bin", "START.ELF", "PIPBOY/HOLO/Fixup.Dat"] {
+        let files = with(pipboy_files(), path, Some(b"fw".to_vec()));
+        let r = run(&card(&files));
+        let v = find(&r, Check::Firmware, "");
+        assert_eq!(v.state, State::Failed, "{path}");
+        assert!(v.detail.contains(&format!("/{path}")), "{}", v.detail);
+        assert_eq!(find(&r, Check::Chain, "").state, State::Held);
+    }
+}
+
+#[test]
+fn a_firmware_folder_is_no_firmware_file() {
+    let files = with(pipboy_files(), "START.ELF/X.TXT", Some(b"x".to_vec()));
+    let r = run(&card(&files));
+    assert_eq!(find(&r, Check::Firmware, "").state, State::Held);
+}
+
+#[test]
+fn without_a_layout_firmware_is_not_run() {
+    let r = run(b"no card");
+    assert_eq!(find(&r, Check::Firmware, "").state, State::NotRun);
 }
