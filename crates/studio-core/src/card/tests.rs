@@ -682,6 +682,212 @@ fn items_come_sorted_by_the_bytes_of_their_names() {
     );
 }
 
+/// A good terminal card with `extra` files added, paths without the
+/// first `/`.
+fn terminal_with(extra: Vec<(&str, Vec<u8>)>) -> Report {
+    let mut files = terminal_files();
+    for (path, data) in extra {
+        files = with(files, path, Some(data));
+    }
+    run(&card(&files))
+}
+
+/// The subjects of the lines of `check`, in order.
+fn subjects(r: &Report, check: Check) -> Vec<String> {
+    lines(r, check).into_iter().map(|l| l.0).collect()
+}
+
+#[test]
+fn a_tape_folder_with_a_label_and_two_texts_holds_after_the_loose_files() {
+    let r = terminal_with(vec![
+        (
+            "UOS/HOLO/LOGS/TAPE.HTP",
+            data_item(5, "Overseer logs", false),
+        ),
+        ("UOS/HOLO/LOGS/DAY2.HTP", data_item(4, "Day two", false)),
+        ("UOS/HOLO/LOGS/DAY1.HTP", data_item(4, "Day one", false)),
+    ]);
+    let tape = [
+        "/UOS/HOLO/NOTE.HTP",
+        "/UOS/HOLO/LOGS/DAY1.HTP",
+        "/UOS/HOLO/LOGS/DAY2.HTP",
+        "/UOS/HOLO/LOGS/TAPE.HTP",
+    ];
+    let mut images = vec!["/RETROS.IMG", "/ROBCO/MFBOOT.SYS", "/ROBCO/UOS.SYS"];
+    images.extend(tape);
+    assert_eq!(lines(&r, Check::Image), held(&images));
+    assert_eq!(lines(&r, Check::Item), held(&tape));
+    assert_eq!(
+        find(&r, Check::Item, "/UOS/HOLO/LOGS/TAPE.HTP").detail,
+        "kind label, title \"Overseer logs\", no icon"
+    );
+    assert_eq!(
+        find(&r, Check::Item, "/UOS/HOLO/LOGS/DAY1.HTP").detail,
+        "kind text, title \"Day one\", no icon"
+    );
+}
+
+#[test]
+fn a_program_audio_or_data_kind_in_a_tape_folder_fails_bounds() {
+    for kind in [0u32, 1, 2, 3] {
+        let item = if kind < 2 {
+            program(i64::from(kind), "P")
+        } else {
+            data_item(kind, "D", false)
+        };
+        let r = terminal_with(vec![("UOS/HOLO/LOGS/DAY1.HTP", item)]);
+        let v = find(&r, Check::Image, "/UOS/HOLO/LOGS/DAY1.HTP");
+        assert_eq!(v.state, State::Failed);
+        assert_eq!(
+            v.detail,
+            format!("bounds: kind {kind} is not allowed in /UOS/HOLO/LOGS")
+        );
+        let i = find(&r, Check::Item, "/UOS/HOLO/LOGS/DAY1.HTP");
+        assert_eq!(i.state, State::NotRun);
+    }
+}
+
+#[test]
+fn a_label_in_a_tape_folder_holds_only_as_tape_htp() {
+    let r = terminal_with(vec![("UOS/HOLO/LOGS/COVER.HTP", data_item(5, "L", false))]);
+    let v = find(&r, Check::Image, "/UOS/HOLO/LOGS/COVER.HTP");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(v.detail, "bounds: kind 5 is not allowed in /UOS/HOLO/LOGS");
+    let r = terminal_with(vec![("UOS/HOLO/LOGS/tape.htp", data_item(5, "L", false))]);
+    assert_eq!(
+        find(&r, Check::Image, "/UOS/HOLO/LOGS/tape.htp").state,
+        State::Held
+    );
+    assert_eq!(
+        find(&r, Check::Item, "/UOS/HOLO/LOGS/tape.htp").state,
+        State::Held
+    );
+}
+
+#[test]
+fn a_text_named_tape_htp_in_a_tape_folder_holds() {
+    let r = terminal_with(vec![("UOS/HOLO/LOGS/TAPE.HTP", data_item(4, "T", false))]);
+    let i = find(&r, Check::Item, "/UOS/HOLO/LOGS/TAPE.HTP");
+    assert_eq!(i.state, State::Held);
+    assert_eq!(i.detail, "kind text, title \"T\", no icon");
+}
+
+#[test]
+fn an_unknown_kind_in_a_tape_folder_passes_steps_1_to_3() {
+    let r = terminal_with(vec![("UOS/HOLO/LOGS/NEW.HTP", data_item(9, "New", false))]);
+    let v = find(&r, Check::Image, "/UOS/HOLO/LOGS/NEW.HTP");
+    assert_eq!(v.state, State::Held);
+    assert_eq!(v.detail, "kind 9 is unknown: steps 1 to 3 alone");
+    assert_eq!(
+        find(&r, Check::Item, "/UOS/HOLO/LOGS/NEW.HTP").detail,
+        "kind 9, title \"New\", no icon"
+    );
+}
+
+#[test]
+fn a_file_two_folders_down_gets_no_line() {
+    let r = terminal_with(vec![
+        ("UOS/HOLO/LOGS/DAY1.HTP", data_item(4, "Day one", false)),
+        ("UOS/HOLO/LOGS/OLD/DAY0.HTP", data_item(0, "Bad", false)),
+    ]);
+    assert_eq!(
+        subjects(&r, Check::Image)[3..],
+        ["/UOS/HOLO/NOTE.HTP", "/UOS/HOLO/LOGS/DAY1.HTP"]
+    );
+    assert!(r.verdicts.iter().all(|v| v.state == State::Held), "{r:#?}");
+}
+
+#[test]
+fn a_folder_whose_name_breaks_the_rule_gets_no_lines() {
+    for dir in ["LOGS.D", "NINECHARS", "LO$S"] {
+        let path = format!("UOS/HOLO/{dir}/DAY1.HTP");
+        let r = terminal_with(vec![(&path, data_item(0, "Bad", false))]);
+        assert_eq!(
+            subjects(&r, Check::Item),
+            ["/UOS/HOLO/NOTE.HTP"],
+            "folder {dir}"
+        );
+        assert!(r.verdicts.iter().all(|v| v.state == State::Held), "{r:#?}");
+    }
+}
+
+#[test]
+fn a_file_that_is_no_htp_in_a_tape_folder_is_no_fault() {
+    let r = terminal_with(vec![("UOS/HOLO/LOGS/README.TXT", b"hi".to_vec())]);
+    assert_eq!(subjects(&r, Check::Item), ["/UOS/HOLO/NOTE.HTP"]);
+    assert!(r.verdicts.iter().all(|v| v.state == State::Held), "{r:#?}");
+}
+
+#[test]
+fn tape_folders_in_any_case_come_by_the_bytes_of_their_names() {
+    let r = terminal_with(vec![
+        ("UOS/HOLO/logs/DAY1.HTP", data_item(4, "a", false)),
+        ("UOS/HOLO/_X/DAY1.HTP", data_item(4, "b", false)),
+        ("UOS/HOLO/ZED/DAY1.HTP", data_item(4, "c", false)),
+    ]);
+    assert_eq!(
+        subjects(&r, Check::Item),
+        [
+            "/UOS/HOLO/NOTE.HTP",
+            "/UOS/HOLO/ZED/DAY1.HTP",
+            "/UOS/HOLO/_X/DAY1.HTP",
+            "/UOS/HOLO/logs/DAY1.HTP"
+        ]
+    );
+    assert!(r.verdicts.iter().all(|v| v.state == State::Held), "{r:#?}");
+}
+
+#[test]
+fn two_tape_folders_and_two_loose_files_come_in_the_full_order() {
+    let r = terminal_with(vec![
+        ("UOS/HOLO/B/TWO.HTP", data_item(4, "2", false)),
+        ("UOS/HOLO/B/ONE.HTP", data_item(4, "1", false)),
+        ("UOS/HOLO/A/TAPE.HTP", data_item(5, "A", false)),
+        ("UOS/HOLO/A/ONE.HTP", data_item(4, "1", false)),
+        ("UOS/HOLO/ALPHA.HTP", data_item(4, "Alpha", false)),
+    ]);
+    let want = [
+        "/UOS/HOLO/ALPHA.HTP",
+        "/UOS/HOLO/NOTE.HTP",
+        "/UOS/HOLO/A/ONE.HTP",
+        "/UOS/HOLO/A/TAPE.HTP",
+        "/UOS/HOLO/B/ONE.HTP",
+        "/UOS/HOLO/B/TWO.HTP",
+    ];
+    assert_eq!(lines(&r, Check::Item), held(&want));
+    assert_eq!(subjects(&r, Check::Image)[3..], want);
+}
+
+#[test]
+fn a_folder_inside_the_pipboy_folder_is_not_read() {
+    let files = with(
+        pipboy_files(),
+        "PIPBOY/HOLO/LOGS/DAY1.HTP",
+        Some(data_item(5, "Bad", false)),
+    );
+    let r = run(&card(&files));
+    assert_eq!(
+        subjects(&r, Check::Item),
+        ["/PIPBOY/HOLO/GAME.HTP", "/PIPBOY/HOLO/SONG.HTP"]
+    );
+    assert!(r.verdicts.iter().all(|v| v.state == State::Held), "{r:#?}");
+}
+
+#[test]
+fn a_damaged_item_in_a_tape_folder_fails_its_image_line() {
+    let mut item = data_item(4, "Day one", false);
+    let last = item.len() - 1;
+    item[last] ^= 0xFF;
+    let r = terminal_with(vec![("UOS/HOLO/LOGS/DAY1.HTP", item)]);
+    let v = find(&r, Check::Image, "/UOS/HOLO/LOGS/DAY1.HTP");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(v.detail, "crc");
+    assert_eq!(
+        find(&r, Check::Item, "/UOS/HOLO/LOGS/DAY1.HTP").state,
+        State::NotRun
+    );
+}
+
 #[test]
 fn without_a_chain_image_and_item_give_one_line_not_run() {
     let files = with(terminal_files(), "RETROS.IMG", None);
