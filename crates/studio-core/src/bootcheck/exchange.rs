@@ -21,6 +21,19 @@ pub const UOS_NAME: &[u8] = b"ZQ0NOUSER\r";
 /// The password of the UOS exchange and its line end.
 pub const UOS_PASSWORD: &[u8] = b"wrong\r";
 
+/// The character of the Pip-OS exchange: position 1 of the mode selector,
+/// with no line end.
+pub const PIPOS_TAB: &[u8] = b"2";
+
+/// The prefix of the start line of Deitrix.
+const START: &[u8] = b"deitrix: start tab=";
+
+/// The prefix of the line of a new tab.
+const TAB: &[u8] = b"deitrix: tab=";
+
+/// The last line of the Pip-Boy chain.
+pub(super) const DEITRIX_READY: &[u8] = b"deitrix: ready";
+
 /// How an exchange stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Status {
@@ -83,6 +96,15 @@ pub(super) enum Uos {
     Result,
 }
 
+/// The steps of the Pip-OS exchange.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Pipos {
+    Start,
+    /// The start line came with this tab name.
+    Ready(Vec<u8>),
+    Tab,
+}
+
 /// One exchange of a chain.
 #[derive(Debug, Clone)]
 pub(super) enum Exchange {
@@ -90,6 +112,8 @@ pub(super) enum Exchange {
     Bios { step: Bios, status: Status },
     /// A refused login of UOS.
     Uos { step: Uos, status: Status },
+    /// The mode selector of Pip-OS with Deitrix.
+    Pipos { step: Pipos, status: Status },
 }
 
 impl Exchange {
@@ -109,20 +133,27 @@ impl Exchange {
 
     /// The exchanges of the Pip-Boy chain.
     pub fn pipboy() -> Vec<Exchange> {
-        Vec::new()
+        vec![Exchange::Pipos {
+            step: Pipos::Start,
+            status: Status::Waiting,
+        }]
     }
 
     /// How the exchange stands.
     pub fn status(&self) -> &Status {
         match self {
-            Exchange::Bios { status, .. } | Exchange::Uos { status, .. } => status,
+            Exchange::Bios { status, .. }
+            | Exchange::Uos { status, .. }
+            | Exchange::Pipos { status, .. } => status,
         }
     }
 
     /// Ends an exchange that has not ended, as failed.
     pub fn fail(&mut self, why: &str) {
         let status = match self {
-            Exchange::Bios { status, .. } | Exchange::Uos { status, .. } => status,
+            Exchange::Bios { status, .. }
+            | Exchange::Uos { status, .. }
+            | Exchange::Pipos { status, .. } => status,
         };
         if !matches!(status, Status::Done(..)) {
             *status = Status::Done(State::Failed, why.to_string());
@@ -137,6 +168,7 @@ impl Exchange {
             // The login screen opens only after the last line of the chain.
             Exchange::Uos { step, status } if last => uos(step, status, m, line),
             Exchange::Uos { .. } => Out::default(),
+            Exchange::Pipos { step, status } => pipos(step, status, line),
         }
     }
 }
@@ -233,6 +265,58 @@ fn uos(step: &mut Uos, status: &mut Status, m: Option<&Marker<'_>>, line: &[u8])
             };
         }
         _ => {}
+    }
+    out
+}
+
+/// The tab name of a Deitrix line after `prefix`, up to the first space.
+fn tab_name<'a>(line: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    let rest = line.strip_prefix(prefix)?;
+    Some(rest.split(|&b| b == b' ').next().unwrap_or_default())
+}
+
+fn pipos(step: &mut Pipos, status: &mut Status, line: &[u8]) -> Out {
+    let mut out = Out::default();
+    if matches!(status, Status::Done(..)) {
+        return out;
+    }
+    match step {
+        Pipos::Start => {
+            if let Some(tab) = tab_name(line, START) {
+                *step = Pipos::Ready(tab.to_vec());
+                *status = Status::Running;
+            } else if line == DEITRIX_READY {
+                *status = Status::Done(
+                    State::Failed,
+                    format!(
+                        "expected {}, read {}",
+                        serial::text(START),
+                        serial::text(line)
+                    ),
+                );
+            }
+        }
+        Pipos::Ready(tab) if line == DEITRIX_READY => {
+            if tab.as_slice() == b"INV" {
+                *status = Status::Done(State::NotRun, "starts on INV".to_string());
+            } else {
+                out.send = PIPOS_TAB.to_vec();
+                *step = Pipos::Tab;
+            }
+        }
+        Pipos::Ready(_) => {}
+        Pipos::Tab => {
+            if let Some(tab) = tab_name(line, TAB) {
+                *status = if tab == b"INV" {
+                    Status::Done(State::Held, String::new())
+                } else {
+                    Status::Done(
+                        State::Failed,
+                        format!("expected deitrix: tab=INV, read {}", serial::text(line)),
+                    )
+                };
+            }
+        }
     }
     out
 }

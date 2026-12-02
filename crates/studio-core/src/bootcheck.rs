@@ -16,8 +16,8 @@ use crate::serial::{self, Kind, Marker};
 
 mod exchange;
 
-pub use exchange::{BIOS_CONTINUE, BIOS_KEY, UOS_NAME, UOS_PASSWORD};
-use exchange::{Exchange, Status};
+pub use exchange::{BIOS_CONTINUE, BIOS_KEY, PIPOS_TAB, UOS_NAME, UOS_PASSWORD};
+use exchange::{DEITRIX_READY, Exchange, Status};
 
 /// Who else may print an event, beside the stages of its row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,9 +161,6 @@ const TRUSTED: &[&str] = &["bootagent", "uos"];
 
 /// The events that fail `clean`. None comes in a clean boot by design.
 const CLEAN: [&str; 6] = ["error", "panic", "exception", "shell", "halt", "rom_kill"];
-
-/// The last line of the Pip-Boy chain.
-const DEITRIX_READY: &[u8] = b"deitrix: ready";
 
 /// What the caller does after one line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -835,3 +835,97 @@ fn a_cut_after_the_last_line_fails_the_uos_exchange() {
     let v = find(&j, Check::Input, "uos");
     assert_eq!(v.detail, "the boot ended during the exchange");
 }
+
+#[test]
+fn the_pipos_exchange_sends_two_at_the_ready_line() {
+    let mut lines = log(PIPBOY);
+    lines.push("@RC stage=pipos ev=audio op=tone hz=1000".to_string());
+    lines.push("deitrix: tab=INV".to_string());
+    let fed = feed_input(Chain::Pipboy, &lines);
+    assert_eq!(
+        fed.sent,
+        [(at(&lines, "deitrix: ready"), PIPOS_TAB.to_vec())]
+    );
+    assert_eq!(fed.ended_at, Some(lines.len() - 1));
+    let j = fed.judge.finish(None);
+    assert_eq!(
+        states(&j),
+        [
+            "stage pipos held",
+            "end deitrix held",
+            "marker  held",
+            "clean  held",
+            "input pipos held",
+        ]
+    );
+    assert_eq!(j.case, Case::Held);
+}
+
+#[test]
+fn the_pipos_exchange_fails_on_another_tab() {
+    let mut lines = log(PIPBOY);
+    lines.push("deitrix: tab=STAT".to_string());
+    let fed = feed_input(Chain::Pipboy, &lines);
+    assert_eq!(fed.ended_at, Some(lines.len() - 1));
+    let j = fed.judge.finish(None);
+    let v = find(&j, Check::Input, "pipos");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(
+        v.detail,
+        "expected deitrix: tab=INV, read deitrix: tab=STAT"
+    );
+}
+
+#[test]
+fn the_pipos_exchange_does_not_run_on_a_card_that_starts_on_inv() {
+    let lines = swap(
+        &log(PIPBOY),
+        "deitrix: start tab=",
+        "deitrix: start tab=INV mode=absent",
+    );
+    let fed = feed_input(Chain::Pipboy, &lines);
+    assert!(fed.sent.is_empty());
+    assert_eq!(fed.ended_at, Some(lines.len() - 1));
+    let j = fed.judge.finish(None);
+    let v = find(&j, Check::Input, "pipos");
+    assert_eq!(
+        (v.state, v.detail.as_str()),
+        (State::NotRun, "starts on INV")
+    );
+    assert_eq!(j.case, Case::Held);
+}
+
+#[test]
+fn the_pipos_exchange_needs_the_start_line() {
+    let lines: Vec<String> = log(PIPBOY)
+        .into_iter()
+        .filter(|l| !l.starts_with("deitrix: start"))
+        .collect();
+    let fed = feed_input(Chain::Pipboy, &lines);
+    assert!(fed.sent.is_empty());
+    assert_eq!(fed.ended_at, Some(lines.len() - 1));
+    let j = fed.judge.finish(None);
+    let v = find(&j, Check::Input, "pipos");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(
+        v.detail,
+        "expected deitrix: start tab=, read deitrix: ready"
+    );
+}
+
+#[test]
+fn a_cut_before_the_tab_line_fails_the_pipos_exchange() {
+    let lines = log(PIPBOY);
+    let j = feed_input(Chain::Pipboy, &lines)
+        .judge
+        .finish(Some(Cut::TimeLimit));
+    let v = find(&j, Check::Input, "pipos");
+    assert_eq!(v.state, State::Failed);
+    assert_eq!(v.detail, "the boot ended during the exchange");
+    let before = &lines[..at(&lines, "deitrix: start")];
+    let j = feed_input(Chain::Pipboy, before)
+        .judge
+        .finish(Some(Cut::TimeLimit));
+    assert_eq!(find(&j, Check::Input, "pipos").state, State::NotRun);
+    assert_eq!(j.case, Case::TimeLimit);
+}
