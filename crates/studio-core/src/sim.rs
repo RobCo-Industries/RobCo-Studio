@@ -1054,6 +1054,14 @@ impl Machine {
         })
     }
 
+    /// The instant the limit of the next run or drive counts from: the
+    /// answer to `cont`, then the return of the last run. A caller that
+    /// stamps the serial lines of a boot takes its clock from here, so
+    /// the stamps and the limit count from the same instant.
+    pub fn since(&self) -> Instant {
+        self.since
+    }
+
     /// Takes the PL011 lines as [`Machine::run`] does, by the same rules
     /// and in the same order, but hands each whole line to `judge` in
     /// place of a `serial::Run`. The bytes of the [`Reply`] go to the

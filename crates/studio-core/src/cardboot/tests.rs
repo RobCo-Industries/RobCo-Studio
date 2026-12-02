@@ -187,6 +187,45 @@ fn the_terminal_exchanges_answer_in_order() {
     assert_eq!(drove.judgement.case, Case::Held);
 }
 
+/// A report whose step output is slow, as a full pipe makes it.
+#[derive(Default)]
+struct Slow {
+    times: Vec<u64>,
+}
+
+const SLOW: Duration = Duration::from_millis(300);
+
+impl Report for Slow {
+    fn step(&mut self, _: &str, _: &str, _: &str) {
+        std::thread::sleep(SLOW);
+    }
+    fn serial(&mut self, t_ms: u64, _: &[u8]) {
+        self.times.push(t_ms);
+    }
+    fn verdict(&mut self, _: &Verdict) {}
+    fn diagnostic(&mut self, _: &str) {}
+}
+
+#[test]
+fn the_times_count_from_the_cont_answer() {
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![Step::Bytes(PIPBOY.to_vec())])),
+        Some(vec![Step::Drain]),
+    );
+    let m = started(&stand, Timing::default());
+    let mut slow = Slow::default();
+    // `start` writes `boot done` after the answer to `cont`.
+    slow.step("boot", "raspi0", "done");
+    let judge = Judge::new(Chain::Pipboy, None).unwrap();
+    let drove = drive(m, judge, LIMIT, &mut slow);
+    all_held(&drove.judgement);
+    let floor = u64::try_from(SLOW.as_millis()).unwrap();
+    assert!(!slow.times.is_empty());
+    assert!(slow.times.iter().all(|&t| t >= floor), "{:?}", slow.times);
+    assert!(drove.ms >= floor, "{}", drove.ms);
+}
+
 // The steps before QEMU.
 
 /// A folder of the test's own, removed on drop.
