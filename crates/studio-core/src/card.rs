@@ -783,7 +783,7 @@ fn item_meta(bytes: &[u8]) -> ItemMeta {
 /// ASCII, NUL-padded. Bytes up to the first NUL are the title; every byte
 /// after it must be NUL. A title may fill all 64 bytes, and may be empty.
 /// No validation step reads the title, so a bad one fails `item` and not
-/// `image`.
+/// `image`. This is the `item` row of "robco card check" in STUDIO_CLI.md.
 fn meta_title(field: &[u8]) -> Result<String, String> {
     let end = field.iter().position(|b| *b == 0).unwrap_or(field.len());
     if let Some(at) = field[..end].iter().position(|b| !b.is_ascii()) {
@@ -1002,6 +1002,7 @@ fn mbr(img: &[u8]) -> Result<(), String> {
 /// field at offset `0x20`, little endian. A partition whose MBR sector
 /// count is below it cannot hold the volume, though the volume mounts
 /// from the first sector. A field of 0 is no FAT32 volume of this layout.
+/// This is the `layout` row of "robco card check" in STUDIO_CLI.md.
 fn fits(img: &[u8]) -> Result<(), String> {
     let word = |at: usize| {
         img.get(at..at + 4)

@@ -160,10 +160,10 @@ A refusal is one of three kinds. `NotJson` breaks rule 1. `KeyTwice` breaks rule
 
 | Check | What it looks at |
 |---|---|
-| `layout` | The MBR, read in Rust, and a FAT32 volume that mounts and lists |
+| `layout` | The MBR, read in Rust, a partition of at least the sectors its FAT32 volume states, and a volume that mounts and lists |
 | `chain` | `/RETROS.IMG` or `/PIPOS.IMG`, exactly one |
 | `image` | Each file of the chain's table, validated by `rimg_validate` with the magic, subtype and slot of its row |
-| `item` | Each `.HTP` file: its kind, the title and whether it has an icon |
+| `item` | Each `.HTP` file: its kind, the title and whether it has an icon. A title that breaks the META rules fails |
 | `firmware` | No `bootcode.bin`, `start.elf` or `fixup.dat` in any folder or case |
 | `manifest` | `suite::parse` of the manifest |
 | `version` | The `image_version` of each image against the manifest's version of the repository that builds it |
