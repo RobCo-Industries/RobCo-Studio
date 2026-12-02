@@ -194,7 +194,7 @@ fn manifest_json() -> String {
     manifest_with("", "")
 }
 
-/// A version table of a night, as the nightly plan writes it. `wrong`
+/// A version table of a night, as a nightly run writes it. `wrong`
 /// names one repository whose commit cell is wrong.
 fn versions_txt(wrong: Option<&str>) -> String {
     let mut s = String::from(
