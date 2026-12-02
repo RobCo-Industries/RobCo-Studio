@@ -448,7 +448,8 @@ impl Machine {
     /// On `Timeout` or a failure, the bytes of the unfinished line go to
     /// `line` once, as the last line, and never to `run`. After `Ended`
     /// or `Timeout` this may be called again with a new `Run`: the lines
-    /// read after the one that ended the run come first.
+    /// read after the one that ended the run come first. After the last
+    /// run, [`Machine::quit`] hands over what is still held.
     pub fn run(
         &mut self,
         run: &mut crate::serial::Run,
@@ -554,10 +555,19 @@ impl Machine {
         Ok(())
     }
 
-    /// Sends `quit` and closes every connection. It does not wait for the
-    /// answer, so a dead monitor cannot hold it. It reports nothing: the
-    /// caller stops the process itself.
-    pub fn quit(mut self) {
+    /// Ends the session. First it hands to `line` every whole line read
+    /// and not judged yet, then the bytes of the unfinished line as one
+    /// last line. These lines never go to a `Run`. Then it sends `quit`
+    /// and closes every connection. It does not wait for the answer, so a
+    /// dead monitor cannot hold it. It reports nothing: the caller stops
+    /// the process itself.
+    pub fn quit(mut self, line: &mut dyn FnMut(&[u8])) {
+        for whole in std::mem::take(&mut self.pending) {
+            line(&whole);
+        }
+        if let Some(rest) = std::mem::take(&mut self.lines).finish() {
+            line(&rest);
+        }
         let _ = self.qmp.request("quit");
         let _ = self.qmp.stream.shutdown(Shutdown::Both);
         let _ = self.pl011.shutdown(Shutdown::Both);

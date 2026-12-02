@@ -604,7 +604,7 @@ fn machine_quit_sends_quit() {
     let stand = Stand::qmp(qmp_running());
     let mut m = Machine::connect(&stand.ports, timing()).unwrap();
     m.cont().unwrap();
-    m.quit();
+    m.quit(&mut |_| {});
     let seen = stand.finish();
     assert_eq!(names(&seen).last().map(String::as_str), Some("quit"));
     let mut closed = seen.closed.clone();
@@ -635,7 +635,7 @@ fn machine_quit_does_not_wait_for_an_answer() {
     let m = started(&stand, t);
     let (tx, rx) = std::sync::mpsc::channel();
     let quitter = std::thread::spawn(move || {
-        m.quit();
+        m.quit(&mut |_| {});
         let _ = tx.send(());
     });
     assert!(rx.recv_timeout(LIMIT).is_ok(), "quit waited for an answer");
@@ -790,6 +790,23 @@ fn run_hands_over_the_unfinished_line() {
 }
 
 #[test]
+fn quit_hands_over_the_unfinished_line_of_the_last_run() {
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![Step::Bytes(b"the end\nhalf a li".to_vec())])),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(Some(b"the end"));
+    let (stop, got) = run_lines(&mut m, &mut run, LIMIT);
+    assert_eq!(ended(&stop).outcome, crate::serial::Outcome::Matched);
+    assert_eq!(got, [b"the end".to_vec()]);
+    let mut rest = Vec::new();
+    m.quit(&mut |l| rest.push(l.to_vec()));
+    assert_eq!(rest, [b"half a li".to_vec()]);
+}
+
+#[test]
 fn run_pl011_closed_is_died() {
     let steps = vec![
         Step::WaitCmd("cont", 1),
@@ -848,7 +865,7 @@ fn run_drains_the_mini_uart() {
     let mut run = crate::serial::Run::new(None);
     let (stop, _) = run_lines(&mut m, &mut run, LIMIT);
     assert_eq!(ended(&stop).tape_rc, 3);
-    m.quit();
+    m.quit(&mut |_| {});
     let seen = stand.finish();
     assert!(seen.marks.contains(&"mini written"));
     assert!(seen.write_failed.is_empty(), "{:?}", seen.write_failed);
