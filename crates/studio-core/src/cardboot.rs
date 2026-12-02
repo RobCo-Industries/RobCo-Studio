@@ -23,10 +23,11 @@
 //! The caller writes every line through [`Report`], as the boot goes.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -563,7 +564,7 @@ fn cut(machine: sim::Machine, judge: Judge, e: SimError, report: &mut dyn Report
 /// and removes the other.
 struct Process {
     guarded: Option<crate::guard::Guarded>,
-    stderr: Option<JoinHandle<Vec<String>>>,
+    output: Option<JoinHandle<Vec<String>>>,
     folder: Option<PathBuf>,
 }
 
@@ -574,7 +575,7 @@ impl Process {
         if let Some(mut g) = self.guarded.take() {
             let _ = g.stop(GRACE);
         }
-        if let Some(t) = self.stderr.take()
+        if let Some(t) = self.output.take()
             && let Ok(lines) = t.join()
         {
             for l in lines {
@@ -620,7 +621,7 @@ enum Start {
 fn start(req: &Request<'_>, ready: &Ready, report: &mut dyn Report) -> Result<Started, Start> {
     let mut process = Process {
         guarded: None,
-        stderr: None,
+        output: None,
         folder: None,
     };
     report.step("card", "", "start");
@@ -650,15 +651,22 @@ fn start(req: &Request<'_>, ready: &Ready, report: &mut dyn Report) -> Result<St
     let mut c = crate::child_env::command(&ready.program);
     c.args(&command.args);
     let mut guarded =
-        crate::guard::spawn_closed(&c, Stdio::null(), Stdio::piped()).map_err(|e| {
+        crate::guard::spawn_closed(&c, Stdio::piped(), Stdio::piped()).map_err(|e| {
             Start::Machine(
                 SimError::Start(format!("QEMU did not start: {e}")),
                 take(&mut process),
             )
         })?;
-    process.stderr = guarded
-        .take_stderr()
-        .map(|s| std::thread::spawn(move || collect_stderr(s)));
+    let stderr = guarded.take_stderr();
+    let stdout = guarded.take_stdout();
+    // The lines go out after the boot ends, as one list.
+    process.output = Some(std::thread::spawn(move || {
+        let empty = || Box::new(std::io::empty()) as Box<dyn Read + Send>;
+        collect_output(
+            stderr.map_or_else(empty, |s| Box::new(s) as Box<dyn Read + Send>),
+            stdout.map_or_else(empty, |s| Box::new(s) as Box<dyn Read + Send>),
+        )
+    }));
     process.guarded = Some(guarded);
     let mut machine = sim::Machine::connect(&ports, Timing::default())
         .map_err(|e| Start::Machine(e, take(&mut process)))?;
@@ -676,21 +684,51 @@ fn start(req: &Request<'_>, ready: &Ready, report: &mut dyn Report) -> Result<St
     })
 }
 
-/// The most bytes of QEMU's standard error kept. A line end counts as one
-/// byte. The rest is read and dropped, so QEMU never blocks on a full pipe.
-const STDERR_CAP: usize = 1 << 20;
+/// The most bytes kept of QEMU's standard error and standard output
+/// together. A line end counts as one byte. The rest is read and dropped,
+/// so QEMU never blocks on a full pipe.
+const OUTPUT_CAP: usize = 1 << 20;
 
-/// The most bytes kept of one line of QEMU's standard error. The rest of
-/// the line is read and dropped.
-const STDERR_LINE: usize = 4 << 10;
+/// The most bytes kept of one line that QEMU printed. The rest of the line
+/// is read and dropped.
+const OUTPUT_LINE: usize = 4 << 10;
 
-/// Reads QEMU's standard error to its end and returns its lines, at most
-/// [`STDERR_CAP`] bytes in all and [`STDERR_LINE`] in a line. When it
-/// drops bytes, one last line says that the output was cut.
-fn collect_stderr(mut s: impl std::io::Read) -> Vec<String> {
+/// Reads QEMU's standard error and standard output to their ends, each on
+/// its own thread, and returns their lines: the lines of standard error
+/// first, then the lines of standard output, each stream in its own order.
+/// Both streams share [`OUTPUT_CAP`] bytes, and a line keeps at most
+/// [`OUTPUT_LINE`]. When either stream drops bytes, one last line says
+/// that the output was cut.
+fn collect_output(stderr: impl Read + Send, stdout: impl Read + Send) -> Vec<String> {
+    let kept = AtomicUsize::new(0);
+    let ((mut lines, err_cut), (out, out_cut)) = std::thread::scope(|s| {
+        let err = s.spawn(|| collect_stream(stderr, &kept));
+        let out = collect_stream(stdout, &kept);
+        (err.join().unwrap_or_default(), out)
+    });
+    lines.extend(out);
+    if err_cut || out_cut {
+        lines.push(format!(
+            "QEMU's output was cut: at most {OUTPUT_CAP} bytes are kept, \
+             and {OUTPUT_LINE} bytes in a line"
+        ));
+    }
+    lines
+}
+
+/// Takes one byte of the shared cap, or says that none is left.
+fn claim(kept: &AtomicUsize) -> bool {
+    kept.try_update(Ordering::Relaxed, Ordering::Relaxed, |k| {
+        (k < OUTPUT_CAP).then_some(k + 1)
+    })
+    .is_ok()
+}
+
+/// Reads one stream to its end and returns its lines and whether it
+/// dropped bytes. `kept` counts the bytes kept of both streams.
+fn collect_stream(mut s: impl Read, kept: &AtomicUsize) -> (Vec<String>, bool) {
     let mut lines = Vec::new();
     let mut line = Vec::new();
-    let mut kept = 0usize;
     let mut cut = false;
     let mut chunk = [0u8; 8 << 10];
     let finish = |line: &mut Vec<u8>, lines: &mut Vec<String>| {
@@ -709,18 +747,16 @@ fn collect_stderr(mut s: impl std::io::Read) -> Vec<String> {
             if b == b'\n' {
                 // A line end costs one byte of the cap, so blank lines
                 // cannot grow the list without a bound.
-                if kept < STDERR_CAP {
+                if claim(kept) {
                     finish(&mut line, &mut lines);
-                    kept += 1;
                 } else {
                     if !line.is_empty() {
                         finish(&mut line, &mut lines);
                     }
                     cut = true;
                 }
-            } else if kept < STDERR_CAP && line.len() < STDERR_LINE {
+            } else if line.len() < OUTPUT_LINE && claim(kept) {
                 line.push(b);
-                kept += 1;
             } else {
                 cut = true;
             }
@@ -729,20 +765,14 @@ fn collect_stderr(mut s: impl std::io::Read) -> Vec<String> {
     if !line.is_empty() {
         finish(&mut line, &mut lines);
     }
-    if cut {
-        lines.push(format!(
-            "QEMU's standard error was cut: at most {STDERR_CAP} bytes are kept, \
-             and {STDERR_LINE} bytes in a line"
-        ));
-    }
-    lines
+    (lines, cut)
 }
 
 /// Moves the parts out of `p`, so the caller stops them.
 fn take(p: &mut Process) -> Box<Process> {
     Box::new(Process {
         guarded: p.guarded.take(),
-        stderr: p.stderr.take(),
+        output: p.output.take(),
         folder: p.folder.take(),
     })
 }

@@ -307,48 +307,76 @@ impl std::io::Read for Endless {
 }
 
 #[test]
-fn stderr_keeps_short_output_whole() {
-    let got = collect_stderr(&b"one\r\ntwo\nlast"[..]);
+fn output_keeps_short_output_whole() {
+    let got = collect_output(&b"one\r\ntwo\nlast"[..], std::io::empty());
     assert_eq!(got, ["one", "two", "last"]);
 }
 
 #[test]
-fn stderr_past_the_cap_is_cut_and_read_to_the_end() {
-    let total = STDERR_CAP * 4;
+fn output_past_the_cap_is_cut_and_read_to_the_end() {
+    let total = OUTPUT_CAP * 4;
     let mut r = Endless {
         left: total,
         every: Some(80),
         at: 0,
     };
-    let got = collect_stderr(&mut r);
+    let got = collect_output(&mut r, std::io::empty());
     assert_eq!(r.left, 0, "the reader was not drained");
     let kept: usize = got.iter().map(String::len).sum();
-    assert!(kept <= STDERR_CAP + 256, "kept {kept} bytes");
+    assert!(kept <= OUTPUT_CAP + 256, "kept {kept} bytes");
     assert!(got.last().unwrap().contains("cut"), "{:?}", got.last());
 }
 
 #[test]
-fn stderr_one_endless_line_is_cut() {
+fn output_one_endless_line_is_cut() {
     let mut r = Endless {
-        left: STDERR_CAP * 2,
+        left: OUTPUT_CAP * 2,
         every: None,
         at: 0,
     };
-    let got = collect_stderr(&mut r);
+    let got = collect_output(&mut r, std::io::empty());
     assert_eq!(r.left, 0, "the reader was not drained");
-    assert!(got.iter().all(|l| l.len() <= STDERR_LINE.max(256)));
-    assert_eq!(got[0].len(), STDERR_LINE);
+    assert!(got.iter().all(|l| l.len() <= OUTPUT_LINE.max(256)));
+    assert_eq!(got[0].len(), OUTPUT_LINE);
     assert!(got.last().unwrap().contains("cut"), "{:?}", got.last());
 }
 
 #[test]
-fn stderr_blank_lines_count_against_the_cap() {
+fn output_blank_lines_count_against_the_cap() {
     // A line end costs one byte of the cap, so blank lines without end
     // cannot grow the list without a bound.
-    let blank = vec![b'\n'; STDERR_CAP * 3];
-    let got = collect_stderr(&blank[..]);
-    assert!(got.len() <= STDERR_CAP + 1, "{} lines", got.len());
+    let blank = vec![b'\n'; OUTPUT_CAP * 3];
+    let got = collect_output(&blank[..], std::io::empty());
+    assert!(got.len() <= OUTPUT_CAP + 1, "{} lines", got.len());
     assert!(got.last().unwrap().contains("cut"), "{:?}", got.last());
+}
+
+#[test]
+fn output_reports_standard_output_after_standard_error() {
+    let got = collect_output(&b"err one\nerr two"[..], &b"out one\nout two\n"[..]);
+    assert_eq!(got, ["err one", "err two", "out one", "out two"]);
+}
+
+#[test]
+fn output_both_streams_share_the_cap() {
+    let mut err = Endless {
+        left: OUTPUT_CAP * 2,
+        every: Some(80),
+        at: 0,
+    };
+    let mut out = Endless {
+        left: OUTPUT_CAP * 2,
+        every: Some(80),
+        at: 0,
+    };
+    let got = collect_output(&mut err, &mut out);
+    assert_eq!(err.left + out.left, 0, "a reader was not drained");
+    // Each kept line costs its bytes and one line end.
+    let kept: usize = got.iter().map(|l| l.len() + 1).sum();
+    assert!(kept <= OUTPUT_CAP + 512, "kept {kept} bytes");
+    let notes = got.iter().filter(|l| l.contains("was cut")).count();
+    assert_eq!(notes, 1, "{notes} cut notes");
+    assert!(got.last().unwrap().contains("was cut"), "{:?}", got.last());
 }
 
 // The steps before QEMU.
