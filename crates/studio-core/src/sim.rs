@@ -845,12 +845,16 @@ impl Machine {
     ///
     /// 1. A failure of the keeper or the reader recorded before the
     ///    limit passed: the run fails with it. Of two such failures, the
-    ///    earlier in time decides. Once the limit passed or the keeper
-    ///    failed, the run first takes what waits from the reader, without waiting, so
-    ///    a failure from before the limit is seen. The bytes taken so go
-    ///    to `line` with the held lines.
+    ///    earlier in time decides. Each time, the run first takes what
+    ///    waits from the reader, without waiting, so a failure that waits
+    ///    behind bytes is known. The bytes taken so become held lines, in
+    ///    order, and reach `line` once.
     /// 2. The limit: once it passed, the run gives `Timeout`.
     /// 3. Only then the line, which may end the run.
+    ///
+    /// So a serial port that closed already beats a line that came before
+    /// the close but was not judged yet: a machine that died is reported
+    /// as died.
     ///
     /// So a limit that passed already gives `Timeout`, or the failure from
     /// before it, without a wait and before any held line is judged, and a slow `line` cannot let a
@@ -966,12 +970,11 @@ impl Machine {
     /// a failure of the keeper or the reader that came before `deadline`,
     /// then `deadline` itself. `None` lets the run judge a line or read.
     fn verdict(&mut self, deadline: Instant) -> Option<Result<Stop, SimError>> {
-        let keeper = self.keeper.as_ref().and_then(Keeper::failure);
         // A failure of the reader may still wait in the channel behind
-        // bytes. Take what waits before the limit or the keeper may win.
-        if keeper.is_some() || Instant::now() >= deadline {
-            self.take_waiting();
-        }
+        // bytes. Take what waits first, so it is known before a line is
+        // judged.
+        self.take_waiting();
+        let keeper = self.keeper.as_ref().and_then(Keeper::failure);
         let failures = [keeper, self.serial_failure.clone()];
         // A failure at or after the deadline came with the deadline
         // passed, so it falls to `Timeout` below. Of two failures, the

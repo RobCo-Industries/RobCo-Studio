@@ -1598,3 +1598,27 @@ fn cont_with_the_mini_uart_closed_is_a_start_failure() {
     let e = m.cont().unwrap_err();
     assert!(matches!(e, SimError::Start(_)), "{e}");
 }
+
+#[test]
+fn run_a_closed_port_beats_a_line_not_judged_yet() {
+    // The PL011 sends the line the run waits for, then closes. The test
+    // waits until the reader recorded that close, so the failure waits in
+    // the channel behind the line before the run starts. A machine that
+    // died is reported as died, and the line reaches `line` once.
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(vec![
+            Step::WaitCmd("cont", 1),
+            Step::Bytes(b"one\ntwo\n".to_vec()),
+            Step::Close,
+        ]),
+        Some(vec![Step::Drain]),
+    );
+    let mut m = started(&stand, timing());
+    wait_reader_ended(&m);
+    let mut run = crate::serial::Run::new(Some(b"two"));
+    let (stop, got) = run_lines(&mut m, &mut run, LIMIT);
+    assert!(matches!(stop, Err(SimError::Died(_))), "{stop:?}");
+    assert_eq!(got, [b"one".to_vec(), b"two".to_vec()]);
+    assert!(run.line(b"two").is_some());
+}
