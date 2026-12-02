@@ -170,7 +170,7 @@ A refusal is one of three kinds. `NotJson` breaks rule 1. `KeyTwice` breaks rule
 | `commits` | `VERSIONS.TXT` of the card by the rules of `verify-night` |
 | `sums` | One line for the card's file name, with the card's SHA-256 |
 
-Every check runs, also after another failed. A check that an earlier failure blocks is `not run`. Bytes that are no card fail `layout`. The module mounts a copy, so the card's bytes never change. It reads no file and runs no command: the caller reads the files and passes the bytes. No command uses it yet.
+Every check runs, also after another failed. A check that an earlier failure blocks is `not run`. Bytes that are no card fail `layout`. The module mounts a copy, so the card's bytes never change. It reads no file and runs no command: the caller reads the files and passes the bytes. `robco card check` uses it.
 
 The module was written for a library that knew no data item. It still carries that path: when the library fails a data item at step 4, the module runs the data part of steps 3 to 6 in Rust, by the offsets of IMAGE_FORMAT.md, with the library's CRC. The pinned library checks data items itself, so that path is a fallback now. Every magic has ABI major 1, and the Rust path checks a data item against 1 too.
 
@@ -198,7 +198,7 @@ The `test-trust` feature adds a constructor that trusts one certificate, and a T
 
 ### robco
 
-The command. `main.rs` calls the library's `run`, which the program's tests also call with a transport that trusts a test certificate. It reads the command line, writes the two output streams and leaves all work to the core. It answers `robco --version`, `robco version`, `robco build`, `robco sdk list` and `robco sdk install`, by [STUDIO_CLI.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/STUDIO_CLI.md). `unsafe` is forbidden.
+The command. `main.rs` calls the library's `run`, which the program's tests also call with a transport that trusts a test certificate. It reads the command line, writes the two output streams and leaves all work to the core. It answers `robco --version`, `robco version`, `robco build`, `robco sdk list`, `robco sdk install` and `robco card check`, by [STUDIO_CLI.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/STUDIO_CLI.md). `unsafe` is forbidden.
 
 Each part is a module of its own:
 
@@ -206,10 +206,12 @@ Each part is a module of its own:
 - `cache` finds the cache folder, with `ROBCO_CACHE` first.
 - `index` sorts a `--index` location and reads the index, from a local file or from an `https://` URL through `studio-net`. A download that fails, or an index longer than 8 MiB, gives `index: read`.
 - `net` starts TLS on the first download only, and sends each archive `url` to `studio-net` or, for a relative path in a local index, to the index folder.
-- `list`, `install` and `build` are the three commands.
+- `list`, `install`, `build`, `new` and `card` are the commands.
 - `lines` writes JSON lines with `--json`, and text and the one error line without it.
 
 `robco build` takes steps 1 to 11 of "The steps of update, build, run and test" in order. It deletes an older tape right after the manifest, so a later failure leaves none. With a lock and a full cache it reads no index. It writes the lock only after a resolution and once every install passed. It runs each compiler command with no shell, in an environment it builds from nothing, and turns each line the program prints into a `diagnostic` line. It seals and validates with `studio-sys`, then checks that the startup code wrote the `abi_version` and `subtype` that `robco.toml` asks for.
+
+`robco card check` reads the card, then the manifest and the sums file of its options, through `studio_core::untrusted`: no link at the last component, a regular file, at most 1 GiB for the card and 1 MiB for each other file. A file it cannot read ends the command with `io: read` before any check. It then calls `studio_core::card::check` and writes one `verdict` line per verdict, in the library's order. Without `--json` each verdict is one line of text, and a last line gives the three counts. It checks no cache and needs no project. When a check failed or did not run it ends with `card: failed` and exit code 1. Its `result` line always holds the chain and the three counts, also after `usage` and `io: read`.
 
 `studio_core::child_env` builds that environment, and every program the tool starts goes through it. It clears the person's environment, so a variable GCC reads itself, such as `CPATH`, `LIBRARY_PATH` or `GCC_EXEC_PREFIX`, cannot change the tape. `PATH` names only the program's own `bin` folder, and `LC_ALL` and `LANG` are `C`. It copies the temporary folder when it is an absolute path: `TMPDIR` on Linux and macOS, `TEMP` and `TMP` on Windows. On Windows it also copies `SystemRoot` and `windir`, without which programs fail to start. It copies nothing else, `SOURCE_DATE_EPOCH` included.
 
