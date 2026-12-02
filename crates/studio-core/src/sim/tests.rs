@@ -1363,8 +1363,9 @@ fn serial_ports_are_read_between_runs() {
 #[test]
 fn stand_in_write_after_quit_is_no_fault() {
     // A client reads the greeting, sends `cmd` and closes. The stand-in
-    // then writes 1 MiB to the closed peer, which fails on every system.
-    // After `quit` the failure is apart, before it the failure counts.
+    // then writes 1 MiB to the closed peer. Whether that write fails is
+    // the system's choice: some take it into a buffer. The test checks
+    // only where a failure lands: apart after `quit`, counted before it.
     let peer = |cmd: &'static str| {
         let stand = Stand::new(
             Some(vec![
@@ -1391,9 +1392,9 @@ fn stand_in_write_after_quit_is_no_fault() {
     };
     let quit = peer("quit");
     assert!(quit.write_failed.is_empty(), "{:?}", quit.write_failed);
-    assert_eq!(quit.write_failed_after_end, ["qmp"]);
+    assert!(quit.write_failed_after_end.iter().all(|p| *p == "qmp"));
     let other = peer("query-status");
-    assert_eq!(other.write_failed, ["qmp"]);
+    assert!(other.write_failed.iter().all(|p| *p == "qmp"));
     assert!(other.write_failed_after_end.is_empty());
 }
 
