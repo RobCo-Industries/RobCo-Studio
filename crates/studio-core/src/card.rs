@@ -462,13 +462,13 @@ const BOOT: [u8; 8] = *b"BOOT\0\0\0\0";
 const ROM1: [u8; 8] = *b"ROM1\0\0\0\0";
 /// The magic of a holotape item.
 const ROBCO78: [u8; 8] = *b"ROBCO78\0";
-/// The ABI major of a data item, by the spec's table of magics. The
-/// library checks every other image against its own major for the magic:
-/// the pinned one takes 1 for `ROM1` and `ROBCO78`, where the spec says 2.
-/// This number must follow the library's: the `ROBCO78` entry of
-/// `abi_majors` in RobCo-Core's `src/lib/rimg.c`. `studio-sys` does not
-/// give that table, so the number is written here. Change both together.
-const DATA_ABI_MAJOR: u32 = 2;
+/// The ABI major of a data item, by the spec's table of magics: 1, as for
+/// every magic. The library checks every other image against its own major
+/// for the magic. This number must follow the library's: the `ROBCO78`
+/// entry of `abi_majors` in RobCo-Core's `src/lib/rimg.c`. `studio-sys`
+/// does not give that table, so the number is written here. Change both
+/// together.
+const DATA_ABI_MAJOR: u32 = 1;
 /// `RIMG_E_BOUNDS`, the code of validation step 4.
 const RC_BOUNDS: i32 = 6;
 /// The slot of a holotape program, kinds 0 and 1.
@@ -822,9 +822,10 @@ fn word_at(bytes: &[u8], at: usize) -> u32 {
 }
 
 /// The data part of validation steps 3 to 6 for a data item, kinds 2 to
-/// 5, run here in Rust. The pinned library knows no data item: it gives
-/// kinds 2 to 5 no slot and fails them at step 4. So this runs only after
-/// the library passed steps 1 to 3. It reads, by the offsets of the spec's
+/// 5, run here in Rust. It was written for a library that knew no data
+/// item and failed kinds 2 to 5 at step 4. The pinned library checks data
+/// items itself, so this runs only when it fails one at step 4, after it
+/// passed steps 1 to 3. It reads, by the offsets of the spec's
 /// header and data block tables: `load_addr` at `0x30`, `file_size` at
 /// `0x34`, `mem_size` at `0x38`, `crc32` at `0x3C`, `abi_version` at
 /// `0x40`, `data_offset` at `0x120` and `data_size` at `0x124`. The CRC

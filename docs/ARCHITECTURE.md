@@ -39,7 +39,7 @@ flowchart LR
 
 ### studio-sys
 
-A library that compiles a fixed list of RobCo-Core's C files from the submodule at `external/robco-core` and exposes them through hand-written declarations and safe wrappers: image checks, image sealing and packing, CRC-32, INI and FAT card images through FatFs. Sealing and packing run RobCo-Core's C `rimg_seal` and `rimg_pack`, as [IMAGE_FORMAT.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/IMAGE_FORMAT.md#sealing-and-packing) defines them; Rust has no second sealer. See [crates/studio-sys/README.md](../crates/studio-sys/README.md). It depends on no other crate of the workspace. `unsafe` is allowed here, because calling C needs it.
+A library that compiles a fixed list of RobCo-Core's C files from the submodule at `external/robco-core` and exposes them through hand-written declarations and safe wrappers: image checks, image sealing and packing, CRC-32, INI and FAT card images through FatFs. Sealing, packing and data items run RobCo-Core's C `rimg_seal`, `rimg_pack` and `rimg_data`, as [IMAGE_FORMAT.md](https://github.com/RobCo-Industries/RobCo-Core/blob/main/docs/spec/IMAGE_FORMAT.md#sealing-and-packing) defines them; Rust has no second sealer. See [crates/studio-sys/README.md](../crates/studio-sys/README.md). It depends on no other crate of the workspace. `unsafe` is allowed here, because calling C needs it.
 
 The crate also lists and reads a card image it did not build, through a read only mount.
 
@@ -172,12 +172,7 @@ A refusal is one of three kinds. `NotJson` breaks rule 1. `KeyTwice` breaks rule
 
 Every check runs, also after another failed. A check that an earlier failure blocks is `not run`. Bytes that are no card fail `layout`. The module mounts a copy, so the card's bytes never change. It reads no file and runs no command: the caller reads the files and passes the bytes. No command uses it yet.
 
-The pinned library lacks two things, and the module reads so:
-
-| Gap | Reading |
-|---|---|
-| It knows no data item and fails kinds 2 to 5 at step 4 | After the library passed steps 1 to 3, the module runs the data part of steps 3 to 6 in Rust, by the offsets of IMAGE_FORMAT.md, with the library's CRC |
-| It takes ABI major 1 for `ROM1` and `ROBCO78`, where the spec says 2 | A program or ROM is checked against the library's own major. A data item, checked in Rust, against 2 |
+The module was written for a library that knew no data item. It still carries that path: when the library fails a data item at step 4, the module runs the data part of steps 3 to 6 in Rust, by the offsets of IMAGE_FORMAT.md, with the library's CRC. The pinned library checks data items itself, so that path is a fallback now. Every magic has ABI major 1, and the Rust path checks a data item against 1 too.
 
 The title and the icon of an item and the `subtype` of an image that failed are read in Rust too, since the library gives the header only to an image that passed. The library lists each file by its stored name, the long one when there is one, and gives its 8.3 short name beside it. `firmware` compares both, since the first boot stage reads its files by short name.
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Runs every vector of RobCo-Core's `tests/vectors/rimg/vectors.ini`
-//! through the seal and pack wrappers. Each one must give the bytes of its
+//! through the seal, pack and data wrappers. Each one must give the bytes of its
 //! output file, or fail with its code and hand back no bytes. The file is
 //! read with the library's own INI parser, as RobCo-Core's
 //! `tests/host/test_rimg_seal.c` does.
@@ -16,7 +16,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use studio_sys::{
-    Error, Icon, IconFormat, PackOpts, SealOpts, ini_parse, rimg_pack, rimg_seal, rimg_validate,
+    DataOpts, Error, Icon, IconFormat, PackOpts, SealOpts, ini_parse, rimg_data, rimg_pack,
+    rimg_seal, rimg_validate,
 };
 
 fn vec_dir() -> PathBuf {
@@ -108,6 +109,15 @@ fn run(id: &str, v: &Vector) -> Result<Vec<u8>, Error> {
                 entry: get("entry").map_or(0, number),
             },
         ),
+        Some("data") => rimg_data(
+            &input,
+            &DataOpts {
+                seal,
+                subtype: get("subtype").map_or(0, number),
+                rate: get("rate").map(number),
+                looped: get("loop") == Some("yes"),
+            },
+        ),
         op => panic!("{id}: op {op:?}"),
     }
 }
@@ -127,11 +137,12 @@ fn every_vector() {
         "a section was read twice or not at all"
     );
 
-    let (mut ran, mut seal, mut pack, mut failed) = (0, 0, 0, Vec::new());
+    let (mut ran, mut seal, mut pack, mut data, mut failed) = (0, 0, 0, 0, Vec::new());
     for (id, v) in &vecs {
         match v.get("op").map(String::as_str) {
             Some("seal") => seal += 1,
             Some("pack") => pack += 1,
+            Some("data") => data += 1,
             _ => {}
         }
         let expect = v.get("expect").map(String::as_str).unwrap_or("");
@@ -162,8 +173,8 @@ fn every_vector() {
         failed.join("\n")
     );
     assert_eq!(ran, in_file, "ran fewer vectors than vectors.ini holds");
-    assert_eq!(seal + pack, ran);
-    assert!(seal > 0 && pack > 0);
+    assert_eq!(seal + pack + data, ran);
+    assert!(seal > 0 && pack > 0 && data > 0);
 }
 
 #[test]

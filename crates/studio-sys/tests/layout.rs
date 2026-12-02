@@ -9,7 +9,7 @@ use studio_sys::c_layout;
 use studio_sys::ffi::*;
 
 /// The number of entries in `csrc/layout.c`.
-const ENTRIES: usize = 88;
+const ENTRIES: usize = 95;
 
 macro_rules! rust_layout {
     ($v:ident; $t:ident as $c:literal { $($f:ident as $cf:literal),* $(,)? }) => {{
@@ -50,6 +50,8 @@ fn rust_view() -> Vec<(String, usize)> {
         subtype as "subtype", load_addr as "load_addr", has_mem_size as "has_mem_size",
         mem_size as "mem_size", has_abi_version as "has_abi_version",
         abi_version as "abi_version", meta as "meta", entry as "entry" });
+    rust_layout!(r; RimgDataOpts as "rimg_data_opts_t" { seal as "seal", subtype as "subtype",
+        has_rate as "has_rate", rate as "rate", loop_ as "loop" });
     r
 }
 

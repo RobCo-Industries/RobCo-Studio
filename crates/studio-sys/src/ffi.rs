@@ -285,6 +285,22 @@ pub struct RimgPackOpts {
     pub entry: i64,
 }
 
+/// `rimg_data_opts_t`, the inputs of `rimg_data`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct RimgDataOpts {
+    /// Name, image version, title and icon.
+    pub seal: RimgSealOpts,
+    /// The kind: 2 data, 3 audio, 4 text or 5 label.
+    pub subtype: i64,
+    /// Non-zero when `rate` is given.
+    pub has_rate: c_int,
+    /// The sample rate of audio.
+    pub rate: i64,
+    /// Non-zero sets the loop flag of audio.
+    pub loop_: c_int,
+}
+
 /// One entry of the C's layout table in `csrc/layout.c`.
 #[repr(C)]
 #[derive(Debug)]
@@ -324,6 +340,8 @@ pub const RIMG_E_CRC: c_int = 8;
 pub const RIMG_E_IO: c_int = 2;
 /// The bytes `rimg_pack` adds to a payload with a META block: header and META.
 pub const RIMG_PACK_MAX_EXTRA: usize = 0x120;
+/// The bytes `rimg_data` adds to a payload: `RIMG_DATA_END`.
+pub const RIMG_DATA_END: usize = 0x140;
 /// The shortest file `rimg_crc` and `rimg_validate` read: `RIMG_META_OFFSET`.
 pub const RIMG_MIN_FILE: usize = 0x60;
 
@@ -371,6 +389,15 @@ unsafe extern "C" {
         payload: *const c_void,
         payload_len: usize,
         opts: *const RimgPackOpts,
+        out: *mut c_void,
+        out_cap: usize,
+        out_len: *mut usize,
+    ) -> c_int;
+    /// Builds a data item into `out`, which holds `out_cap` bytes.
+    pub fn rimg_data(
+        payload: *const c_void,
+        payload_len: usize,
+        opts: *const RimgDataOpts,
         out: *mut c_void,
         out_cap: usize,
         out_len: *mut usize,
