@@ -812,6 +812,37 @@ fn a_folder_whose_name_breaks_the_rule_gets_no_lines() {
 }
 
 #[test]
+fn a_folder_that_starts_with_no_letter_or_digit_gets_no_lines() {
+    for dir in ["-", "-A", "_X"] {
+        let path = format!("UOS/HOLO/{dir}/DAY1.HTP");
+        let r = terminal_with(vec![(&path, data_item(0, "Bad", false))]);
+        assert_eq!(
+            subjects(&r, Check::Item),
+            ["/UOS/HOLO/NOTE.HTP"],
+            "folder {dir}"
+        );
+        assert!(r.verdicts.iter().all(|v| v.state == State::Held), "{r:#?}");
+    }
+}
+
+#[test]
+fn a_folder_that_starts_with_a_letter_or_digit_is_a_tape_folder() {
+    let r = terminal_with(vec![
+        ("UOS/HOLO/A-/DAY1.HTP", data_item(4, "a", false)),
+        ("UOS/HOLO/9_X/DAY1.HTP", data_item(4, "b", false)),
+    ]);
+    assert_eq!(
+        subjects(&r, Check::Item),
+        [
+            "/UOS/HOLO/NOTE.HTP",
+            "/UOS/HOLO/9_X/DAY1.HTP",
+            "/UOS/HOLO/A-/DAY1.HTP"
+        ]
+    );
+    assert!(r.verdicts.iter().all(|v| v.state == State::Held), "{r:#?}");
+}
+
+#[test]
 fn a_file_that_is_no_htp_in_a_tape_folder_is_no_fault() {
     let r = terminal_with(vec![("UOS/HOLO/LOGS/README.TXT", b"hi".to_vec())]);
     assert_eq!(subjects(&r, Check::Item), ["/UOS/HOLO/NOTE.HTP"]);
@@ -822,7 +853,7 @@ fn a_file_that_is_no_htp_in_a_tape_folder_is_no_fault() {
 fn tape_folders_in_any_case_come_by_the_bytes_of_their_names() {
     let r = terminal_with(vec![
         ("UOS/HOLO/logs/DAY1.HTP", data_item(4, "a", false)),
-        ("UOS/HOLO/_X/DAY1.HTP", data_item(4, "b", false)),
+        ("UOS/HOLO/a-b/DAY1.HTP", data_item(4, "b", false)),
         ("UOS/HOLO/ZED/DAY1.HTP", data_item(4, "c", false)),
     ]);
     assert_eq!(
@@ -830,7 +861,7 @@ fn tape_folders_in_any_case_come_by_the_bytes_of_their_names() {
         [
             "/UOS/HOLO/NOTE.HTP",
             "/UOS/HOLO/ZED/DAY1.HTP",
-            "/UOS/HOLO/_X/DAY1.HTP",
+            "/UOS/HOLO/a-b/DAY1.HTP",
             "/UOS/HOLO/logs/DAY1.HTP"
         ]
     );

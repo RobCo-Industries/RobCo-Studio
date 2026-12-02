@@ -855,12 +855,13 @@ fn images(copy: &mut [u8], entries: &[CardEntry], chain: Chain) -> Vec<CardFile>
 /// The name of the tape folder when `path` is a `.HTP` file right inside a
 /// tape folder of `folder`. A tape folder is a folder right inside
 /// `folder` whose name is 1 to 8 characters from `A-Z`, `0-9`, `_` and
-/// `-`, in any case.
+/// `-`, in any case, starting with a letter or a digit.
 fn tape_of<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
     let head = path.get(..folder.len())?;
     let rest = path.get(folder.len()..)?.strip_prefix('/')?;
     let (tape, _) = rest.split_once('/')?;
     let valid = (1..=8).contains(&tape.len())
+        && tape.as_bytes()[0].is_ascii_alphanumeric()
         && tape
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
