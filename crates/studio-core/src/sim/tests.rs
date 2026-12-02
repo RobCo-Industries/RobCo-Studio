@@ -1361,3 +1361,33 @@ fn run_limit_passed_inside_a_chunk_stops_before_the_next_line() {
     assert_eq!(got, [b"one".to_vec(), b"two".to_vec()]);
     assert!(run.line(b"two").is_some());
 }
+
+#[test]
+fn run_next_limit_counts_after_the_flush() {
+    // The first run times out with an unfinished line held, and its
+    // `line` callback sleeps longer than the limit of the next run. Only
+    // then does the stand-in write the line the next run waits for.
+    let stand = Stand::new(
+        Some(qmp_running()),
+        Some(pl011(vec![
+            Step::Bytes(b"held".to_vec()),
+            Step::WaitMark("flushed"),
+            Step::Bytes(b"\nnext\n".to_vec()),
+        ])),
+        Some(vec![Step::Drain]),
+    );
+    let next_limit = Duration::from_secs(2);
+    let mut m = started(&stand, timing());
+    let mut run = crate::serial::Run::new(Some(b"never"));
+    let mut got = Vec::new();
+    let stop = m.run(&mut run, ms(300), &mut |l| {
+        std::thread::sleep(next_limit + ms(1000));
+        got.push(l.to_vec());
+    });
+    assert!(matches!(stop, Ok(Stop::Timeout)), "{stop:?}");
+    assert_eq!(got, [b"held".to_vec()]);
+    stand.shared.update(|s| s.marks.push("flushed"));
+    let mut next = crate::serial::Run::new(Some(b"next"));
+    let (stop, _) = run_lines(&mut m, &mut next, next_limit);
+    assert_eq!(ended(&stop).outcome, crate::serial::Outcome::Matched);
+}

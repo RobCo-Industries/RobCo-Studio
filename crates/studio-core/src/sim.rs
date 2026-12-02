@@ -794,7 +794,6 @@ impl Machine {
     ) -> Result<Stop, SimError> {
         let deadline = self.since + limit;
         let stop = self.read_run(run, deadline, line);
-        self.since = Instant::now();
         if !matches!(stop, Ok(Stop::Ended(_))) {
             for whole in std::mem::take(&mut self.pending) {
                 line(&whole);
@@ -803,6 +802,8 @@ impl Machine {
                 line(&rest);
             }
         }
+        // The next limit counts from the return, after the slow `line`.
+        self.since = Instant::now();
         stop
     }
 
