@@ -3,7 +3,7 @@
 //! Error codes and the exit code of each.
 //!
 //! Implements RobCo-Core `docs/spec/STUDIO_CLI.md`, "Exit codes" and
-//! "Error codes", as read at RobCo-Core commit `e004c73`. Every error of
+//! "Error codes", as read at RobCo-Core commit `8cb002c`. Every error of
 //! [`crate::manifest`], [`crate::resolve`], [`crate::install`] and
 //! [`crate::boot`] gives its code through [`ErrorCode`], and [`exit_code`]
 //! maps a code to the number the command ends with.
@@ -41,6 +41,7 @@ pub const CODES: &[(&str, u8)] = &[
     ("new: template", 3),
     ("new: exists", 3),
     ("run: board", 3),
+    ("run: kernel", 3),
     ("test: none", 3),
     ("test: name", 3),
     ("test: syntax", 3),
@@ -86,6 +87,8 @@ pub const CODES: &[(&str, u8)] = &[
     ("guest: fault", 8),
     ("guest: runner", 8),
     ("test: failed", 1),
+    ("card: failed", 1),
+    ("boot: failed", 1),
     ("io: read", 9),
     ("io: write", 9),
     ("internal", 10),
