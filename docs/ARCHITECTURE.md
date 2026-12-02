@@ -230,7 +230,7 @@ flowchart TB
 |---|---|
 | A failure before QEMU after the card checks held | The `error` line follows the card verdicts. No verdict of the boot is written. |
 | QEMU does not start or does not answer | Every check of the boot is `not run`, and the command ends with the `sim:` code |
-| What QEMU prints | Standard error becomes `diagnostic` lines with `program` `qemu`, after the boot ended. Standard output goes nowhere. |
+| What QEMU prints | Standard error becomes `diagnostic` lines with `program` `qemu`, after the boot ended. At most 1 MiB is kept, and 4 KiB of a line. The rest is read and dropped, so QEMU never blocks, and a last line says the output was cut. Standard output goes nowhere. |
 | The ports | The tool binds three ports on `127.0.0.1`, reads them and frees them before QEMU starts, so another program could take one in between. QEMU then fails to start, with `sim: start`. |
 
 ### studio-net

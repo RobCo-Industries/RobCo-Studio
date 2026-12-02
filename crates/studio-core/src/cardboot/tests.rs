@@ -226,6 +226,64 @@ fn the_times_count_from_the_cont_answer() {
     assert!(drove.ms >= floor, "{}", drove.ms);
 }
 
+/// A reader that gives `left` bytes of `fill`, a newline every `every`
+/// bytes when set, then the end.
+struct Endless {
+    left: usize,
+    every: Option<usize>,
+    at: usize,
+}
+
+impl std::io::Read for Endless {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min(self.left);
+        for b in &mut buf[..n] {
+            self.at += 1;
+            *b = match self.every {
+                Some(e) if self.at % e == 0 => b'\n',
+                _ => b'x',
+            };
+        }
+        self.left -= n;
+        Ok(n)
+    }
+}
+
+#[test]
+fn stderr_keeps_short_output_whole() {
+    let got = collect_stderr(&b"one\r\ntwo\nlast"[..]);
+    assert_eq!(got, ["one", "two", "last"]);
+}
+
+#[test]
+fn stderr_past_the_cap_is_cut_and_read_to_the_end() {
+    let total = STDERR_CAP * 4;
+    let mut r = Endless {
+        left: total,
+        every: Some(80),
+        at: 0,
+    };
+    let got = collect_stderr(&mut r);
+    assert_eq!(r.left, 0, "the reader was not drained");
+    let kept: usize = got.iter().map(String::len).sum();
+    assert!(kept <= STDERR_CAP + 256, "kept {kept} bytes");
+    assert!(got.last().unwrap().contains("cut"), "{:?}", got.last());
+}
+
+#[test]
+fn stderr_one_endless_line_is_cut() {
+    let mut r = Endless {
+        left: STDERR_CAP * 2,
+        every: None,
+        at: 0,
+    };
+    let got = collect_stderr(&mut r);
+    assert_eq!(r.left, 0, "the reader was not drained");
+    assert!(got.iter().all(|l| l.len() <= STDERR_LINE.max(256)));
+    assert_eq!(got[0].len(), STDERR_LINE);
+    assert!(got.last().unwrap().contains("cut"), "{:?}", got.last());
+}
+
 // The steps before QEMU.
 
 /// A folder of the test's own, removed on drop.

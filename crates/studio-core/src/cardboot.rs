@@ -23,7 +23,7 @@
 //! The caller writes every line through [`Report`], as the boot goes.
 
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind};
+use std::io::ErrorKind;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -633,13 +633,7 @@ fn start(req: &Request<'_>, ready: &Ready, report: &mut dyn Report) -> Result<St
             )
         })?;
     process.stderr = guarded.take_stderr().map(|s| {
-        std::thread::spawn(move || {
-            BufReader::new(s)
-                .split(b'\n')
-                .map_while(Result::ok)
-                .map(|l| crate::serial::text(l.strip_suffix(b"\r").unwrap_or(&l)))
-                .collect()
-        })
+        std::thread::spawn(move || collect_stderr(s))
     });
     process.guarded = Some(guarded);
     let mut machine = sim::Machine::connect(&ports, Timing::default())
@@ -652,6 +646,60 @@ fn start(req: &Request<'_>, ready: &Ready, report: &mut dyn Report) -> Result<St
         machine: Some(machine),
         process,
     })
+}
+
+/// The most bytes of QEMU's standard error kept, line ends left out.
+/// The rest is read and dropped, so QEMU never blocks on a full pipe.
+const STDERR_CAP: usize = 1 << 20;
+
+/// The most bytes kept of one line of QEMU's standard error. The rest of
+/// the line is read and dropped.
+const STDERR_LINE: usize = 4 << 10;
+
+/// Reads QEMU's standard error to its end and returns its lines, at most
+/// [`STDERR_CAP`] bytes in all and [`STDERR_LINE`] in a line. When it
+/// drops bytes, one last line says that the output was cut.
+fn collect_stderr(mut s: impl std::io::Read) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = Vec::new();
+    let mut kept = 0usize;
+    let mut cut = false;
+    let mut chunk = [0u8; 8 << 10];
+    let finish = |line: &mut Vec<u8>, lines: &mut Vec<String>| {
+        let l = line.strip_suffix(b"\r").unwrap_or(line);
+        lines.push(crate::serial::text(l));
+        line.clear();
+    };
+    loop {
+        let n = match s.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        for &b in &chunk[..n] {
+            if b == b'\n' {
+                if !line.is_empty() || kept < STDERR_CAP {
+                    finish(&mut line, &mut lines);
+                }
+            } else if kept < STDERR_CAP && line.len() < STDERR_LINE {
+                line.push(b);
+                kept += 1;
+            } else {
+                cut = true;
+            }
+        }
+    }
+    if !line.is_empty() {
+        finish(&mut line, &mut lines);
+    }
+    if cut {
+        lines.push(format!(
+            "QEMU's standard error was cut: at most {STDERR_CAP} bytes are kept, \
+             and {STDERR_LINE} bytes in a line"
+        ));
+    }
+    lines
 }
 
 /// Moves the parts out of `p`, so the caller stops them.
