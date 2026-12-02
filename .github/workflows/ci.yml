@@ -166,7 +166,7 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
     env:
-      PIPOS_COMMIT: a390ec51e5a7c76101c78771758f36c62922aeb7
+      PIPOS_COMMIT: e3b3b14cf6f2cffc4edbec5fe48d7dcf89562be1
       XPACK_RELEASE: 15.2.1-1.1
       XPACK_SHA256: da6a49ad4003944b823c6c93702a8787c922ab34bd7e918ec0eaf6933a9b1ff6
     steps:
@@ -298,7 +298,7 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
     env:
-      PIPOS_COMMIT: a390ec51e5a7c76101c78771758f36c62922aeb7
+      PIPOS_COMMIT: e3b3b14cf6f2cffc4edbec5fe48d7dcf89562be1
       XPACK_RELEASE: 15.2.1-1.1
       XPACK_SHA256: da6a49ad4003944b823c6c93702a8787c922ab34bd7e918ec0eaf6933a9b1ff6
       RUSTUP_VERSION: 1.28.2
