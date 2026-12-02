@@ -822,18 +822,21 @@ impl Machine {
     /// wait ahead of the reader's. Once `cont` is answered the machine
     /// runs and the reader starts, so every close from then on is
     /// `sim: died`.
+    ///
+    /// On a machine that already runs it sends nothing and takes no
+    /// lock: it only starts a thread that failed to start.
     pub fn cont(&mut self) -> Result<(), SimError> {
         // A serial port that closed while the machine was stopped never ran.
         if !self.running {
             self.read_before_running()
                 .map_err(|f| f.into_sim(self.running))?;
+            lock(&self.qmp)
+                .and_then(|mut q| q.command("cont"))
+                .map_err(|f| f.into_sim(self.running))?;
+            let answered = Instant::now();
+            self.running = true;
+            self.since = answered;
         }
-        lock(&self.qmp)
-            .and_then(|mut q| q.command("cont"))
-            .map_err(|f| f.into_sim(self.running))?;
-        let answered = Instant::now();
-        self.running = true;
-        self.since = answered;
         // A second `cont` keeps both threads, with the bytes and the
         // failure they hold.
         if self.keeper.is_none() {

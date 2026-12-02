@@ -536,6 +536,17 @@ fn machine_connects_to_all_three() {
 }
 
 #[test]
+fn cont_again_sends_nothing() {
+    let stand = Stand::qmp(qmp_running());
+    let mut m = Machine::connect(&stand.ports, timing()).unwrap();
+    m.cont().unwrap();
+    m.cont().unwrap();
+    drop(m);
+    let seen = stand.finish();
+    assert_eq!(names_but_pings(&seen), ["qmp_capabilities", "cont"]);
+}
+
+#[test]
 fn machine_without_a_mini_uart() {
     let mut stand = Stand::new(Some(qmp_running()), Some(vec![Step::Drain]), None);
     stand.ports.mini_uart = None;
