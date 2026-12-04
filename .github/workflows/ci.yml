@@ -104,6 +104,10 @@ jobs:
         run: python3 scripts/check-pins.py
       - name: No workflow file repeats a key
         run: python3 scripts/check-workflows.py
+      - name: Actions pinned by commit, no expression in a script
+        run: |
+          shopt -s nullglob
+          python3 -I external/robco-core/tools/check_workflow_exprs.py .github/workflows/*.yml .github/workflows/*.yaml
 
   # The release build of robco for the three systems, with its checks.
   # The same workflow builds the pre-release in prerelease.yml.
