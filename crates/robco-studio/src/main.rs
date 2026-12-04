@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `robco-studio [--theme NAME] [FOLDER]` opens the Studio window, on
-//! FOLDER as the project when one is given, with the theme NAME, a theme
+//! `robco-studio [--theme NAME] [FOLDER | NAME.robco]` opens the Studio
+//! window, on FOLDER as the project when one is given, or on the folder
+//! that holds the manifest NAME.robco, with the theme NAME, a theme
 //! that ships or one of the person's own, in any case. With a theme asked
 //! for, it writes no settings in the run. `robco-studio --version` prints
 //! the version.
@@ -13,7 +14,7 @@ use robco_studio::theme;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: robco-studio [--theme NAME] [FOLDER]";
+const USAGE: &str = "usage: robco-studio [--theme NAME] [FOLDER | NAME.robco]";
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq)]
@@ -47,7 +48,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
         } else if folder.is_none() {
             folder = Some(PathBuf::from(a));
         } else {
-            return Err(format!("robco-studio: one folder at most\n{USAGE}"));
+            return Err(format!("robco-studio: one project at most\n{USAGE}"));
         }
     }
     Ok(Args::Open {
@@ -192,7 +193,10 @@ mod tests {
 
     #[test]
     fn the_usage_line() {
-        assert_eq!(USAGE, "usage: robco-studio [--theme NAME] [FOLDER]");
+        assert_eq!(
+            USAGE,
+            "usage: robco-studio [--theme NAME] [FOLDER | NAME.robco]"
+        );
         let e = args(&["a", "b"]).unwrap_err();
         assert!(e.ends_with(USAGE), "{e}");
         assert_eq!(args(&["--version"]), Ok(Args::Version));

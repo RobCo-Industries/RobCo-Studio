@@ -778,7 +778,7 @@ impl Editor {
         for (i, d) in self.docs.iter().enumerate() {
             let icon = if d.path.extension().is_some_and(|e| e == "c" || e == "h") {
                 Icon::FileC
-            } else if d.name() == "robco.toml" {
+            } else if crate::project::is_manifest_name(&d.name()) {
                 Icon::Manifest
             } else {
                 Icon::File
