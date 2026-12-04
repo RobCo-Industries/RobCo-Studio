@@ -87,14 +87,14 @@ Each spike has its own page in [`docs/spikes`](spikes/). This page is the index.
 
 ## Choices these results leave open
 
-The owner decides. Each point lists the options as its page gives them. No option is picked here.
+No option is picked yet. Each point lists the options as its page gives them.
 
 ### Building tapes, from K2
 
-- How do the path maps reach the compiler? (a) `flags.json` carries placeholders for the project and toolchain directories, (b) Studio adds the maps itself, or (c) tape builds drop `-g`. [K2](spikes/K2.md#open-points-for-the-owner)
-- Where does `-fno-ident` come from? (a) `pipos-app.mk` adds it, (b) Studio adds it, or (c) only the ELF and the `.HTP` are compared. [K2](spikes/K2.md#open-points-for-the-owner)
-- How is `libpip.a` made equal? (a) Pip-OS moves to `ar rcsD`, (b) the SDK ships a prebuilt archive, or (c) only the ELF and the `.HTP` must be equal. [K2](spikes/K2.md#open-points-for-the-owner)
-- How are ELFs compared? (a) without debug info, or (b) only the `.HTP` is compared. [K2](spikes/K2.md#open-points-for-the-owner)
+- How do the path maps reach the compiler? (a) `flags.json` carries placeholders for the project and toolchain directories, (b) Studio adds the maps itself, or (c) tape builds drop `-g`. [K2](spikes/K2.md#open-points)
+- Where does `-fno-ident` come from? (a) `pipos-app.mk` adds it, (b) Studio adds it, or (c) only the ELF and the `.HTP` are compared. [K2](spikes/K2.md#open-points)
+- How is `libpip.a` made equal? (a) Pip-OS moves to `ar rcsD`, (b) the SDK ships a prebuilt archive, or (c) only the ELF and the `.HTP` must be equal. [K2](spikes/K2.md#open-points)
+- How are ELFs compared? (a) without debug info, or (b) only the `.HTP` is compared. [K2](spikes/K2.md#open-points)
 
 ### Shipping QEMU, from K1
 
