@@ -79,3 +79,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - `studio-core::card` leaves every validation step of a data item to the library. Its own Rust check of the data block, with the offsets of the format and an ABI major written as a number, is gone. The verdicts are the same.
 - The tests of `studio-core::suite` run the library's suite manifest vectors, all 57 at this pin, in place of their own rows for the same cases.
 - Every workflow pins its actions by a full commit and passes values to scripts through `env:`. The `pins` job checks both with the library's workflow checker.
+
+### Fixed
+
+- The editor's banner wraps its text inside the pane and keeps its button in view at every pane width. Its button goes below a text too long for one line. A banner that would take more than half the pane cuts its text to one line, with the whole sentence on hover.

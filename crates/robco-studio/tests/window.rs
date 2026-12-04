@@ -2974,3 +2974,76 @@ fn a_click_behind_the_theme_editor_says_why() {
     h.run_steps(2);
     assert_eq!(h.state().front(), Front::Nothing);
 }
+
+/// The banner of a refused name.
+const BAD_NAME: &str = "Studio cannot read this folder's robco.toml: manifest: name: \"@NAME@\": '@' is not one of A to Z, 0 to 9, _ and -";
+
+/// The banner's text and button lie inside the editor pane and the window.
+fn banner_fits(h: &Harness<'static, Studio>, text: &str) -> Option<egui::Rect> {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+    let pane = h.state().place_rect(Place::Editor)?;
+    let label = h.get_by_label(text).rect();
+    let button = h
+        .query_all_by_label("Open another folder")
+        .find(|n| n.accesskit_node().role() == Role::Button)?
+        .rect();
+    for (what, r) in [("text", label), ("button", button)] {
+        assert!(pane.contains_rect(r), "{what} {r:?} is not inside {pane:?}");
+        assert!(
+            screen.contains_rect(r),
+            "{what} {r:?} is outside the window"
+        );
+    }
+    assert!(
+        label.width() <= pane.width(),
+        "{label:?} is wider than {pane:?}"
+    );
+    Some(pane)
+}
+
+#[test]
+fn a_long_banner_wraps_and_keeps_its_button() {
+    let a = pipes("bad-name").unwrap();
+    let manifest = std::fs::read_to_string(a.join("robco.toml")).unwrap();
+    std::fs::write(
+        a.join("robco.toml"),
+        manifest.replace("name = \"PIPES\"", "name = \"@NAME@\""),
+    )
+    .unwrap();
+    let b = sample("bad-name-next").unwrap();
+    let (mut h, _fake) = with_fake(Some(&*a), Some(Choice::Chosen(b.to_path_buf())));
+    banner_fits(&h, BAD_NAME).unwrap();
+    // The narrowest editor the layout allows.
+    h.state_mut().layout.files = true;
+    h.state_mut().layout.files_w = 1.0e4;
+    h.state_mut().layout.sim_w = 1.0e4;
+    h.run_steps(3);
+    let pane = banner_fits(&h, BAD_NAME).unwrap();
+    assert!(pane.width() <= 200.0, "the editor is {pane:?}");
+    h.get_by_label("Open another folder").click();
+    h.run_steps(3);
+    assert!(tree_root(&h, &folder_name(&b)).is_some());
+}
+
+#[test]
+fn a_short_banner_stays_on_one_line() {
+    let d = sample("short-banner").unwrap();
+    let text = "This folder has no robco.toml, so Studio cannot build it.";
+    let mut h = harness(Some(&*d));
+    // A wide editor: Files hidden, the simulator at its least.
+    h.state_mut().layout.files = false;
+    h.state_mut().layout.sim_w = 0.0;
+    h.run_steps(3);
+    banner_fits(&h, text).unwrap();
+    let label = h.get_by_label(text).rect();
+    let button = h.get_by_label("Open another folder").rect();
+    assert!(label.height() <= button.height(), "{label:?} wraps");
+    assert!(
+        button.left() > label.right(),
+        "{button:?} is not right of {label:?}"
+    );
+    assert!(
+        button.top() < label.bottom(),
+        "{button:?} is not on the text's line"
+    );
+}

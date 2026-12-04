@@ -145,6 +145,18 @@ fn render_the_window() {
     open_main(&mut h3);
     shot(&mut h3, &dir, "window-longname.png").unwrap();
     drop(h3);
+    // A name the manifest refuses: the banner wraps and keeps its button.
+    std::fs::write(
+        ln.join("robco.toml"),
+        MANIFEST.replace("name = \"PIPES\"", "name = \"@NAME@\""),
+    )
+    .unwrap();
+    let mut h4 = harness(Some(&ln));
+    shot(&mut h4, &dir, "window-banner.png").unwrap();
+    h4.state_mut().layout.files_w = 10_000.0;
+    h4.state_mut().layout.sim_w = 10_000.0;
+    shot(&mut h4, &dir, "window-banner-narrow.png").unwrap();
+    drop(h4);
     h.state_mut().page = Page::Card;
     shot(&mut h, &dir, "window-card.png").unwrap();
     h.state_mut().page = Page::Project;
