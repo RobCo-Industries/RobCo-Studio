@@ -64,16 +64,16 @@ fn opts() -> SimpleFileOptions {
 }
 
 /// The `templates.json` of the small package: one template.
-const TEMPLATES_JSON: &[u8] = br#"{"format": 1, "templates": [{"id": "holotape-c", "title": "C", "description": "A tape.", "kind": "holotape", "files": [{"path": "robco.toml", "substitute": true}, {"path": "src/main.c", "substitute": false}]}]}
+const TEMPLATES_JSON: &[u8] = br#"{"format": 1, "templates": [{"id": "holotape-c", "title": "C", "description": "A tape.", "kind": "holotape", "files": [{"path": "src/main.c", "substitute": false}, {"path": "template.robco", "substitute": true}]}]}
 "#;
 
-/// A `robco.toml` of a template: one source, no icon.
+/// A `template.robco` of a template: one source, no icon.
 const ROBCO_TOML: &[u8] = b"format = 1\n\n[project]\nname = \"@NAME@\"\nversion = \"0.1.0\"\nkind = \"holotape\"\nsubtype = \"utility\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.4\"\n";
 
 /// The files of a small `templates` package.
 fn files() -> Vec<(&'static str, &'static [u8])> {
     vec![
-        ("holotape-c/robco.toml", ROBCO_TOML),
+        ("holotape-c/template.robco", ROBCO_TOML),
         ("holotape-c/src/main.c", b"int main(void) { return 0; }\n"),
         ("LICENSES/MIT.txt", b"MIT\n"),
         ("templates.json", TEMPLATES_JSON),
@@ -2216,7 +2216,7 @@ fn install_refuses_a_templates_package_over_its_template_limits() {
 fn install_refuses_a_template_id_without_a_folder() {
     let json = String::from_utf8(TEMPLATES_JSON.to_vec()).unwrap().replacen(
         "[{\"id\"",
-        "[{\"id\": \"holotape-b\", \"title\": \"B\", \"description\": \"B.\", \"kind\": \"holotape\", \"files\": [{\"path\": \"robco.toml\", \"substitute\": true}]}, {\"id\"",
+        "[{\"id\": \"holotape-b\", \"title\": \"B\", \"description\": \"B.\", \"kind\": \"holotape\", \"files\": [{\"path\": \"template.robco\", \"substitute\": true}]}, {\"id\"",
         1,
     );
     let mut put = files();

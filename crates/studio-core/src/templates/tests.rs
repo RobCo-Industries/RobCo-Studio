@@ -23,8 +23,8 @@ const SPEC_JSON: &str = r#"{
       "kind": "holotape",
       "files": [
         {"path": "icon.pbm", "substitute": false},
-        {"path": "robco.toml", "substitute": true},
         {"path": "src/main.c", "substitute": false},
+        {"path": "template.robco", "substitute": true},
         {"path": "tests/golden/start/ready.png", "substitute": false},
         {"path": "tests/start.toml", "substitute": false}
       ]
@@ -50,8 +50,8 @@ impl Pkg {
     fn spec_with(json: &str) -> Self {
         let mut files: Vec<(String, Vec<u8>)> = [
             "icon.pbm",
-            "robco.toml",
             "src/main.c",
+            "template.robco",
             "tests/golden/start/ready.png",
             "tests/start.toml",
         ]
@@ -179,7 +179,7 @@ fn the_spec_example_is_valid_and_typed() {
         .iter()
         .map(|f| (f.path.as_str(), f.substitute, f.size))
         .collect();
-    assert_eq!(paths[1], ("robco.toml", true, 9));
+    assert_eq!(paths[2], ("template.robco", true, 9));
     assert_eq!(paths.len(), 5);
     // An archive may hold its folders as entries, and a cache does.
     let p = Pkg::spec()
@@ -196,7 +196,8 @@ fn the_spec_example_is_valid_and_typed() {
 fn the_smallest_real_shape_is_valid() {
     let json = SPEC_JSON
         .replace("        {\"path\": \"icon.pbm\", \"substitute\": false},\n", "")
-        .replace(",\n        {\"path\": \"src/main.c\", \"substitute\": false},\n        {\"path\": \"tests/golden/start/ready.png\", \"substitute\": false},\n        {\"path\": \"tests/start.toml\", \"substitute\": false}", "");
+        .replace("        {\"path\": \"src/main.c\", \"substitute\": false},\n", "")
+        .replace(",\n        {\"path\": \"tests/golden/start/ready.png\", \"substitute\": false},\n        {\"path\": \"tests/start.toml\", \"substitute\": false}", "");
     let p = Pkg::json(&json)
         .without("holotape-c/icon.pbm")
         .without("holotape-c/src/main.c")
@@ -213,14 +214,14 @@ fn bad_cases() -> Vec<(&'static str, Pkg, &'static str, &'static str)> {
     let m = "templates: manifest";
     let two = SPEC_JSON.replacen(
         "  \"templates\": [\n    {",
-        "  \"templates\": [\n    {\"id\": \"holotape-b\", \"title\": \"B\", \"description\": \"B.\", \"kind\": \"holotape\", \"files\": [{\"path\": \"robco.toml\", \"substitute\": true}]},\n    {",
+        "  \"templates\": [\n    {\"id\": \"holotape-b\", \"title\": \"B\", \"description\": \"B.\", \"kind\": \"holotape\", \"files\": [{\"path\": \"template.robco\", \"substitute\": true}]},\n    {",
         1,
     );
     vec![
         ("id without folder", Pkg::json(&two), m, "holotape-b/"),
         ("listed file absent", Pkg::spec().without("holotape-c/icon.pbm"), m, "holotape-c/icon.pbm"),
         ("unlisted template file", Pkg::spec().with("holotape-c/x.c", b"x"), m, "holotape-c/x.c"),
-        ("unlisted template folder", Pkg::spec().with("holotape-b/robco.toml", b"x"), m, "holotape-b"),
+        ("unlisted template folder", Pkg::spec().with("holotape-b/template.robco", b"x"), m, "holotape-b"),
         ("empty folder in a template", Pkg::spec().folder("holotape-c/empty"), m, "holotape-c/empty"),
         ("extra root file", Pkg::spec().with("README.txt", b"x"), m, "README.txt"),
         ("extra root folder", Pkg::spec().folder("docs"), m, "docs"),
@@ -228,7 +229,7 @@ fn bad_cases() -> Vec<(&'static str, Pkg, &'static str, &'static str)> {
         ("no licence", Pkg::spec().without("LICENSES/MIT.txt"), "package: manifest", "LICENSES/MIT.txt"),
         ("no templates.json", Pkg::spec().without(TEMPLATES_LIST), m, TEMPLATES_LIST),
         ("folders differ by case", Pkg::spec().with("holotape-c/Src/x.c", b"x").not_in_sdk("holotape-c/Src/x.c"), m, "only in case"),
-        ("files differ by case", Pkg::edit("\"icon.pbm\"", "\"ROBCO.toml\"").without("holotape-c/icon.pbm").with("holotape-c/ROBCO.toml", b"x").not_in_sdk("holotape-c/ROBCO.toml"), m, "only in case"),
+        ("files differ by case", Pkg::edit("\"icon.pbm\"", "\"SRC/main.c\"").without("holotape-c/icon.pbm").with("holotape-c/SRC/main.c", b"x").not_in_sdk("holotape-c/SRC/main.c"), m, "only in case"),
         ("reserved path", Pkg::edit("\"icon.pbm\"", "\"build/x\"").without("holotape-c/icon.pbm").with("holotape-c/build/x", b"x"), m, "build"),
         ("reserved lock", Pkg::edit("\"icon.pbm\"", "\"Robco.Lock\"").without("holotape-c/icon.pbm").with("holotape-c/Robco.Lock", b"x"), m, "robco.lock"),
         ("token in a path", Pkg::edit("\"icon.pbm\"", "\"@NAME@.pbm\""), m, "'@' is not one of"),
@@ -239,7 +240,11 @@ fn bad_cases() -> Vec<(&'static str, Pkg, &'static str, &'static str)> {
         ("outside ASCII", Pkg::edit("\"icon.pbm\"", "\"ic\u{f3}n.pbm\""), m, "is not one of"),
         ("reserved in case", Pkg::edit("\"icon.pbm\"", "\"BUILD/x\"").without("holotape-c/icon.pbm").with("holotape-c/BUILD/x", b"x"), m, "build"),
         ("dot dot", Pkg::edit("\"icon.pbm\"", "\"../icon.pbm\""), m, "icon.pbm"),
-        ("no robco.toml", Pkg::edit("\"robco.toml\"", "\"robco.tom\"").without("holotape-c/robco.toml").with("holotape-c/robco.tom", b"x"), m, "robco.toml"),
+        ("no template.robco", Pkg::edit("\"template.robco\"", "\"template.robc\"").without("holotape-c/template.robco").with("holotape-c/template.robc", b"x"), m, "template.robco"),
+        ("robco.toml and no template.robco", Pkg::edit("{\"path\": \"src/main.c\", \"substitute\": false},\n        {\"path\": \"template.robco\", \"substitute\": true}", "{\"path\": \"robco.toml\", \"substitute\": true},\n        {\"path\": \"src/main.c\", \"substitute\": false}").without("holotape-c/template.robco").with("holotape-c/robco.toml", b"x"), m, "lists robco.toml, the old name"),
+        ("a second .robco", Pkg::edit("\"icon.pbm\"", "\"a.robco\"").without("holotape-c/icon.pbm").with("holotape-c/a.robco", b"x"), m, "a.robco"),
+        ("a .Robco under src", Pkg::edit("\"src/main.c\"", "\"src/x.Robco\"").without("holotape-c/src/main.c").with("holotape-c/src/x.Robco", b"x"), m, "src/x.Robco"),
+        ("template.robco under src", Pkg::edit("\"src/main.c\"", "\"src/template.robco\"").without("holotape-c/src/main.c").with("holotape-c/src/template.robco", b"x"), m, "src/template.robco"),
         ("files not sorted", Pkg::edit("\"icon.pbm\"", "\"z.pbm\""), m, "sorted"),
         ("unknown field", Pkg::edit("\"kind\": \"holotape\",", "\"kind\": \"holotape\", \"x\": 1,"), m, "x is not a field"),
         ("missing title", Pkg::edit("\"title\": \"Holotape in C\",", ""), m, "title"),
@@ -367,7 +372,7 @@ fn each_limit_holds_at_its_value_and_refuses_one_below() {
 #[test]
 fn template_paths_stay_one_plain_name_per_component() {
     for ok in [
-        "robco.toml",
+        "template.robco",
         "src/main.c",
         "tests/golden/start/ready.png",
         "a-b/c.d",
@@ -416,11 +421,25 @@ fn reserved_paths_are_refused_in_any_case() {
         "build/x",
         "BUILD/gen/a.c",
         "build",
+        "a.robco",
+        "Template.robco",
+        "TEMPLATE.ROBCO",
+        "src/x.Robco",
+        "src/template.robco",
+        "x.robco/y.robco",
     ] {
         let e = check_not_reserved("k", bad).unwrap_err();
         assert!(e.detail.contains(bad), "{}", e.detail);
     }
-    for ok in ["robco.toml", "builds/x", "src/build/x", "robco.lock.txt"] {
+    for ok in [
+        "template.robco",
+        "robco.toml",
+        "x.robco/a.c",
+        "builds/x",
+        "src/build/x",
+        "robco.lock.txt",
+        "a.robco.txt",
+    ] {
         assert!(check_not_reserved("k", ok).is_ok(), "{ok}");
     }
 }
@@ -442,7 +461,7 @@ fn tokens_are_read_from_the_left() {
     assert_eq!(got, vec![&b"@NAME@"[..], b"@A_B@"]);
 }
 
-/// The `robco.toml` of `holotape-c`, as RobCo-Reel's template holds it.
+/// The `template.robco` of `holotape-c`, as RobCo-Reel's template holds it.
 const REEL_TOML: &str = "format = 1\n\n[project]\nname = \"@NAME@\"\ntitle = \"@NAME@\"\nversion = \"0.1.0\"\nkind = \"holotape\"\nsubtype = \"utility\"\nicon = \"icon.pbm\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.0\"\n\n[build]\nbackend = \"robco\"\nsources = [\"src/*.c\"]\n";
 
 /// The scenario of `holotape-c`, as RobCo-Reel's template holds it.
@@ -468,7 +487,7 @@ impl Mem {
     fn reel() -> Self {
         Self(vec![
             ("icon.pbm".into(), false, reel_icon()),
-            ("robco.toml".into(), true, REEL_TOML.into()),
+            ("template.robco".into(), true, REEL_TOML.into()),
             (
                 "src/main.c".into(),
                 false,
@@ -485,7 +504,7 @@ impl Mem {
     fn toml(self, from: &str, to: &str) -> Self {
         assert!(REEL_TOML.contains(from), "{from}");
         self.put(
-            "robco.toml",
+            "template.robco",
             true,
             REEL_TOML.replacen(from, to, 1).as_bytes(),
         )
@@ -555,11 +574,11 @@ fn each_file_rule_is_refused_with_its_code() {
         ("another token", Mem::reel().toml("version", "# @TITLE@\nversion"), "templates: token", "@TITLE@"),
         ("a token in a copied file is kept", Mem::reel().put("src/main.c", false, b"/* @TITLE@ */ int x;\n"), "", ""),
         ("a token in another substitute file", Mem::reel().put("src/main.c", true, b"/* @TITLE@ */\n"), "templates: token", "src/main.c"),
-        ("robco.toml not substituted", Mem::reel().put("robco.toml", false, REEL_TOML.as_bytes()), m, "substitute"),
+        ("template.robco not substituted", Mem::reel().put("template.robco", false, REEL_TOML.as_bytes()), m, "substitute"),
         ("not a manifest", Mem::reel().toml("format = 1", "format = 2"), m, "format"),
         ("a fixed name", Mem::reel().toml("name = \"@NAME@\"", "name = \"PIPES\""), m, "@NAME@"),
         ("a name and more", Mem::reel().toml("name = \"@NAME@\"", "name = \"@NAME@X\""), m, "@NAME@"),
-        ("a name by an escape", Mem::reel().toml("name = \"@NAME@\"", "name = \"\\u0040NAME@\""), m, "robco.toml"),
+        ("a name by an escape", Mem::reel().toml("name = \"@NAME@\"", "name = \"\\u0040NAME@\""), m, "template.robco"),
         ("a title of 64 with the name at 8", Mem::reel().toml("title = \"@NAME@\"", &long(56)), "", ""),
         ("a title of 65 with the name at 8", Mem::reel().toml("title = \"@NAME@\"", &long(57)), m, "title"),
         ("a token in the version", Mem::reel().toml("version = \"0.1.0\"", "version = \"@NAME@\""), m, "version"),
@@ -582,7 +601,7 @@ fn each_file_rule_is_refused_with_its_code() {
 }
 
 /// The tokens of every file come first, in the order of `files`, then
-/// `robco.toml`.
+/// `template.robco`.
 #[test]
 fn the_tokens_come_before_the_manifest() {
     let mem = Mem::reel()
@@ -601,7 +620,7 @@ fn a_package_of_many_templates_checks_fast() {
         .map(|i| {
             format!(
                 r#"{{"id": "t{i:05}", "title": "T", "description": "D", "kind": "holotape",
-  "files": [{{"path": "robco.toml", "substitute": true}}]}}"#
+  "files": [{{"path": "template.robco", "substitute": true}}]}}"#
             )
         })
         .collect();
@@ -609,7 +628,7 @@ fn a_package_of_many_templates_checks_fast() {
     let mut p = Pkg::spec_with(&json);
     p.files.retain(|(f, _)| !f.starts_with("holotape-c/"));
     p.files
-        .extend((0..n).map(|i| (format!("t{i:05}/robco.toml"), b"x\n".to_vec())));
+        .extend((0..n).map(|i| (format!("t{i:05}/template.robco"), b"x\n".to_vec())));
     let limits = Limits {
         list: u64::MAX,
         ..Limits::DEFAULT
@@ -633,7 +652,7 @@ fn fenced<'a>(part: &'a str, lang: &str) -> Vec<&'a str> {
 }
 
 /// "The holotape-c template" of SDK_PACKAGE.md gives `templates.json`,
-/// `robco.toml` and `tests/start.toml` byte for byte, for ABI 1.0 and a
+/// `template.robco` and `tests/start.toml` byte for byte, for ABI 1.0 and a
 /// push of the list knob. The fixtures here hold the same bytes.
 #[test]
 fn fixtures_hold_the_template_bytes_of_the_spec() {

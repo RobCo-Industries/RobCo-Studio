@@ -12,7 +12,7 @@
 //! The check has two parts, as "The one check" places them. [`validate`]
 //! reads no file of a template. [`validate_files`] reads the files of one
 //! template, by "What the files of a template must hold": the tokens of
-//! each `substitute` file, then `robco.toml`. It asks the caller for the
+//! each `substitute` file, then `template.robco`. It asks the caller for the
 //! bytes of a file through [`TemplateFiles`]: the installer answers from
 //! the archive, `robco new` from the cache. The hash of each file against
 //! `sdk.json` stays with the installer.
@@ -42,9 +42,9 @@ const SDK_JSON: &str = "sdk.json";
 /// file system cannot map another spelling onto them.
 pub const RESERVED: &[&str] = &["robco.lock", "build"];
 
-/// The file every template holds at its root: it makes the folder a
-/// project.
-pub const PROJECT_MANIFEST: &str = "robco.toml";
+/// The manifest of a template, at its root. `robco new` writes it as
+/// `NAME.robco`, which makes the new folder a project.
+pub const TEMPLATE_MANIFEST: &str = "template.robco";
 
 /// The kind of one entry of a package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,7 +247,7 @@ fn check_sdk(sdk: &SdkJson) -> Result<(), Error> {
 /// It checks, in this order: `sdk.json` names the package, keeps the
 /// property table of the spec, and keeps its limit; `templates.json` is there, keeps its limit, and has the form,
 /// format, fields, sort orders, ids, paths, reserved names and
-/// `robco.toml` of the spec; no entry is a link or other kind; no two
+/// `template.robco` of the spec; no entry is a link or other kind; no two
 /// entries differ only in case; the root holds the layout and nothing else;
 /// each listed template file is there, and a template folder holds only
 /// its listed files and their folders; every file but `sdk.json` is in
@@ -484,7 +484,7 @@ pub trait TemplateFiles {
 /// `robco new` writes, for the shortest name and the longest.
 ///
 /// In this order: every file in the order of `files`, with the tokens of
-/// each `substitute` file; then `robco.toml`, as it stands and then with
+/// each `substitute` file; then `template.robco`, as it stands and then with
 /// each name in place of `@NAME@`, with its kind, icon and sources. The
 /// icon must not be a substitute file: `robco new` copies it as it stands.
 /// A token other than `@NAME@` is `templates: token`. Anything else is `templates: manifest`, naming
@@ -510,12 +510,12 @@ pub fn validate_files(t: &Template, files: &mut dyn TemplateFiles) -> Result<(),
                 ),
             });
         }
-        if f.path == PROJECT_MANIFEST {
+        if f.path == TEMPLATE_MANIFEST {
             toml = Some(bytes.to_vec());
         }
     }
-    let bad = |why: String| Error::manifest(format!("{}/{PROJECT_MANIFEST}: {why}", t.id));
-    let Some(toml_file) = t.files.iter().find(|f| f.path == PROJECT_MANIFEST) else {
+    let bad = |why: String| Error::manifest(format!("{}/{TEMPLATE_MANIFEST}: {why}", t.id));
+    let Some(toml_file) = t.files.iter().find(|f| f.path == TEMPLATE_MANIFEST) else {
         return Err(bad("the template lists no such file".into()));
     };
     let Some(toml) = toml else {
@@ -553,7 +553,7 @@ const SHORTEST_NAME: &str = "N";
 const LONGEST_NAME: &str = "NNNNNNNN";
 const _: () = assert!(LONGEST_NAME.len() == manifest::MAX_NAME);
 
-/// The rules of `robco.toml` on the manifest `m`, read from the bytes
+/// The rules of `template.robco` on the manifest `m`, read from the bytes
 /// `robco new` writes.
 fn filled_rules(
     t: &Template,
@@ -833,9 +833,17 @@ fn template(at: &str, v: &Value) -> Result<RawTemplate, Error> {
             "{at}.files: {b} and {a} of {id} differ only in case"
         )));
     }
-    if !files.iter().any(|f| f.path == PROJECT_MANIFEST) {
+    if !files.iter().any(|f| f.path == TEMPLATE_MANIFEST) {
+        let old = if files.iter().any(|f| f.path == manifest::find::OLD_NAME) {
+            format!(
+                "; it lists {}, the old name of the manifest",
+                manifest::find::OLD_NAME
+            )
+        } else {
+            String::new()
+        };
         return Err(Error::list(format!(
-            "{at}.files: {id} lists no {PROJECT_MANIFEST} at its root"
+            "{at}.files: {id} lists no {TEMPLATE_MANIFEST} at its root{old}"
         )));
     }
     Ok(RawTemplate {
@@ -849,11 +857,20 @@ fn template(at: &str, v: &Value) -> Result<RawTemplate, Error> {
 
 /// A path whose first component is a path of [`RESERVED`] without case,
 /// by [`resolve::same_but_case`]: the file itself or anything under it.
+/// Also a path other than [`TEMPLATE_MANIFEST`] whose last component ends
+/// in `.robco` in any case: only the manifest has that extension.
 fn check_not_reserved(key: &str, path: &str) -> Result<(), Error> {
     let first = path.split('/').next().unwrap_or(path);
     if let Some(r) = RESERVED.iter().find(|r| resolve::same_but_case(first, r)) {
         return Err(Error::list(format!(
             "{key}: {path:?}: only the tool writes {r} in a project"
+        )));
+    }
+    let last = path.rsplit('/').next().unwrap_or(path);
+    if path != TEMPLATE_MANIFEST && manifest::find::has_extension(std::ffi::OsStr::new(last)) {
+        return Err(Error::list(format!(
+            "{key}: {path:?}: only {TEMPLATE_MANIFEST} at the root ends in {}",
+            manifest::find::EXTENSION
         )));
     }
     Ok(())
