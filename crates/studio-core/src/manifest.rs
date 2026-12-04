@@ -31,6 +31,8 @@ use toml::{Table, Value};
 
 use crate::resolve::index::{is_archive_path, is_device_stem, is_plain_name};
 
+pub mod find;
+
 /// The highest manifest `format` this module reads.
 pub const FORMAT: i64 = 1;
 
@@ -219,6 +221,8 @@ pub enum ManifestError {
     Icon(String),
     /// A pattern matches nothing, or matches a file that is not `.c`.
     Sources(String),
+    /// The manifest's file name is not `project.name` followed by `.robco`.
+    File(String),
 }
 
 impl ManifestError {
@@ -240,6 +244,7 @@ impl ManifestError {
             ManifestError::Path { .. } => "path",
             ManifestError::Icon(_) => "icon",
             ManifestError::Sources(_) => "sources",
+            ManifestError::File(_) => "file",
         }
     }
 
@@ -260,7 +265,8 @@ impl ManifestError {
             | ManifestError::Platform(d)
             | ManifestError::Abi(d)
             | ManifestError::Icon(d)
-            | ManifestError::Sources(d) => d.clone(),
+            | ManifestError::Sources(d)
+            | ManifestError::File(d) => d.clone(),
         }
     }
 }
@@ -291,6 +297,7 @@ impl crate::codes::ErrorCode for ManifestError {
             ManifestError::Path { .. } => "manifest: path",
             ManifestError::Icon(_) => "manifest: icon",
             ManifestError::Sources(_) => "manifest: sources",
+            ManifestError::File(_) => "manifest: file",
         }
     }
 }

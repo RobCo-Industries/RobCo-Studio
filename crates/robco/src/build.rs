@@ -28,7 +28,8 @@ use std::path::{Component, Path, PathBuf};
 
 use studio_core::child_env;
 use studio_core::install::{self, Cached, LocalFiles, Phase, Pin, Progress, sha256_hex};
-use studio_core::manifest::{self, Manifest, ManifestError, OnDisk};
+use studio_core::codes::ErrorCode;
+use studio_core::manifest::{self, Manifest, ManifestError, OnDisk, find};
 use studio_core::plan::{self, BuildPlan, Host, PlanError, PlanInput, Step};
 use studio_core::resolve::index::{Index, IndexPackage, is_plain_name};
 use studio_core::resolve::lock::{self, Installed, LockedPackage, LockedTool, Resolution};
@@ -40,9 +41,6 @@ use crate::index;
 use crate::lines::{Out, Val};
 use crate::net::Archives;
 use crate::{Failure, Net};
-
-/// The manifest's file name in the project root.
-const MANIFEST: &str = "robco.toml";
 
 /// The header magic of a holotape.
 const MAGIC: [u8; 8] = *b"ROBCO78\0";
@@ -248,21 +246,16 @@ pub fn run(out: &mut Out<'_>, cache: &Path, net: &Net, req: &Request<'_>) -> Res
     Ok(())
 }
 
-/// Step 2: reads `robco.toml` in the six steps of "Order of checks": the
-/// file, its keys, then the icon file and the source patterns.
+/// Step 2: finds the manifest, reads it in the six steps of "Order of
+/// checks": the file, its keys, then the icon file and the source
+/// patterns. Then it checks the manifest's file name.
 fn read_project(root: &Path) -> Result<Project, Failure> {
-    let path = root.join(MANIFEST);
+    let path = find::find(root).map_err(|e| Failure::new(e.error_code(), e.detail()))?;
     // A file of the project, not of a package: the spec lets a project
     // path be a link inside the root and sets no size limit, so it is not
     // read by `untrusted`. A named pipe here blocks the command.
     let bytes = match fs::read(&path) {
         Ok(b) => b,
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Err(Failure::new(
-                "project: none",
-                format!("the current folder holds no {MANIFEST}"),
-            ));
-        }
         Err(e) => return Err(read_failure(&path, &e)),
     };
     let manifest = manifest::parse(&bytes).map_err(|e| manifest_failure(&e))?;
@@ -285,7 +278,7 @@ fn read_project(root: &Path) -> Result<Project, Failure> {
                         "{rel}: not a regular file"
                     ))));
                 }
-                // A project file, read as `robco.toml` is, above.
+                // A project file, read as the manifest is, above.
                 Found::File(p) => match fs::read(&p) {
                     Ok(d) => Some(d),
                     Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -296,6 +289,7 @@ fn read_project(root: &Path) -> Result<Project, Failure> {
         }
     };
     let (files, sources) = plan_sources(root, &manifest.build.sources)?;
+    find::check_file_name(&path, &manifest).map_err(|e| manifest_failure(&e))?;
     Ok(Project {
         manifest,
         icon,
@@ -998,13 +992,13 @@ fn seal(
     }
     if abi != m.target.abi.abi_version() {
         return Err(fail(format!(
-            "abi: the startup code wrote abi_version 0x{abi:08x}, robco.toml asks 0x{:08x}",
+            "abi: the startup code wrote abi_version 0x{abi:08x}, the manifest asks 0x{:08x}",
             m.target.abi.abi_version()
         )));
     }
     if subtype != u32::from(m.project.subtype.value()) {
         return Err(fail(format!(
-            "bounds: the startup code wrote subtype {subtype}, robco.toml asks {}",
+            "bounds: the startup code wrote subtype {subtype}, the manifest asks {}",
             m.project.subtype.value()
         )));
     }
@@ -1111,7 +1105,7 @@ mod tests {
             let p = std::env::temp_dir().join(format!("robco-unit-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&p);
             fs::create_dir_all(p.join("src")).unwrap();
-            fs::write(p.join("robco.toml"), MANIFEST).unwrap();
+            fs::write(p.join("TINY.robco"), MANIFEST).unwrap();
             fs::write(p.join("src/main.c"), "int main(void) { return 0; }\n").unwrap();
             Self(p)
         }
@@ -1183,7 +1177,7 @@ mod tests {
         let d = Dir::new("nosearch");
         fs::create_dir(d.0.join("src/sub")).unwrap();
         fs::write(
-            d.0.join("robco.toml"),
+            d.0.join("TINY.robco"),
             format!("{MANIFEST}[build]\nsources = [\"src/sub/*.c\"]\n"),
         )
         .unwrap();

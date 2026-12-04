@@ -253,7 +253,7 @@ fn resolve_passes_over_a_format_it_does_not_know() {
     let e = resolve(&target("1.3"), &i, "x", "linux-x64").unwrap_err();
     assert_eq!(
         e.to_string(),
-        "sdk: no package: pipos: robco.toml abi 1.3; 1.4.0 needs a newer tool: sound 1"
+        "sdk: no package: pipos: manifest abi 1.3; 1.4.0 needs a newer tool: sound 1"
     );
 }
 
@@ -269,7 +269,7 @@ fn resolve_never_derives_an_abi_from_a_version() {
         resolve(&target("1.4"), &i, "x", "linux-x64")
             .unwrap_err()
             .to_string(),
-        "sdk: no package: pipos: robco.toml abi 1.4"
+        "sdk: no package: pipos: manifest abi 1.4"
     );
     let mut t = target("1.3");
     t.platform = "uos".to_owned();
@@ -1272,11 +1272,11 @@ fn resolve_stale_rules() {
     // Rule 1: the manifest's requirement.
     assert_eq!(
         stale(&l, &target("1.4"), &[]),
-        "lock: stale: package pipos 1.3.0 does not fit robco.toml platform pipos abi 1.4: run robco update"
+        "lock: stale: package pipos 1.3.0 does not fit the manifest platform pipos abi 1.4: run robco update"
     );
     let mut uos = target("1.3");
     uos.platform = "uos".to_owned();
-    assert!(stale(&l, &uos, &[]).contains("does not fit robco.toml platform uos"));
+    assert!(stale(&l, &uos, &[]).contains("does not fit the manifest platform uos"));
     // Rule 1: a requires entry of another listed package.
     let l = lock_with(&[("gfx", "1.3.0")]);
     assert_eq!(
@@ -1497,7 +1497,7 @@ fn resolve_archive_path_components_are_plain_names() {
         "lib/rom.ld",
         "templates.json",
         "holotape-c/icon.pbm",
-        "holotape-c/robco.toml",
+        "holotape-c/template.robco",
         "holotape-c/src/main.c",
         "holotape-c/tests/start.toml",
         "xpack-arm-none-eabi-gcc-15.2.1-1.1",

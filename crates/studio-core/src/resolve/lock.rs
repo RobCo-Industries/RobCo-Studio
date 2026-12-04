@@ -335,7 +335,7 @@ impl Lock {
                 && (target.platform != PIPOS || !abi.serves(target.abi))
             {
                 return stale(format!(
-                    "package {} {} does not fit robco.toml platform {} abi {}",
+                    "package {} {} does not fit the manifest platform {} abi {}",
                     p.name, p.version, target.platform, target.abi
                 ));
             }

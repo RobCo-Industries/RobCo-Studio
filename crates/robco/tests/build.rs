@@ -98,7 +98,7 @@ impl Fixture {
         fs::create_dir_all(dir.join("archives")).unwrap();
         fs::create_dir_all(dir.join("proj/src")).unwrap();
         let f = Self { dir };
-        f.put("proj/robco.toml", MANIFEST.as_bytes());
+        f.put("proj/TINY.robco", MANIFEST.as_bytes());
         f.put("proj/src/main.c", MAIN_C.as_bytes());
         f
     }
@@ -222,9 +222,49 @@ fn failure(o: &Output) -> (String, i32) {
 #[test]
 fn build_without_a_manifest_is_project_none() {
     let f = Fixture::new("none");
-    fs::remove_file(f.proj().join("robco.toml")).unwrap();
+    fs::remove_file(f.proj().join("TINY.robco")).unwrap();
     let o = f.robco(&["build", "--json"]);
     assert_eq!(failure(&o), ("project: none".to_owned(), 3));
+}
+
+/// The old name of the manifest is no manifest, and the detail says so.
+#[test]
+fn build_with_the_old_name_is_project_none_with_a_hint() {
+    let f = Fixture::new("old-name");
+    fs::rename(f.proj().join("TINY.robco"), f.proj().join("robco.toml")).unwrap();
+    let o = f.robco(&["build", "--json"]);
+    assert_eq!(failure(&o), ("project: none".to_owned(), 3));
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert!(text.contains("robco.toml") && text.contains("rename"), "{text}");
+}
+
+#[test]
+fn build_with_two_manifests_is_project_many() {
+    let f = Fixture::new("many");
+    f.put("proj/OTHER.ROBCO", MANIFEST.as_bytes());
+    let o = f.robco(&["build", "--json"]);
+    assert_eq!(failure(&o), ("project: many".to_owned(), 3));
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert!(text.contains("OTHER.ROBCO, TINY.robco"), "{text}");
+}
+
+/// The file name is checked after the manifest's own checks.
+#[test]
+fn build_with_a_wrong_file_name_is_manifest_file() {
+    let f = Fixture::new("file");
+    f.older_tape();
+    fs::rename(f.proj().join("TINY.robco"), f.proj().join("tiny.robco")).unwrap();
+    let o = f.robco(&["build", "--json"]);
+    assert_eq!(failure(&o), ("manifest: file".to_owned(), 3));
+    // It fails at step 2, before step 3 deletes anything.
+    assert!(f.tape().is_file());
+    // A bad name is `manifest: name`, whatever the file name.
+    f.put(
+        "proj/tiny.robco",
+        MANIFEST.replace("\"TINY\"", "\"tiny\"").as_bytes(),
+    );
+    let o = f.robco(&["build", "--json"]);
+    assert_eq!(failure(&o), ("manifest: name".to_owned(), 3));
 }
 
 #[test]
@@ -232,7 +272,7 @@ fn build_with_a_bad_manifest_deletes_nothing() {
     let f = Fixture::new("bad-manifest");
     f.older_tape();
     f.put(
-        "proj/robco.toml",
+        "proj/TINY.robco",
         MANIFEST.replace("1.2.3", "1.2").as_bytes(),
     );
     let o = f.robco(&["build", "--json"]);
@@ -324,7 +364,7 @@ fn a_missing_compiler_is_tool_program() {
 fn target_abi_of(f: &Fixture, pkg: &[u8]) -> String {
     let abi = sdk_json_of(pkg)["abi"].as_str().unwrap().to_owned();
     let m = MANIFEST.replace("abi = \"1.4\"", &format!("abi = \"{abi}\""));
-    f.put("proj/robco.toml", m.as_bytes());
+    f.put("proj/TINY.robco", m.as_bytes());
     abi
 }
 
@@ -601,7 +641,7 @@ fn with_icon(f: &Fixture, icon: &str) {
         "subtype = \"utility\"",
         &format!("subtype = \"utility\"\nicon = \"{icon}\""),
     );
-    f.put("proj/robco.toml", m.as_bytes());
+    f.put("proj/TINY.robco", m.as_bytes());
 }
 
 /// Step 2 passed: with no lock and no index, step 6 is the first failure.
@@ -698,7 +738,7 @@ fn a_source_folder_link_out_of_the_root_is_manifest_path() {
 #[cfg(unix)]
 fn with_sources(f: &Fixture, sources: &str) {
     let m = MANIFEST.replace(r#"sources = ["src/*.c"]"#, &format!("sources = {sources}"));
-    f.put("proj/robco.toml", m.as_bytes());
+    f.put("proj/TINY.robco", m.as_bytes());
 }
 
 #[cfg(unix)]

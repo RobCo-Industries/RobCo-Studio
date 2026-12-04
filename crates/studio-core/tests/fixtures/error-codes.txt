@@ -1,9 +1,10 @@
 | Code | Exit | Defined in | When |
 |---|---|---|---|
 | `usage` | 2 | [Options](#options) | The command line is wrong |
-| `project: none` | 3 | [The project folder](#the-project-folder) | The current folder holds no `robco.toml` |
+| `project: none` | 3 | [The project folder](#the-project-folder) | The current folder holds no file whose name ends in `.robco` |
+| `project: many` | 3 | [The project folder](#the-project-folder) | The current folder holds two or more files whose names end in `.robco`, compared without regard to case |
 | `project: path` | 3 | [The project folder](#the-project-folder) | The path of the project folder is not valid Unicode text, so the tool cannot build in it. For `robco new` it is the path of the current folder, which the new project folder lies in. |
-| `manifest: syntax`, `manifest: format`, `manifest: unknown key`, `manifest: type`, `manifest: missing`, `manifest: name`, `manifest: version`, `manifest: title`, `manifest: kind`, `manifest: subtype`, `manifest: platform`, `manifest: abi`, `manifest: path`, `manifest: icon`, `manifest: sources` | 3 | [Errors](./STUDIO_PROJECT.md#errors) | `robco.toml` is refused |
+| `manifest: syntax`, `manifest: format`, `manifest: unknown key`, `manifest: type`, `manifest: missing`, `manifest: name`, `manifest: version`, `manifest: title`, `manifest: kind`, `manifest: subtype`, `manifest: platform`, `manifest: abi`, `manifest: path`, `manifest: icon`, `manifest: sources`, `manifest: file` | 3 | [Errors](./STUDIO_PROJECT.md#errors) | The manifest is refused, or its file name is not `project.name` followed by `.robco` |
 | `lock: syntax`, `lock: format`, `lock: unknown key`, `lock: entry`, `lock: stale`, `lock: hash`, `lock: missing`, `lock: tool` | 3 | [Reading the lock](./STUDIO_PROJECT.md#reading-the-lock), [A stale lock](./STUDIO_PROJECT.md#a-stale-lock), [What the lock pins](./STUDIO_PROJECT.md#what-the-lock-pins) | `robco.lock` is refused, or no longer matches what it pins |
 | `new: name`, `new: template`, `new: exists` | 3 | [robco new](#robco-new) | The name, the template or the folder is refused |
 | `run: board` | 3 | [Starting QEMU](#starting-qemu) | The package has no such board. `robco test` uses the same code, and `robco card boot` for a board that its `boot.json` does not list. |
@@ -26,5 +27,5 @@
 | `test: failed` | 1 | [robco test](#robco-test) | At least one run of a scenario failed |
 | `card: failed` | 1 | [robco card check](#robco-card-check) | At least one check of the card failed |
 | `boot: failed` | 1 | [robco card boot](#robco-card-boot) | At least one check of the card or of its boot failed |
-| `io: read`, `io: write` | 9 | This table | The host refused to open, read, write, create or rename a file that exists or should be made. The detail names the path. It covers `robco.toml`, `robco.lock`, the sources, the outputs and the cache. A file of the project that is simply absent has its own code, such as `project: none`. A local index that cannot be read is `index: read`. |
+| `io: read`, `io: write` | 9 | This table | The host refused to open, read, write, create or rename a file that exists or should be made. The detail names the path. It covers the manifest, `robco.lock`, the sources, the outputs and the cache. A file of the project that is simply absent has its own code, such as `project: none`. A local index that cannot be read is `index: read`. |
 | `internal` | 10 | This table | A fault of the tool itself |
