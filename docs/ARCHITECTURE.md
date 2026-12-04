@@ -197,7 +197,7 @@ The title and the icon of an item and the `subtype` of an image that failed are 
 | `clean` | No `error`, `panic`, `exception`, `shell`, `halt` or `rom_kill`, but the `shell` of the BIOS exchange |
 | `input` | The key window of RETROS-BIOS, a refused login of UOS and the mode selector of Pip-OS, each a small state machine |
 
-The Events table is data in the code, with the three rows that other images may print too. A test reads the table out of the pinned spec, with its line ends made LF, and compares. The module sorts lines with `serial::kind`, so a runner line, or a line whose marker names `stage=runner`, is text, and any other line that holds `@RC ` is a marker, also when a ROM or a tape printed it. It opens no port, starts nothing and has no clock. Its tests run on two serial logs of real boots, one per chain, and on lines changed from them. No real log holds an input exchange yet: the lines of those tests follow the spec's text.
+The Events table is data in the code, with the three rows that other images may print too. A test reads the table out of the pinned spec, with its line ends made LF, and compares. The module sorts lines with `serial::kind`, so a runner line, or a line whose marker names `stage=runner`, is text, and any other line that holds `@RC ` is a marker, also when a ROM or a tape printed it. It opens no port, starts nothing and has no clock. Its tests run on two serial logs of real boots, one per chain, and on lines changed from them. One more log is the Pip-Boy boot with input plus a `reset` line added by hand, since the kernel that printed it is older than that line. No real log holds an input exchange yet: the lines of those tests follow the spec's text.
 
 The spec leaves some points open. The module reads them so:
 

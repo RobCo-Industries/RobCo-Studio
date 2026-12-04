@@ -166,7 +166,7 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
     env:
-      PIPOS_COMMIT: e3b3b14cf6f2cffc4edbec5fe48d7dcf89562be1
+      PIPOS_COMMIT: c799276057eeb831de22efc1e950a1c6ecf6028f
       XPACK_RELEASE: 15.2.1-1.1
       XPACK_SHA256: da6a49ad4003944b823c6c93702a8787c922ab34bd7e918ec0eaf6933a9b1ff6
     steps:
@@ -202,12 +202,48 @@ jobs:
           path: build/pipos-*.zip
           if-no-files-found: error
 
+  # The templates package of RobCo-Reel at a pinned commit, built and
+  # checked as that repository's own workflow does. Its checker lives in
+  # the submodule external/pip-os. make templates-package refuses a tree
+  # with an untracked or changed file, so nothing is written in the
+  # checkout before it.
+  templates-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      REEL_COMMIT: d0692b783d5e3516fab0082195f9b48cd90f9faf
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: RobCo-Industries/RobCo-Reel
+          ref: ${{ env.REEL_COMMIT }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Build the package
+        run: |
+          make templates-package PYTHON=python3
+          sha256sum build/templates-*.zip
+      - name: Check the package
+        run: make templates-package-check PYTHON=python3
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: templates-package
+          path: build/templates-*.zip
+          if-no-files-found: error
+
   # robco build on the three systems: installs the package above and the
   # xPack compiler of the host from a fixture index of local files, then
   # builds a small project of one C file. The test writes the index; this
-  # job only fetches the files. Each tape goes up for tape-hashes.
+  # job only fetches the files. Each tape goes up for tape-hashes. Then
+  # robco new writes a project from the real templates package, and robco
+  # build builds it with the same package and compiler.
   build-tape:
-    needs: pipos-package
+    needs: [pipos-package, templates-package]
     strategy:
       fail-fast: false
       matrix:
@@ -238,35 +274,50 @@ jobs:
         with:
           name: pipos-package
           path: ${{ runner.temp }}/pipos
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: templates-package
+          path: ${{ runner.temp }}/templates
       - name: Fetch the xPack compiler and check its SHA-256
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+          ARCHIVE_SHA256: ${{ matrix.sha }}
         run: |
-          f="xpack-arm-none-eabi-gcc-$XPACK_RELEASE-${{ matrix.archive }}"
+          f="xpack-arm-none-eabi-gcc-$XPACK_RELEASE-$ARCHIVE"
           mkdir -p "$RUNNER_TEMP/gcc"
           curl -fsSLo "$RUNNER_TEMP/gcc/$f" "https://github.com/xpack-dev-tools/arm-none-eabi-gcc-xpack/releases/download/v$XPACK_RELEASE/$f"
-          python -I -c "import hashlib,sys; h=hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest(); print(h); sys.exit(h!=sys.argv[2])" "$RUNNER_TEMP/gcc/$f" "${{ matrix.sha }}"
+          python -I -c "import hashlib,sys; h=hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest(); print(h); sys.exit(h!=sys.argv[2])" "$RUNNER_TEMP/gcc/$f" "$ARCHIVE_SHA256"
           zip=$(ls "$RUNNER_TEMP"/pipos/pipos-*.zip)
+          templates=$(ls "$RUNNER_TEMP"/templates/templates-*.zip)
           {
             echo "ROBCO_TEST_PIPOS=$zip"
             echo "ROBCO_TEST_GCC=$RUNNER_TEMP/gcc/$f"
             echo "ROBCO_TEST_GCC_ROOT=xpack-arm-none-eabi-gcc-$XPACK_RELEASE"
             echo "ROBCO_TEST_TAPE_OUT=$RUNNER_TEMP/tape/TINY.HTP"
             echo "ROBCO_TEST_REQUIRE_BUILD=1"
+            echo "ROBCO_TEST_TEMPLATES=$templates"
+            echo "ROBCO_TEST_REQUIRE_TEMPLATES=1"
+            echo "ROBCO_TEST_TEMPLATE_TAPE_OUT=$RUNNER_TEMP/tape/PIPES.HTP"
           } >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/tape"
       - name: robco build
         run: cargo test --locked -p robco --test build
-      - name: robco new, then robco build in the new project
+      - name: robco new from the real template, then robco build in the new project
         run: cargo test --locked -p robco --test new new_the_new_project_builds
       - name: rimg.py verify passes
         if: runner.os == 'Linux'
-        run: python -I external/robco-core/tools/rimg.py verify "$RUNNER_TEMP/tape/TINY.HTP"
+        run: |
+          python -I external/robco-core/tools/rimg.py verify "$RUNNER_TEMP/tape/TINY.HTP"
+          python -I external/robco-core/tools/rimg.py verify "$RUNNER_TEMP/tape/PIPES.HTP"
       - uses: actions/upload-artifact@v4
         with:
           name: tape-${{ runner.os }}
-          path: ${{ runner.temp }}/tape/TINY.HTP
+          path: |
+            ${{ runner.temp }}/tape/TINY.HTP
+            ${{ runner.temp }}/tape/PIPES.HTP
           if-no-files-found: error
 
-  # The tape must be byte-equal on the three systems.
+  # Each tape must be byte-equal on the three systems.
   tape-hashes:
     needs: build-tape
     runs-on: ubuntu-latest
@@ -275,11 +326,28 @@ jobs:
         with:
           pattern: tape-*
           path: tapes
-      - name: One SHA-256 on the three systems
+      - name: One SHA-256 per tape on the three systems
         run: |
-          sha256sum tapes/*/TINY.HTP | tee sums.txt
-          test "$(wc -l < sums.txt)" -eq 3
-          test "$(cut -d' ' -f1 sums.txt | sort -u | wc -l)" -eq 1
+          fail=0
+          for tape in TINY.HTP PIPES.HTP; do
+            echo "== $tape"
+            : > sums.txt
+            for os in Linux macOS Windows; do
+              f="tapes/tape-$os/$tape"
+              if [ -f "$f" ]; then
+                sha256sum "$f" | tee -a sums.txt
+              else
+                echo "::error::$tape is missing from $os"
+                fail=1
+              fi
+            done
+            if [ "$(cut -d' ' -f1 sums.txt | sort -u | wc -l)" -gt 1 ]; then
+              echo "::error::$tape differs between systems:"
+              cat sums.txt
+              fail=1
+            fi
+          done
+          exit "$fail"
 
   # Pip-OS's sdk/examples/tape built by Make and by robco build, in the
   # suite's container, with the xPack compiler the package names: the two
@@ -298,7 +366,7 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
     env:
-      PIPOS_COMMIT: e3b3b14cf6f2cffc4edbec5fe48d7dcf89562be1
+      PIPOS_COMMIT: c799276057eeb831de22efc1e950a1c6ecf6028f
       XPACK_RELEASE: 15.2.1-1.1
       XPACK_SHA256: da6a49ad4003944b823c6c93702a8787c922ab34bd7e918ec0eaf6933a9b1ff6
       RUSTUP_VERSION: 1.28.2

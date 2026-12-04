@@ -15,6 +15,14 @@
 //! - `ROBCO_TEST_TEMPLATES`: the path of a real `templates` package zip.
 //! - `ROBCO_TEST_PIPOS`, `ROBCO_TEST_GCC` and `ROBCO_TEST_GCC_ROOT`, as in
 //!   `tests/build.rs`: the project `robco new` wrote is then built.
+//!
+//! Two more variables serve CI:
+//!
+//! - `ROBCO_TEST_REQUIRE_TEMPLATES`: when set to 1, the build of the new
+//!   project fails without `ROBCO_TEST_TEMPLATES`, in place of building
+//!   the test's own template.
+//! - `ROBCO_TEST_TEMPLATE_TAPE_OUT`: when set, the build of the new
+//!   project copies its tape there, so a later step can verify it.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -1073,16 +1081,27 @@ fn new_the_new_project_builds() {
     };
     let root = std::env::var("ROBCO_TEST_GCC_ROOT").unwrap_or_default();
     let f = Fixture::new("builds");
+    let templates = std::env::var_os("ROBCO_TEST_TEMPLATES");
+    assert!(
+        templates.is_some() || std::env::var("ROBCO_TEST_REQUIRE_TEMPLATES").as_deref() != Ok("1"),
+        "ROBCO_TEST_REQUIRE_TEMPLATES is 1 and ROBCO_TEST_TEMPLATES is not set"
+    );
     // The real templates package when there is one, else the test's.
-    match std::env::var_os("ROBCO_TEST_TEMPLATES") {
+    match templates {
         Some(t) => {
             let zip = fs::read(t).unwrap();
             let files = sdk_json_of(&zip);
             assert_eq!(files["name"], "templates");
+            // The cache folder is named after the package's own version.
+            let dir = f
+                .cache()
+                .join("packages")
+                .join("templates")
+                .join(files["version"].as_str().unwrap());
             let mut z = zip::ZipArchive::new(Cursor::new(&zip)).unwrap();
-            z.extract(f.pkg()).unwrap();
+            z.extract(&dir).unwrap();
             fs::write(
-                f.pkg().join(".robco-archive"),
+                dir.join(".robco-archive"),
                 format!("{}\n", sha256_hex(&zip)),
             )
             .unwrap();
@@ -1109,6 +1128,9 @@ fn new_the_new_project_builds() {
     );
     let tape = fs::read(f.work().join("PIPES/build/PIPES.HTP")).unwrap();
     assert_eq!(&tape[0x20..0x28], b"ROBCO78\0");
+    if let Some(out) = std::env::var_os("ROBCO_TEST_TEMPLATE_TAPE_OUT") {
+        fs::write(out, &tape).unwrap();
+    }
 }
 
 /// A template that lists a path only the tool writes: the lock, the build

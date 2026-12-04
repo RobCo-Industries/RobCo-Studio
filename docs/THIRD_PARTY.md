@@ -122,7 +122,7 @@ The files of a release, for QEMU 10.1.2:
 
 The archives are written with fixed times and owners, so the same packages give the same bytes. On a tag each `url` is the release's download address. In a dry run it is the file name, as in a local index.
 
-What only a real run proves: that the hosted runners' packagers still serve each source, that the scan passes on the real binaries, and that `gh release create` publishes the files. Nothing has been published yet. The first release waits for the owner's agreement.
+What only a real run proves: that the hosted runners' packagers still serve each source, that the scan passes on the real binaries, and that `gh release create` publishes the files. Nothing has been published yet.
 
 ## What the SDK manager shows before a download
 

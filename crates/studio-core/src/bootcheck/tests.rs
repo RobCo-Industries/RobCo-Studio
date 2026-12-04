@@ -1089,3 +1089,49 @@ fn a_real_pipboy_boot_with_input_holds_every_check() {
     all_held_in(&j);
     assert_eq!(j.verdicts.len(), 5);
 }
+
+// A newer kernel prints `reset` right after `boot`. The fixture is the
+// real Pip-Boy boot with input, with that one line added by hand.
+
+const PIPBOY_RESET_INPUT: &[u8] =
+    include_bytes!("../../tests/fixtures/boot/pipboy-raspi0-reset-input.log");
+
+#[test]
+fn a_pipboy_boot_with_a_reset_line_holds_every_check() {
+    let mut judge = Judge::new(Chain::Pipboy, Some(&random_login())).unwrap();
+    let (sends, end) = replay(&mut judge, PIPBOY_RESET_INPUT);
+    assert_eq!(sends, [(b"deitrix: ready".to_vec(), b"2".to_vec())]);
+    assert_eq!(end.as_deref(), Some(&b"deitrix: tab=INV"[..]));
+    let j = judge.finish(None);
+    all_held_in(&j);
+    assert_eq!(j.verdicts.len(), 5);
+}
+
+#[test]
+fn a_wdog_line_of_pipos_holds_marker() {
+    let lines = put(
+        &log(PIPBOY),
+        "stage=pipos ev=jump",
+        "@RC stage=pipos ev=wdog result=off timeout_ms=15999",
+    );
+    let fed = feed(Chain::Pipboy, None, &lines);
+    assert_eq!(fed.ended_at, Some(lines.len() - 1));
+    let j = fed.judge.finish(None);
+    assert_eq!(find(&j, Check::Marker, "").state, State::Held);
+    assert_eq!(j.case, Case::Held);
+}
+
+#[test]
+fn a_reset_hang_or_rescue_line_of_uos_fails_marker() {
+    for bad in [
+        "@RC stage=uos ev=reset rsts=0x00001000",
+        "@RC stage=uos ev=hang what=rom ms=10000",
+        "@RC stage=uos ev=rescue why=rom",
+    ] {
+        let j = with_line(Chain::Terminal, &log(TERMINAL), "stage=uos ev=ready", bad);
+        let v = find(&j, Check::Marker, "");
+        assert_eq!(v.state, State::Failed, "{bad}");
+        assert_eq!(v.detail, bad);
+        assert_eq!(j.case, Case::Failed);
+    }
+}
