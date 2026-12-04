@@ -1617,7 +1617,8 @@ impl<'a> Kit<'a> {
     }
 
     /// A banner: a full-width line with a level icon, a sentence or two, and
-    /// the one button that moves on.
+    /// the one button that moves on. A text too long for one line wraps,
+    /// and the button goes below it at the right.
     pub fn banner(
         &self,
         ui: &mut Ui,
@@ -1626,22 +1627,64 @@ impl<'a> Kit<'a> {
         button: Option<Button<'_>>,
     ) -> Option<Response> {
         let p = self.p();
+        let button = button.map(Button::small);
+        // On a pane too narrow for the button, the margin and the
+        // button's padding shrink, and the button is never wider than the
+        // banner.
+        let natural = button.as_ref().map_or(0.0, |b| self.button_width(ui, b));
+        let wide = size::UNIT * 2.0;
+        let narrow = natural + wide * 2.0 > ui.available_width();
+        let margin = if narrow { size::UNIT } else { wide };
         let frame = egui::Frame::NONE
             .fill(p.raised)
             .stroke(self.theme.frame(level.color(&p)))
-            .inner_margin(egui::Margin::same(size::UNIT as i8 * 2));
+            .inner_margin(egui::Margin::same(margin as i8));
         frame
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let (r, _) =
-                        ui.allocate_exact_size(egui::vec2(size::ICON, size::ICON), Sense::hover());
-                    self.art
-                        .icon(ui.painter(), r, level.icon(), level.color(&p));
-                    self.text(ui, text, Type::Body, p.text);
-                    button.map(|b| self.button(ui, b.small()))
+                let w = ui.available_width();
+                ui.set_width(w);
+                let gap = ui.spacing().item_spacing.x;
+                let font = self.theme.font(Type::Body);
+                let button = button.map(|b| if natural > w { b.width(w) } else { b });
+                let button_w = button
+                    .as_ref()
+                    .map_or(0.0, |b| self.button_width(ui, b) + gap);
+                let text_w = (w - size::ICON - gap).max(0.0);
+                let wrapped =
+                    ui.fonts_mut(|f| f.layout(text.to_owned(), font.clone(), p.text, text_w));
+                // The text and the button share one line when both fit.
+                let one_line = wrapped.rows.len() <= 1 && wrapped.size().x + button_w <= text_w;
+                // A banner takes at most half its space; past that the
+                // text is one cut line, with the whole of it on hover.
+                let cut = wrapped.size().y + size::CONTROL_H > ui.max_rect().height() / 2.0;
+                let label = egui::Label::new(egui::RichText::new(text).font(font).color(p.text));
+                let label = if cut { label.truncate() } else { label.wrap() };
+                let r = ui
+                    .horizontal_top(|ui| {
+                        let (r, _) = ui.allocate_exact_size(
+                            egui::vec2(size::ICON, size::ICON),
+                            Sense::hover(),
+                        );
+                        self.art
+                            .icon(ui.painter(), r, level.icon(), level.color(&p));
+                        ui.add(label);
+                        if one_line {
+                            button.map(|b| self.button(ui, b))
+                        } else {
+                            None
+                        }
+                    })
+                    .inner;
+                if one_line {
+                    return r;
+                }
+                // Too long for one line: the button goes below, at the right.
+                button.map(|b| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        self.button(ui, b)
+                    })
+                    .inner
                 })
-                .inner
             })
             .inner
     }
