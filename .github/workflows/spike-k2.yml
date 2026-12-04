@@ -50,10 +50,13 @@ jobs:
           python-version: "3.12"
 
       - name: Download the xPack compiler and check its SHA-256
+        env:
+          MATRIX_ARCHIVE: ${{ matrix.archive }}
+          MATRIX_SHA: ${{ matrix.sha }}
         run: |
-          f="xpack-arm-none-eabi-gcc-${XPACK_VERSION}-${{ matrix.archive }}"
+          f="xpack-arm-none-eabi-gcc-${XPACK_VERSION}-$MATRIX_ARCHIVE"
           curl -fsSL -o "$f" "https://github.com/xpack-dev-tools/arm-none-eabi-gcc-xpack/releases/download/v${XPACK_VERSION}/$f"
-          python -c "import hashlib,sys; h=hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest(); print(h); sys.exit(h!=sys.argv[2])" "$f" "${{ matrix.sha }}"
+          python -c "import hashlib,sys; h=hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest(); print(h); sys.exit(h!=sys.argv[2])" "$f" "$MATRIX_SHA"
           mkdir xpack
           python -c "import shutil,sys; shutil.unpack_archive(sys.argv[1], 'xpack')" "$f"
           echo "GCC_BIN=$PWD/xpack/xpack-arm-none-eabi-gcc-${XPACK_VERSION}/bin" >> "$GITHUB_ENV"

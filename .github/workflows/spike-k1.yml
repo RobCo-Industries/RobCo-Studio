@@ -97,7 +97,9 @@ jobs:
             mingw-w64-ucrt-x86_64-python-pip
       - name: Build QEMU
         if: matrix.name != 'windows' && steps.cache.outputs.cache-hit != 'true'
-        run: bash spikes/k1/build-qemu.sh ${{ matrix.name }} out
+        env:
+          MATRIX_NAME: ${{ matrix.name }}
+        run: bash spikes/k1/build-qemu.sh "$MATRIX_NAME" out
       - name: Build QEMU (MSYS2)
         if: matrix.name == 'windows' && steps.cache.outputs.cache-hit != 'true'
         shell: msys2 {0}
@@ -146,12 +148,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libglib2.0-0t64 libpixman-1-0 libfdt1 zlib1g
       - name: xPack arm-none-eabi-gcc
+        env:
+          MATRIX_GCC: ${{ matrix.gcc }}
+          MATRIX_GCC_SHA: ${{ matrix.gcc_sha }}
         run: |
           mkdir -p "$RUNNER_TEMP/gcc" && cd "$RUNNER_TEMP/gcc"
-          f="$XPACK_NAME-${{ matrix.gcc }}"
+          f="$XPACK_NAME-$MATRIX_GCC"
           curl -fsSLo "$f" "$XPACK/$f"
-          echo "${{ matrix.gcc_sha }}  $f" | sha256sum -c - 2>/dev/null \
-            || echo "${{ matrix.gcc_sha }}  $f" | shasum -a 256 -c -
+          echo "$MATRIX_GCC_SHA  $f" | sha256sum -c - 2>/dev/null \
+            || echo "$MATRIX_GCC_SHA  $f" | shasum -a 256 -c -
           case "$f" in *.zip) unzip -q "$f" ;; *) tar xzf "$f" ;; esac
           echo "$RUNNER_TEMP/gcc/$XPACK_NAME/bin" >> "$GITHUB_PATH"
       - name: Put QEMU on the path
@@ -169,7 +174,9 @@ jobs:
       # One pass, no retry: any failed case fails the job.
       - name: Canary, harness unchanged (Linux, macOS)
         if: matrix.name != 'windows'
-        run: python spikes/k1/canary.py ${{ matrix.name }}
+        env:
+          MATRIX_NAME: ${{ matrix.name }}
+        run: python spikes/k1/canary.py "$MATRIX_NAME"
       - name: Canary, harness over TCP (Windows)
         if: matrix.name == 'windows'
         env:

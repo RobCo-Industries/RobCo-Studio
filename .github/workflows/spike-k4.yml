@@ -25,7 +25,7 @@ defaults:
 
 jobs:
   build:
-    name: "${{ matrix.toolkit }} on ${{ matrix.os }}"
+    name: ${{ matrix.toolkit }} on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -74,8 +74,10 @@ jobs:
           echo "clean release build: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Release program size
         working-directory: spikes/k4/${{ matrix.toolkit }}
+        env:
+          MATRIX_TOOLKIT: ${{ matrix.toolkit }}
         run: |
-          bin=target/release/k4-${{ matrix.toolkit }}
+          bin="target/release/k4-$MATRIX_TOOLKIT"
           if [ -f "$bin.exe" ]; then bin="$bin.exe"; fi
           echo "release size: $(wc -c < "$bin") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
 

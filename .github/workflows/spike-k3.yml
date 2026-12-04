@@ -62,9 +62,11 @@ jobs:
           key: ${{ matrix.name }}
       - name: Show the C compiler
         if: matrix.cc != ''
+        env:
+          MATRIX_CC: ${{ matrix.cc }}
         run: |
-          echo "CC=${{ matrix.cc }}" >> "$GITHUB_ENV"
-          ${{ matrix.cc }} --version
+          echo "CC=$MATRIX_CC" >> "$GITHUB_ENV"
+          "$MATRIX_CC" --version
       - name: Build and test
         working-directory: spikes/k3
         run: |

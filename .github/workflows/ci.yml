@@ -298,6 +298,10 @@ jobs:
             echo "ROBCO_TEST_TEMPLATES=$templates"
             echo "ROBCO_TEST_REQUIRE_TEMPLATES=1"
             echo "ROBCO_TEST_TEMPLATE_TAPE_OUT=$RUNNER_TEMP/tape/PIPES.HTP"
+            echo "TAPE_PATHS<<TAPE_PATHS_END"
+            echo "$RUNNER_TEMP/tape/TINY.HTP"
+            echo "$RUNNER_TEMP/tape/PIPES.HTP"
+            echo "TAPE_PATHS_END"
           } >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/tape"
       - name: robco build
@@ -312,9 +316,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tape-${{ runner.os }}
-          path: |
-            ${{ runner.temp }}/tape/TINY.HTP
-            ${{ runner.temp }}/tape/PIPES.HTP
+          path: ${{ env.TAPE_PATHS }}
           if-no-files-found: error
 
   # Each tape must be byte-equal on the three systems.

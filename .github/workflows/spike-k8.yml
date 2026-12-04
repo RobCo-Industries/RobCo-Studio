@@ -25,7 +25,7 @@ defaults:
 
 jobs:
   crt:
-    name: "crt on ${{ matrix.os }}"
+    name: crt on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
