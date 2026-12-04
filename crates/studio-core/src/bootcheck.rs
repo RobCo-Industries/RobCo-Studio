@@ -64,6 +64,7 @@ const fn row(event: &'static str, printed_by: &'static [&'static str]) -> Row {
 /// in its order. A test compares it with the pinned spec.
 pub const EVENTS: &[Row] = &[
     row("boot", ALL_SIX),
+    row("reset", PIPOS),
     row("handoff", &["bootagent", "uos", "maint", "diag"]),
     row("mount", &["bios", "bootagent", "uos", "maint", "pipos"]),
     row("card", PIPOS),
@@ -91,6 +92,8 @@ pub const EVENTS: &[Row] = &[
     row("holo_error", PIPOS),
     row("holo_exit", PIPOS),
     row("holo_kill", PIPOS),
+    row("hang", PIPOS),
+    row("rescue", PIPOS),
     row("run", RUNNER),
     row("done", RUNNER),
     row("init", BIOS),
@@ -131,7 +134,7 @@ pub const EVENTS: &[Row] = &[
     row("tui", UOS),
     row("hack", UOS),
     row("dev", UOS),
-    row("wdog", UOS),
+    row("wdog", &["uos", "pipos"]),
     row("holo", &["uos", "pipos"]),
     row("keyboard", &["bios", "bootagent", "maint", "diag", "uos"]),
 ];
