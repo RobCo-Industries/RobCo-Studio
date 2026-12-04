@@ -78,6 +78,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - `studio-core::serial` ends a run on the runner's `done` line with a result word it does not know, 1 to 16 bytes from `a` to `z`, as on any result but `exit`, and keeps the word for `tape_result`. Such a line with another key is still text.
 - `studio-core::card` leaves every validation step of a data item to the library. Its own Rust check of the data block, with the offsets of the format and an ABI major written as a number, is gone. The verdicts are the same.
 - The tests of `studio-core::suite` run the library's suite manifest vectors, all 57 at this pin, in place of their own rows for the same cases.
+- Every workflow pins its actions by a full commit and passes values to scripts through `env:`. The `pins` job checks both with the library's workflow checker.
 
 ### Fixed
 
