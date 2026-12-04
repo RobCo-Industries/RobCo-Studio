@@ -1174,7 +1174,10 @@ fn new_a_template_that_lists_a_reserved_path_is_refused() {
 #[test]
 fn new_a_template_without_template_robco_is_refused() {
     let f = Fixture::new("no-manifest");
-    f.installed(&TEMPLATES_JSON.replace(",\n        {\"path\": \"template.robco\", \"substitute\": true}", ""));
+    f.installed(&TEMPLATES_JSON.replace(
+        ",\n        {\"path\": \"template.robco\", \"substitute\": true}",
+        "",
+    ));
     fs::remove_file(f.pkg().join("holotape-c/template.robco")).unwrap();
     let d = refused(&f, "holotape-c", "PIPES", "templates: manifest", 4);
     assert!(d.contains("template.robco"), "{d}");

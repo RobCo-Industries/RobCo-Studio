@@ -235,7 +235,10 @@ fn build_with_the_old_name_is_project_none_with_a_hint() {
     let o = f.robco(&["build", "--json"]);
     assert_eq!(failure(&o), ("project: none".to_owned(), 3));
     let text = String::from_utf8_lossy(&o.stdout);
-    assert!(text.contains("robco.toml") && text.contains("rename"), "{text}");
+    assert!(
+        text.contains("robco.toml") && text.contains("rename"),
+        "{text}"
+    );
 }
 
 #[test]

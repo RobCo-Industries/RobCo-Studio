@@ -27,8 +27,8 @@ use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 
 use studio_core::child_env;
-use studio_core::install::{self, Cached, LocalFiles, Phase, Pin, Progress, sha256_hex};
 use studio_core::codes::ErrorCode;
+use studio_core::install::{self, Cached, LocalFiles, Phase, Pin, Progress, sha256_hex};
 use studio_core::manifest::{self, Manifest, ManifestError, OnDisk, find};
 use studio_core::plan::{self, BuildPlan, Host, PlanError, PlanInput, Step};
 use studio_core::resolve::index::{Index, IndexPackage, is_plain_name};

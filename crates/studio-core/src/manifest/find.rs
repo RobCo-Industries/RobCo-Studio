@@ -278,7 +278,10 @@ abi = \"1.3\"
 
     #[test]
     fn the_name_matches() {
-        assert_eq!(check_file_name(Path::new("x/PIPES.robco"), &pipes()), Ok(()));
+        assert_eq!(
+            check_file_name(Path::new("x/PIPES.robco"), &pipes()),
+            Ok(())
+        );
     }
 
     #[test]

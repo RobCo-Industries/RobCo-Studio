@@ -687,7 +687,10 @@ mod tests {
         let cwd = &t.0;
         fs::create_dir_all(cwd.join("EMPTY")).unwrap();
         // The second file needs a folder where the first is a file.
-        let files = [("a".to_owned(), b"1".to_vec()), ("a/b".to_owned(), b"2".to_vec())];
+        let files = [
+            ("a".to_owned(), b"1".to_vec()),
+            ("a/b".to_owned(), b"2".to_vec()),
+        ];
         for (name, empty) in [("PIPES", false), ("EMPTY", true)] {
             let e = write_project(cwd, name, &files, empty).unwrap_err();
             assert_eq!(e.code, "io: write");
