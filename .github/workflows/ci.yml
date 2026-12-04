@@ -24,7 +24,7 @@ jobs:
   format:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Check formatting
@@ -37,12 +37,12 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Libraries the window toolkit builds against
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libx11-dev
@@ -56,12 +56,12 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Libraries the window toolkit builds against
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libx11-dev
@@ -71,10 +71,10 @@ jobs:
   licences:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2
         with:
           tool: cargo-deny
       - name: Licences, advisories, bans and sources
@@ -84,18 +84,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # The submodule is checked out so that the check sees it and skips it.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
       - name: Every file carries an SPDX licence
-        uses: fsfe/reuse-action@v5
+        uses: fsfe/reuse-action@bb774aa972c2a89ff34781233d275075cbddf542 # v5
         with:
           args: lint
 
   pins:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
       - name: Tests of the pin check
@@ -104,6 +104,10 @@ jobs:
         run: python3 scripts/check-pins.py
       - name: No workflow file repeats a key
         run: python3 scripts/check-workflows.py
+      - name: Actions pinned by commit, no expression in a script
+        run: |
+          shopt -s nullglob
+          python3 -I external/robco-core/tools/check_workflow_exprs.py .github/workflows/*.yml .github/workflows/*.yaml
 
   # The release build of robco for the three systems, with its checks.
   # The same workflow builds the pre-release in prerelease.yml.
@@ -113,19 +117,19 @@ jobs:
   sys-card:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Write the card
         run: |
           mkdir -p "$RUNNER_TEMP/card"
           STUDIO_SYS_CARD_OUT="$RUNNER_TEMP/card/card.img" \
             cargo test -p studio-sys --locked --test card -- --exact card_written_from_rust
           test -s "$RUNNER_TEMP/card/card.img"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: studio-sys-card
           path: ${{ runner.temp }}/card
@@ -143,8 +147,8 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: studio-sys-card
           path: card
@@ -170,7 +174,7 @@ jobs:
       XPACK_RELEASE: 15.2.1-1.1
       XPACK_SHA256: da6a49ad4003944b823c6c93702a8787c922ab34bd7e918ec0eaf6933a9b1ff6
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: RobCo-Industries/Pip-OS
           ref: ${{ env.PIPOS_COMMIT }}
@@ -196,7 +200,7 @@ jobs:
           make sdk-package CROSS="$CROSS" SDK_GCC_RELEASE="$XPACK_RELEASE" PYTHON=python3
           python3 tools/sdk_package.py check build/pipos-*.zip
           sha256sum build/pipos-*.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pipos-package
           path: build/pipos-*.zip
@@ -261,16 +265,16 @@ jobs:
     env:
       XPACK_RELEASE: 15.2.1-1.1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v5
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: pipos-package
           path: ${{ runner.temp }}/pipos
@@ -298,6 +302,10 @@ jobs:
             echo "ROBCO_TEST_TEMPLATES=$templates"
             echo "ROBCO_TEST_REQUIRE_TEMPLATES=1"
             echo "ROBCO_TEST_TEMPLATE_TAPE_OUT=$RUNNER_TEMP/tape/PIPES.HTP"
+            echo "TAPE_PATHS<<TAPE_PATHS_END"
+            echo "$RUNNER_TEMP/tape/TINY.HTP"
+            echo "$RUNNER_TEMP/tape/PIPES.HTP"
+            echo "TAPE_PATHS_END"
           } >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/tape"
       - name: robco build
@@ -309,12 +317,10 @@ jobs:
         run: |
           python -I external/robco-core/tools/rimg.py verify "$RUNNER_TEMP/tape/TINY.HTP"
           python -I external/robco-core/tools/rimg.py verify "$RUNNER_TEMP/tape/PIPES.HTP"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tape-${{ runner.os }}
-          path: |
-            ${{ runner.temp }}/tape/TINY.HTP
-            ${{ runner.temp }}/tape/PIPES.HTP
+          path: ${{ env.TAPE_PATHS }}
           if-no-files-found: error
 
   # Each tape must be byte-equal on the three systems.
@@ -322,7 +328,7 @@ jobs:
     needs: build-tape
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: tape-*
           path: tapes
@@ -372,7 +378,7 @@ jobs:
       RUSTUP_VERSION: 1.28.2
       RUSTUP_SHA256: 20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
           path: studio
@@ -382,14 +388,14 @@ jobs:
         run: tools/test_agreement.sh
       # The same commit the package was built from, so both builds read
       # one crt0.S and one set of headers.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: RobCo-Industries/Pip-OS
           ref: ${{ env.PIPOS_COMMIT }}
           submodules: recursive
           persist-credentials: false
           path: pipos
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: pipos-package
           path: ${{ runner.temp }}/pkg
@@ -440,7 +446,7 @@ jobs:
           test "$code" -eq 2
           grep -q '^agreement: FAILED: 3. gcc: the gcc program Make ran has SHA-256 ' "$RUNNER_TEMP/container-gcc.err"
           test "$(sed -n 1p "$out/hashes.txt" | cut -d' ' -f1)" != "$(sed -n 2p "$out/hashes.txt" | cut -d' ' -f1)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: agreement-hashes
@@ -450,9 +456,9 @@ jobs:
   docs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Check links in Markdown files
-        uses: lycheeverse/lychee-action@v2
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2
         with:
           args: --offline --no-progress --include-fragments './**/*.md'
           fail: true

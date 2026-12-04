@@ -44,16 +44,19 @@ jobs:
             sha: bae6a3d1667697ce750c3b13d6d26d80973ecedc2cc87bf04869e83447fd93ea
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
       - name: Download the xPack compiler and check its SHA-256
+        env:
+          MATRIX_ARCHIVE: ${{ matrix.archive }}
+          MATRIX_SHA: ${{ matrix.sha }}
         run: |
-          f="xpack-arm-none-eabi-gcc-${XPACK_VERSION}-${{ matrix.archive }}"
+          f="xpack-arm-none-eabi-gcc-${XPACK_VERSION}-$MATRIX_ARCHIVE"
           curl -fsSL -o "$f" "https://github.com/xpack-dev-tools/arm-none-eabi-gcc-xpack/releases/download/v${XPACK_VERSION}/$f"
-          python -c "import hashlib,sys; h=hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest(); print(h); sys.exit(h!=sys.argv[2])" "$f" "${{ matrix.sha }}"
+          python -c "import hashlib,sys; h=hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest(); print(h); sys.exit(h!=sys.argv[2])" "$f" "$MATRIX_SHA"
           mkdir xpack
           python -c "import shutil,sys; shutil.unpack_archive(sys.argv[1], 'xpack')" "$f"
           echo "GCC_BIN=$PWD/xpack/xpack-arm-none-eabi-gcc-${XPACK_VERSION}/bin" >> "$GITHUB_ENV"
@@ -62,7 +65,7 @@ jobs:
         run: git config --show-origin --list | grep -i autocrlf || echo "core.autocrlf unset"
 
       # Checkout 1: the runner's git defaults (CRLF on Windows).
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: RobCo-Industries/Deitrix
           ref: ${{ env.DEITRIX_REF }}
@@ -74,7 +77,7 @@ jobs:
         run: git config --global core.autocrlf false
 
       # Checkout 2: bytes as committed.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: RobCo-Industries/Deitrix
           ref: ${{ env.DEITRIX_REF }}
@@ -109,12 +112,12 @@ jobs:
           python spikes/k2/build.py --deitrix deitrix-lf --gcc-bin /usr/bin --out out-distro --prefix-map --ar-d --no-ident --strip-elf > hashes/distro.txt
           cat hashes/distro.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: hashes-${{ matrix.name }}
           path: hashes/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: out-cured-${{ matrix.name }}
           path: out-cured/
@@ -123,8 +126,8 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: all
           pattern: hashes-*
