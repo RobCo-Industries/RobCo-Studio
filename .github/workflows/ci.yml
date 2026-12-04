@@ -312,10 +312,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: tape-${{ runner.os }}
-          path: ${{ runner.temp }}/tape/TINY.HTP
+          path: |
+            ${{ runner.temp }}/tape/TINY.HTP
+            ${{ runner.temp }}/tape/PIPES.HTP
           if-no-files-found: error
 
-  # The tape must be byte-equal on the three systems.
+  # Each tape must be byte-equal on the three systems.
   tape-hashes:
     needs: build-tape
     runs-on: ubuntu-latest
@@ -324,11 +326,28 @@ jobs:
         with:
           pattern: tape-*
           path: tapes
-      - name: One SHA-256 on the three systems
+      - name: One SHA-256 per tape on the three systems
         run: |
-          sha256sum tapes/*/TINY.HTP | tee sums.txt
-          test "$(wc -l < sums.txt)" -eq 3
-          test "$(cut -d' ' -f1 sums.txt | sort -u | wc -l)" -eq 1
+          fail=0
+          for tape in TINY.HTP PIPES.HTP; do
+            echo "== $tape"
+            : > sums.txt
+            for os in Linux macOS Windows; do
+              f="tapes/tape-$os/$tape"
+              if [ -f "$f" ]; then
+                sha256sum "$f" | tee -a sums.txt
+              else
+                echo "::error::$tape is missing from $os"
+                fail=1
+              fi
+            done
+            if [ "$(cut -d' ' -f1 sums.txt | sort -u | wc -l)" -gt 1 ]; then
+              echo "::error::$tape differs between systems:"
+              cat sums.txt
+              fail=1
+            fi
+          done
+          exit "$fail"
 
   # Pip-OS's sdk/examples/tape built by Make and by robco build, in the
   # suite's container, with the xPack compiler the package names: the two
