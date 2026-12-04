@@ -19,7 +19,7 @@
 //!   the full build test in place of skipping it. CI sets it.
 //! - `ROBCO_TEST_PROJECT` and `ROBCO_TEST_PROJECT_OUT`: when both are set,
 //!   one more test builds the project folder `ROBCO_TEST_PROJECT`, with
-//!   its own `robco.toml`, against the same fixture index. It writes the
+//!   its own manifest, against the same fixture index. It writes the
 //!   tape and the `result` line, as `result.json`, into the folder
 //!   `ROBCO_TEST_PROJECT_OUT`, with `gcc.sha256`, the SHA-256 of the
 //!   `gcc` program it installed. `tools/agreement.sh` uses it to compare a

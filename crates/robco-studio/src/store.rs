@@ -4,7 +4,7 @@
 //! Studio's settings folder.
 //!
 //! A theme file is untrusted text. Each read checks the size first, then
-//! parses with the `toml` reader that reads `robco.toml`, then checks every
+//! parses with the `toml` reader that reads the manifest, then checks every
 //! key for kind, for being finite and for range. A message about a file
 //! names a line and a kind of fault, and never quotes the file's text.
 //! Every write goes to a new temporary file in the same folder, then a

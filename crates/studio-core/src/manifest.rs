@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The project manifest, `robco.toml`, format 1.
+//! The project manifest, `NAME.robco`, format 1.
 //!
-//! The rules are the "robco.toml", "Kinds" and "Errors" sections of
+//! The rules are the "The manifest", "Kinds" and "Errors" sections of
 //! `docs/spec/STUDIO_PROJECT.md` in RobCo-Core, with "Source order", and
 //! "Order of checks" of `docs/spec/STUDIO_CLI.md`, read at commit
 //! `e004c73`. The manifest is TOML 1.1, as the `toml` crate parses it.
@@ -51,7 +51,7 @@ pub const ICON_SIZE: usize = 128;
 /// The sources used when `build.sources` is absent.
 pub const DEFAULT_SOURCES: &str = "src/*.c";
 
-/// A checked `robco.toml`.
+/// A checked manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     /// The `format` of the file.
@@ -309,7 +309,7 @@ const PROJECT_KEYS: &[&str] = &["name", "title", "version", "kind", "subtype", "
 const TARGET_KEYS: &[&str] = &["platform", "abi"];
 const BUILD_KEYS: &[&str] = &["backend", "sources"];
 
-/// Parses and checks the bytes of a `robco.toml`.
+/// Parses and checks the bytes of a manifest.
 ///
 /// Returns the first error found. The checks run in this order: syntax,
 /// `format`, unknown keys, then each key in the order of the spec's tables.
@@ -320,7 +320,7 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest, ManifestError> {
 /// The token a template writes in place of the project name.
 pub const NAME_TOKEN: &str = "@NAME@";
 
-/// The bytes of a template's `robco.toml`, as they stand in the package,
+/// The bytes of a template's `template.robco`, as they stand in the package,
 /// by "What the files of a template must hold" of `SDK_PACKAGE.md`.
 ///
 /// It reads the file by the same rules and in the same order as [`parse`],
