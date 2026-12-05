@@ -504,6 +504,10 @@ impl Studio {
         );
         if o.clicked() {
             self.pending.push(Command::OpenFolder);
+        }
+        // Each act changes what the window shows after the launcher drew,
+        // so the next frame comes even with no other input.
+        if o.clicked() || dismiss || remove.is_some() || open.is_some() {
             ui.ctx().request_repaint();
         }
         if focus {
