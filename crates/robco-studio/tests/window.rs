@@ -3487,7 +3487,7 @@ fn a_gone_folder_is_dimmed_and_can_be_removed() {
     let row = h.get_by_label(&name);
     assert_eq!(
         row.accesskit_node().description(),
-        Some("There is no such folder.".to_owned())
+        Some(format!("There is no such folder. {}", gone.display()))
     );
     row.click();
     h.run_steps(3);
@@ -3596,6 +3596,13 @@ fn a_row_with_no_verdict_says_checking_and_does_not_open() {
     let gate = Gate::default();
     let (mut h, _) = launch_judged(None, &s, None, gate.judge());
     let name = format!("{}, {CHECKING}", folder_name(&path));
+    assert_eq!(
+        h.get_by_label(&name).accesskit_node().description(),
+        Some(format!(
+            "Studio is checking this folder. {}",
+            path.display()
+        ))
+    );
     h.get_by_label(&name).click();
     h.run_steps(3);
     assert!(
@@ -3656,4 +3663,39 @@ fn a_removed_entrys_late_verdict_changes_nothing() {
     assert!(h.query_by_label(&checking).is_none());
     assert!(h.query_by_label(&folder_name(&gone)).is_none());
     assert_eq!(listed(&s), [path.to_string_lossy().into_owned()]);
+}
+
+#[test]
+fn two_refused_rows_of_one_name_are_told_apart() {
+    let base = settings("launch-twins-base");
+    let a = base.join("one").join("proj");
+    let b = base.join("two").join("proj");
+    let s = list_of("launch-twins", &[&a, &b]);
+    let (mut h, _) = launch(None, &s, None);
+    let descs: Vec<String> = h
+        .query_all_by_label("proj")
+        .filter_map(|n| n.accesskit_node().description())
+        .collect();
+    assert_eq!(
+        descs,
+        [
+            format!("There is no such folder. {}", a.display()),
+            format!("There is no such folder. {}", b.display()),
+        ]
+    );
+    let removes: Vec<Option<String>> = h
+        .query_all_by_label("Remove from the list")
+        .map(|n| n.accesskit_node().description())
+        .collect();
+    assert_eq!(
+        removes,
+        [Some(a.display().to_string()), Some(b.display().to_string())]
+    );
+    let bs = b.display().to_string();
+    h.query_all_by_label("Remove from the list")
+        .find(|n| n.accesskit_node().description().as_deref() == Some(bs.as_str()))
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    assert_eq!(listed(&s), [a.to_string_lossy().into_owned()]);
 }

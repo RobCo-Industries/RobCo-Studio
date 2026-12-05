@@ -103,6 +103,8 @@ pub fn needs_project(c: Command) -> bool {
 
 /// The quiet word of a row whose verdict has not come yet.
 pub const CHECKING: &str = "Checking";
+/// What a screen reader hears of a row whose verdict has not come yet.
+const CHECKING_SENTENCE: &str = "Studio is checking this folder.";
 
 /// The function that judges a path of the recent list. The window holds
 /// the real [`launch::admit`] by default; a test gives one it controls.
@@ -531,10 +533,16 @@ fn recent_row(kit: &Kit<'_>, ui: &mut Ui, row: &mut LaunchRow) -> (bool, bool, e
     let id = ui.scope_id().with(("recent", &shown));
     let resp = ui.interact(rect, id, Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::ListItem, ok, &name));
-    if let Some(Err(why)) = &row.judged {
-        let why = why.clone();
+    // A row that does not open says why and its full path, so two rows
+    // of one folder name differ in the accessibility tree.
+    let about = match &row.judged {
+        Some(Ok(_)) => None,
+        Some(Err(why)) => Some(format!("{why} {shown}")),
+        None => Some(format!("{CHECKING_SENTENCE} {shown}")),
+    };
+    if let Some(d) = about {
         ui.ctx()
-            .accesskit_node_builder(id, |n| n.set_description(why));
+            .accesskit_node_builder(id, |n| n.set_description(d));
     }
     let painter = ui.painter().clone();
     if ok && resp.hovered() {
@@ -554,9 +562,12 @@ fn recent_row(kit: &Kit<'_>, ui: &mut Ui, row: &mut LaunchRow) -> (bool, bool, e
                 .max_rect(br)
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
-        removed = kit
-            .button(&mut b, Button::quiet(REMOVE).small().width(br.width()))
-            .clicked();
+        let x = kit.button(&mut b, Button::quiet(REMOVE).small().width(br.width()));
+        // The button says which row it removes.
+        let path = shown.clone();
+        ui.ctx()
+            .accesskit_node_builder(x.id, |n| n.set_description(path));
+        removed = x.clicked();
         text_right = br.left() - size::UNIT * 2.0;
     }
     let x = rect.left() + size::UNIT * 2.0;
