@@ -4699,7 +4699,7 @@ fn a_long_error_stays_above_the_buttons_inside_the_dialog() {
         std::fs::write(&sdk, kept).unwrap();
         assert!(new_open(&h));
         let error = h
-            .query_all(egui_kittest::kittest::by().label_contains("Sdk.json is missing"))
+            .query_all(egui_kittest::kittest::by().label_contains("sdk.json is missing"))
             .next()
             .expect("the error is shown");
         let text = error.accesskit_node().value().unwrap_or_default();

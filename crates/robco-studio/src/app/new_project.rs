@@ -71,23 +71,19 @@ pub fn made_not_opened(root: &Path) -> String {
 
 /// The sentence of an error of the core. Its detail names the path or
 /// the field, as the command line prints it after the code, and reads as
-/// a sentence for every code but two: a read or a write the system
-/// refused gives only the path and the system's word, so those say so.
+/// a sentence for every code but three: a read or a write the system
+/// refused, and a missing cache folder, give only the path and the
+/// system's word, so those say so.
 pub fn failure(e: &Error) -> String {
     let d = shown_detail(&e.detail);
     let d = d.trim_end_matches('.');
-    let mut s = match e.code {
+    // The detail is shown as the core wrote it: no letter changes.
+    match e.code {
         "io: read" => format!("The system refused a read: {d}."),
         "io: write" => format!("The system refused a write: {d}."),
         CACHE_PATH => format!("Studio has no cache folder: {d}."),
         _ => format!("{d}."),
-    };
-    if let Some(c) = s.get(..1)
-        && c.chars().all(|c| c.is_ascii_lowercase())
-    {
-        s.replace_range(..1, &c.to_ascii_uppercase());
     }
-    s
 }
 
 /// A detail with each path in it as the screen shows a path: a long
@@ -648,13 +644,27 @@ mod tests {
         };
         assert_eq!(
             failure(&e),
-            r"Sdk.json is missing from the installed package D:\cache\x."
+            r"sdk.json is missing from the installed package D:\cache\x."
         );
         // A prefix that is no drive path stays.
         let e = Error {
             code: "x",
             detail: r"at \\?\UNC\host\share".to_owned(),
         };
-        assert_eq!(failure(&e), r"At \\?\UNC\host\share.");
+        assert_eq!(failure(&e), r"at \\?\UNC\host\share.");
+    }
+
+    #[test]
+    fn a_detail_keeps_every_letter() {
+        let e = Error {
+            code: "templates: package",
+            detail: "sdk.json is missing".to_owned(),
+        };
+        assert_eq!(failure(&e), "sdk.json is missing.");
+        let e = Error {
+            code: CACHE_PATH,
+            detail: "no home folder".to_owned(),
+        };
+        assert_eq!(failure(&e), "Studio has no cache folder: no home folder.");
     }
 }
