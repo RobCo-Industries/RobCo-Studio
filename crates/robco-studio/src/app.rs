@@ -272,6 +272,9 @@ pub struct Studio {
     next_project: Option<Next>,
     /// The launcher's state: the last refusal and the recent list.
     launch: launcher::Launcher,
+    /// The cache folder, where the templates of New project are, or why
+    /// there is none.
+    cache: Result<PathBuf, String>,
 }
 
 /// Where File, Open folder stands.
@@ -286,6 +289,9 @@ enum Choosing {
 }
 
 const READY: &str = "Ready";
+
+/// Why a window made without a cache folder has none.
+const NO_CACHE: &str = "no cache folder was given to the window";
 
 /// The header's caps line, in two lines when the header is tall.
 const HEADER_LINES: [&str; 2] = ["Application & system", "Development environment"];
@@ -464,6 +470,7 @@ impl Studio {
             asking: Ask::Folder,
             next_project: None,
             launch: launcher::Launcher::default(),
+            cache: Err(NO_CACHE.to_owned()),
         };
         // A refused path shows the launcher with the refusal on it.
         match crate::launch::View::start(folder.map(crate::launch::admit)) {
@@ -481,6 +488,18 @@ impl Studio {
     pub fn with_chooser(mut self, chooser: Box<dyn FolderChooser>) -> Self {
         self.chooser = chooser;
         self
+    }
+
+    /// The same window, with the cache folder `cache`, or why there is
+    /// none. `main` finds it in the environment; a test gives its own.
+    pub fn with_cache(mut self, cache: Result<PathBuf, String>) -> Self {
+        self.cache = cache;
+        self
+    }
+
+    /// The cache folder, or why there is none.
+    pub fn cache_folder(&self) -> Result<&Path, &str> {
+        self.cache.as_deref().map_err(String::as_str)
     }
 
     /// Put a message on the status line. The only way to set it.

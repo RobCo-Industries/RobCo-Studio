@@ -66,14 +66,16 @@ fn find(studio: &Studio, name: &str) -> Result<usize, String> {
 }
 
 /// The window's state before it opens: the project at `folder`, the
-/// settings folder `dir`, and the place of the theme `asked`. A theme
-/// asked for holds the settings. The error is the message to print.
+/// settings folder `dir`, the place of the theme `asked`, and the cache
+/// folder or why there is none. A theme asked for holds the settings. The
+/// error is the message to print.
 fn start(
     folder: Option<&std::path::Path>,
     dir: Option<PathBuf>,
     asked: Option<&str>,
+    cache: Result<PathBuf, String>,
 ) -> Result<(Studio, Option<usize>), String> {
-    let mut studio = Studio::new(folder);
+    let mut studio = Studio::new(folder).with_cache(cache);
     if let Some(dir) = dir {
         studio = studio.with_settings(dir);
     }
@@ -114,7 +116,10 @@ fn main() -> std::process::ExitCode {
             None
         }
     };
-    let (studio, asked) = match start(folder.as_deref(), dir, asked.as_deref()) {
+    // The cache folder, for File, New project. Without one the window
+    // still opens, and the dialog says why it cannot make a project.
+    let cache = studio_core::cache::folder(|n| std::env::var_os(n));
+    let (studio, asked) = match start(folder.as_deref(), dir, asked.as_deref(), cache) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{e}");
@@ -292,7 +297,13 @@ mod tests {
     #[test]
     fn a_name_that_is_no_theme_leaves_the_list() {
         let (p, s, before) = folders("no-theme");
-        let e = start(Some(&p.0), Some(s.0.clone()), Some("nope")).err();
+        let e = start(
+            Some(&p.0),
+            Some(s.0.clone()),
+            Some("nope"),
+            Err(String::new()),
+        )
+        .err();
         assert_eq!(
             e,
             Some(format!("robco-studio: no theme is named nope\n{USAGE}"))
@@ -304,7 +315,13 @@ mod tests {
     #[test]
     fn a_theme_start_holds_the_list() {
         let (p, s, before) = folders("theme-start");
-        let (studio, asked) = start(Some(&p.0), Some(s.0.clone()), Some("Arcade")).unwrap();
+        let (studio, asked) = start(
+            Some(&p.0),
+            Some(s.0.clone()),
+            Some("Arcade"),
+            Err(String::new()),
+        )
+        .unwrap();
         assert_eq!(asked, Some(4));
         let mut h =
             egui_kittest::Harness::builder().build_ui_state(|ui, s: &mut Studio| s.ui(ui), studio);
@@ -317,7 +334,8 @@ mod tests {
     #[test]
     fn a_start_without_a_theme_writes_the_list() {
         let (p, s, before) = folders("plain-start");
-        let (studio, asked) = start(Some(&p.0), Some(s.0.clone()), None).unwrap();
+        let (studio, asked) =
+            start(Some(&p.0), Some(s.0.clone()), None, Err(String::new())).unwrap();
         assert_eq!(asked, None);
         let mut h =
             egui_kittest::Harness::builder().build_ui_state(|ui, s: &mut Studio| s.ui(ui), studio);
@@ -325,6 +343,17 @@ mod tests {
         let now = std::fs::read(s.0.join(robco_studio::recent::RECENT)).unwrap();
         assert_ne!(now, before);
         assert_eq!(h.state().recent().entries().len(), 2);
+    }
+
+    #[test]
+    fn the_cache_folder_reaches_the_window() {
+        let dir = std::env::temp_dir().join("robco-studio-main-made-up-cache");
+        let (studio, _) = start(None, None, None, Ok(dir.clone())).unwrap();
+        assert_eq!(studio.cache_folder(), Ok(dir.as_path()));
+        let (studio, _) = start(None, None, None, Err("no home".to_owned())).unwrap();
+        assert_eq!(studio.cache_folder(), Err("no home"));
+        // A window made without one says so.
+        assert!(Studio::new(None).cache_folder().is_err());
     }
 
     #[test]
