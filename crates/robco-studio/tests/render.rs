@@ -1013,7 +1013,7 @@ fn render_the_theme_states() {
     std::fs::create_dir_all(&dir).unwrap();
     let d = sample("theme-states").unwrap();
     let settings = Sample(std::env::temp_dir().join(format!(
-        "robco-studio-shots-settings-{}",
+        "robco-studio-shots-theme-states-settings-{}",
         std::process::id()
     )));
     let themes = settings.join("themes");
@@ -1298,7 +1298,7 @@ fn render_the_launcher() {
     };
     std::fs::create_dir_all(&dir).unwrap();
     let settings = Sample(std::env::temp_dir().join(format!(
-        "robco-studio-shots-settings-{}",
+        "robco-studio-shots-launcher-settings-{}",
         std::process::id()
     )));
     let mut h = launcher(&settings, &[], None);

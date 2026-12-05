@@ -3738,7 +3738,10 @@ fn a_theme_run_on_a_project_writes_no_recent_list() {
     assert!(!h.state().launcher_shown());
     assert!(!s.join("recent.toml").exists());
     // An existing list keeps its bytes.
-    let gone = std::env::temp_dir().join(format!("robco-studio-test-held-{}", std::process::id()));
+    let gone = std::env::temp_dir().join(format!(
+        "robco-studio-test-held-start-gone-{}",
+        std::process::id()
+    ));
     let s = list_of("held-start-list", &[&gone]);
     let before = std::fs::read(s.join("recent.toml")).unwrap();
     let h = launch_held(Some(&*d), &s);
