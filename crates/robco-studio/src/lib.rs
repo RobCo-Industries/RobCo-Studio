@@ -9,8 +9,9 @@
 //! through the accessibility tree. It must never be a dependency of the core
 //! or of the `robco` command. It opens no network connection, starts no
 //! process, and writes no file but the ones a person saves, a theme of
-//! their own, its settings file, `settings.toml`, and the list of recent
-//! projects, `recent.toml`.
+//! their own, its settings file, `settings.toml`, the list of recent
+//! projects, `recent.toml`, and a new project folder when a person asks
+//! for one.
 #![forbid(unsafe_code)]
 
 pub mod app;

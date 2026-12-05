@@ -15,7 +15,7 @@ To build and test, see [CONTRIBUTING.md](CONTRIBUTING.md). Changes are listed in
 
 ## The window
 
-`robco-studio` opens a 1280 by 720 window on the launcher, where a person picks a recent project or opens a folder. `robco-studio PATH` opens the folder PATH as the project when it holds a valid manifest. PATH may also be the project's manifest, `NAME.robco`, and then its folder opens. A path that is no project shows the launcher with the reason. File, Open folder, Cmd or Ctrl+O, opens another through the system's folder dialog. File, Open recent lists the recent projects. File, Close project, Cmd or Ctrl+Shift+W, goes back to the launcher. To try it from a checkout:
+`robco-studio` opens a 1280 by 720 window on the launcher, where a person picks a recent project or opens a folder. `robco-studio PATH` opens the folder PATH as the project when it holds a valid manifest. PATH may also be the project's manifest, `NAME.robco`, and then its folder opens. A path that is no project shows the launcher with the reason. File, Open folder, Cmd or Ctrl+O, opens another through the system's folder dialog. File, New project, Cmd or Ctrl+Shift+N, or New project on the launcher, makes a project from a template of the installed `templates` package, as `robco new` does, and opens it. Install the package first with `robco sdk install templates`. File, Open recent lists the recent projects. File, Close project, Cmd or Ctrl+Shift+W, goes back to the launcher. To try it from a checkout:
 
 ```sh
 cargo run -p robco-studio -- path/to/a/folder
@@ -37,7 +37,7 @@ What does not work yet, and says so:
 - The simulator, the tape pane and the bottom pane show their empty states. The Card, Device and SDK pages say they come in a later release.
 - There is no recent projects list and no "Go to line". Show the themes folder says it is not in this version yet. Studio does not notice a file changed by another program.
 
-The window writes a file you save in the editor, and its own settings and your themes in its settings folder. It opens no network connection and starts no process.
+The window writes a file you save in the editor, its own settings and your themes in its settings folder, and a new project when you ask for one. It opens no network connection and starts no process.
 
 ## Licence
 

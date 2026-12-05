@@ -9,7 +9,7 @@ use super::{Studio, page_area};
 use crate::art::Icon;
 use crate::kit::{Button, ButtonKind, Kit, Level};
 use crate::launch::{self, Refusal};
-use crate::menus::{Command, NOT_BUILT};
+use crate::menus::Command;
 use crate::project::{Manifest, Project};
 use crate::recent::{self, Recent};
 use crate::store::Note;
@@ -25,7 +25,7 @@ pub const NONE_YET: &str = "Projects you open are listed here.";
 pub const REMOVE: &str = "Remove from the list";
 /// The button that starts the folder chooser.
 pub const OPEN: &str = "Open a folder";
-/// The button that will make a project.
+/// The button that makes a project.
 pub const NEW: &str = "New project";
 /// The button that dismisses the refusal.
 pub const DISMISS: &str = "Dismiss";
@@ -512,16 +512,16 @@ impl Studio {
                 .kind(ButtonKind::Filled)
                 .icon(Icon::Folder),
         );
-        kit.button(
-            &mut b,
-            Button::quiet(NEW).icon(Icon::Add).unavailable(NOT_BUILT),
-        );
+        let n = kit.button(&mut b, Button::quiet(NEW).icon(Icon::Add));
         if o.clicked() {
             self.pending.push(Command::OpenFolder);
         }
+        if n.clicked() {
+            self.pending.push(Command::NewProject);
+        }
         // Each act changes what the window shows after the launcher drew,
         // so the next frame comes even with no other input.
-        if o.clicked() || dismiss || remove.is_some() || open.is_some() {
+        if o.clicked() || n.clicked() || dismiss || remove.is_some() || open.is_some() {
             ui.ctx().request_repaint();
         }
         self.launch.focus = self.launch.focus.saturating_sub(1);

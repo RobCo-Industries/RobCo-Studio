@@ -1013,7 +1013,7 @@ fn render_the_theme_states() {
     std::fs::create_dir_all(&dir).unwrap();
     let d = sample("theme-states").unwrap();
     let settings = Sample(std::env::temp_dir().join(format!(
-        "robco-studio-shots-settings-{}",
+        "robco-studio-shots-theme-states-settings-{}",
         std::process::id()
     )));
     let themes = settings.join("themes");
@@ -1298,7 +1298,7 @@ fn render_the_launcher() {
     };
     std::fs::create_dir_all(&dir).unwrap();
     let settings = Sample(std::env::temp_dir().join(format!(
-        "robco-studio-shots-settings-{}",
+        "robco-studio-shots-launcher-settings-{}",
         std::process::id()
     )));
     let mut h = launcher(&settings, &[], None);
@@ -1359,4 +1359,114 @@ fn render_the_launcher() {
     let mut h = launcher_judged(&settings, &[&a, &gone, &b], None, judge);
     shot(&mut h, &dir, "launcher-checking.png").unwrap();
     drop(hold);
+}
+
+/// Writes a `templates` package with one template into `cache`, laid out
+/// as an install leaves it. The tests of `tests/window.rs` check that the
+/// core reads this layout.
+#[allow(
+    clippy::unwrap_used,
+    reason = "a test helper; a failed unwrap is a failed test"
+)]
+fn install_templates(cache: &Path) {
+    let robco = "format = 1\n\n[project]\nname = \"@NAME@\"\ntitle = \"@NAME@\"\nversion = \"0.1.0\"\nkind = \"holotape\"\nsubtype = \"utility\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.0\"\n\n[build]\nbackend = \"robco\"\nsources = [\"src/*.c\"]\n";
+    let list = r#"{"format": 1, "templates": [{"id": "holotape-c", "title": "Holotape in C", "description": "A holotape in C.", "kind": "holotape", "files": [{"path": "src/main.c", "substitute": false}, {"path": "template.robco", "substitute": true}]}]}"#;
+    let files: [(&[&str], &[u8]); 4] = [
+        (&["LICENSES", "MIT.txt"], b"MIT licence text\n"),
+        (&["holotape-c", "src", "main.c"], MAIN_C.as_bytes()),
+        (&["holotape-c", "template.robco"], robco.as_bytes()),
+        (&["templates.json"], list.as_bytes()),
+    ];
+    let pkg = cache.join("packages").join("templates").join("0.1.0");
+    let mut listed = Vec::new();
+    for (parts, bytes) in files {
+        let mut at = pkg.clone();
+        at.extend(parts);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, bytes).unwrap();
+        listed.push(format!(
+            r#"{{"path": "{}", "size": {}, "sha256": "{}"}}"#,
+            parts.join("/"),
+            bytes.len(),
+            studio_core::install::sha256_hex(bytes)
+        ));
+    }
+    let sdk = format!(
+        r#"{{"format": 1, "name": "templates", "version": "0.1.0", "built_from": [{{"repo": "RobCo-Reel", "commit": "3333333333333333333333333333333333333333"}}], "formats": {{"templates": 1, "project": 1, "scenario": 1}}, "requires": [], "licences": [{{"paths": [""], "spdx": "MIT"}}], "files": [{}]}}"#,
+        listed.join(", ")
+    );
+    std::fs::write(pkg.join("sdk.json"), sdk).unwrap();
+    std::fs::write(pkg.join(".robco-archive"), format!("{}\n", "a".repeat(64))).unwrap();
+}
+
+/// The New project dialog: filled in, with an error, with no templates
+/// package, and with a long error.
+#[test]
+#[ignore = "writes PNG files; needs a wgpu adapter"]
+fn render_the_new_project_dialog() {
+    let Some(dir) = std::env::var_os("STUDIO_SHOTS").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let base =
+        Sample(std::env::temp_dir().join(format!("robco-studio-shots-new-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&*base);
+    let (settings, cache, empty, work) = (
+        base.join("settings"),
+        base.join("cache"),
+        base.join("empty"),
+        base.join("work"),
+    );
+    for d in [&settings, &cache, &empty, &work] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    install_templates(&cache);
+    // The newest recent project sits in `work`, so the dialog starts there.
+    let old = work.join("OLD");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(work.join("PIPES")).unwrap();
+    std::fs::write(work.join("PIPES").join("keep.txt"), "mine").unwrap();
+    let mut list = robco_studio::recent::Recent::default();
+    list.opened(&old, 1).unwrap();
+    list.write(&settings).unwrap();
+    let open = |cache: &Path| {
+        let studio = Studio::new(None)
+            .with_settings(settings.clone())
+            .with_cache(Ok(cache.to_path_buf()));
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 720.0))
+            .wgpu()
+            .build_ui_state(full_window, studio);
+        h.run_steps(3);
+        h.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::N,
+        );
+        h.run_steps(3);
+        h.event(egui::Event::Text("pipes".to_owned()));
+        h.run_steps(3);
+        h
+    };
+    let mut h = open(&cache);
+    shot(&mut h, &dir, "new-project.png").unwrap();
+    h.get_by_label("Create").click();
+    h.run_steps(3);
+    shot(&mut h, &dir, "new-project-error.png").unwrap();
+    let mut h = open(&empty);
+    shot(&mut h, &dir, "new-project-no-package.png").unwrap();
+    // A package that breaks after the dialog read it, deep in a long path,
+    // gives a long error.
+    let deep = base.join("a".repeat(60)).join("b".repeat(60));
+    install_templates(&deep);
+    let mut h = open(&deep);
+    std::fs::remove_file(
+        deep.join("packages")
+            .join("templates")
+            .join("0.1.0")
+            .join("sdk.json"),
+    )
+    .unwrap();
+    h.get_by_label("Create").click();
+    h.run_steps(3);
+    shot(&mut h, &dir, "new-project-long-error.png").unwrap();
 }
