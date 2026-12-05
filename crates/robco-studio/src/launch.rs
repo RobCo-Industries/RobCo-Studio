@@ -84,11 +84,14 @@ pub fn admit(path: &Path) -> Result<Project, Refusal> {
             }));
         }
     };
-    // A template's name is a token the reader refuses: check it first.
-    if p.manifest_path
-        .as_deref()
-        .and_then(Path::file_name)
-        .is_some_and(|n| n == TEMPLATE_NAME)
+    // A template's name is a token the reader refuses. Only a manifest the
+    // reader could read counts as a template.
+    let read = matches!(p.manifest, Manifest::Read { .. } | Manifest::Refused(_));
+    if read
+        && p.manifest_path
+            .as_deref()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == TEMPLATE_NAME)
     {
         return Err(refuse(Reason::Template));
     }
@@ -224,6 +227,35 @@ mod tests {
         let d = TempDir::new("admit-template-case");
         std::fs::write(d.0.join("Template.robco"), &t).unwrap();
         assert!(matches!(reason(&d.0), Reason::Refused(_)));
+    }
+
+    #[test]
+    fn a_readable_template_with_a_valid_manifest_is_a_template() {
+        let d = TempDir::new("admit-template-valid");
+        std::fs::write(d.0.join("template.robco"), PIPES).unwrap();
+        assert_eq!(reason(&d.0), Reason::Template);
+    }
+
+    #[test]
+    fn a_template_folder_entry_is_unreadable() {
+        let d = TempDir::new("admit-template-dir");
+        std::fs::create_dir(d.0.join("template.robco")).unwrap();
+        assert!(matches!(reason(&d.0), Reason::Unreadable(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_template_is_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = TempDir::new("admit-template-unreadable");
+        let m = d.0.join("template.robco");
+        std::fs::write(&m, PIPES).unwrap();
+        std::fs::set_permissions(&m, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&m).is_ok() {
+            eprintln!("skipped: this user can read a mode 000 file, likely root");
+            return;
+        }
+        assert!(matches!(reason(&d.0), Reason::Unreadable(_)));
     }
 
     #[test]
