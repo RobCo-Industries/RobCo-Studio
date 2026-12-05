@@ -2226,7 +2226,6 @@ impl Studio {
             )),
             _ => None,
         };
-        let no_project = self.project.is_none();
         let editor = &mut self.editor;
         let mut open_folder = false;
         kit.pane(ui, rect, Place::Editor.name(), !has_docs, fr, |ui, r| {
@@ -2235,18 +2234,25 @@ impl Studio {
             }
             let mut body = r.content;
             if let Some((level, text)) = &banner {
-                let mut b = ui.new_child(UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
+                let mut b = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(body)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
                 let other = Button::quiet("Open another folder");
-                open_folder |= kit.banner(&mut b, *level, text, Some(other)).is_some_and(|r| r.clicked());
+                open_folder |= kit
+                    .banner(&mut b, *level, text, Some(other))
+                    .is_some_and(|r| r.clicked());
                 body.min.y = b.min_rect().bottom() + size::UNIT * 2.0;
             }
-            if no_project {
-                let new = Button::quiet("New project").kind(ButtonKind::Filled).icon(Icon::Add).unavailable(menus::LATER);
-                let open = Button::quiet("Open folder").icon(Icon::Folder);
-                let r = kit.empty_state(ui, body, Icon::Tape, "No project is open. Make one from a template, or open a folder that holds a .robco file.", &[new, open]);
-                open_folder |= r.get(1).is_some_and(|r| r.clicked());
-            } else if !has_docs {
-                kit.empty_state(ui, body, Icon::File, "No file is open. Choose one in Files.", &[]);
+            if !has_docs {
+                kit.empty_state(
+                    ui,
+                    body,
+                    Icon::File,
+                    "No file is open. Choose one in Files.",
+                    &[],
+                );
             } else {
                 editor.body(kit, ui, body);
             }
