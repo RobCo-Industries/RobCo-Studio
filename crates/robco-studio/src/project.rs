@@ -11,8 +11,12 @@ use studio_core::manifest::find::{self, FindError};
 /// What the folder's manifest, its `NAME.robco` file, said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Manifest {
-    /// The folder has no `.robco` file.
-    Missing,
+    /// The folder has no `.robco` file. `old` says it holds a file
+    /// `robco.toml`, the manifest's old name.
+    Missing {
+        /// The folder holds a file named `robco.toml`.
+        old: bool,
+    },
     /// It has one and it reads: the project name and its target.
     Read {
         /// `project.name`.
@@ -99,7 +103,7 @@ fn absolute(p: &Path) -> PathBuf {
 fn read_manifest(root: &Path) -> Manifest {
     let path = match find::find(root) {
         Ok(p) => p,
-        Err(FindError::None { .. }) => return Manifest::Missing,
+        Err(FindError::None { old }) => return Manifest::Missing { old },
         Err(FindError::Read { reason, .. }) => return Manifest::Unreadable(reason),
         Err(e) => return Manifest::Refused(e.to_string()),
     };
@@ -108,7 +112,7 @@ fn read_manifest(root: &Path) -> Manifest {
             if std::fs::metadata(&path)
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
         {
-            Manifest::Missing
+            Manifest::Missing { old: false }
         }
         Err(crate::document::LoadError::Read(e)) => Manifest::Unreadable(e),
         Err(crate::document::LoadError::TooLarge) => Manifest::Unreadable(format!(
@@ -300,7 +304,7 @@ mod tests {
         let mut p = Project::open(d).unwrap();
         let names: Vec<_> = p.rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["src", "a.txt"]);
-        assert_eq!(p.manifest, Manifest::Missing);
+        assert_eq!(p.manifest, Manifest::Missing { old: false });
         // The root is absolute and through links: rows hang from it.
         assert_eq!(p.root, std::fs::canonicalize(d).unwrap());
         let root = p.root.clone();
@@ -338,7 +342,20 @@ mod tests {
     fn the_old_name_is_no_manifest() {
         let d = TempDir::new("old-name");
         std::fs::write(d.0.join("robco.toml"), PIPES).unwrap();
-        assert_eq!(Project::open(&d.0).unwrap().manifest, Manifest::Missing);
+        assert_eq!(
+            Project::open(&d.0).unwrap().manifest,
+            Manifest::Missing { old: true }
+        );
+    }
+
+    #[test]
+    fn a_folder_named_robco_toml_is_not_the_old_name() {
+        let d = TempDir::new("old-name-dir");
+        std::fs::create_dir(d.0.join("robco.toml")).unwrap();
+        assert_eq!(
+            Project::open(&d.0).unwrap().manifest,
+            Manifest::Missing { old: false }
+        );
     }
 
     #[test]

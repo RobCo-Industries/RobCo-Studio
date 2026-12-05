@@ -3079,3 +3079,30 @@ fn a_short_banner_stays_on_one_line() {
         "{button:?} is not on the text's line"
     );
 }
+
+/// The banner of a folder that holds the manifest's old name.
+const OLD_NAME: &str = "This folder has no .robco file, so Studio cannot build it. It holds robco.toml, the old name of the manifest: rename it to the project's name followed by .robco.";
+
+#[test]
+fn a_folder_with_the_old_name_says_to_rename_it() {
+    let d = sample("old-name").unwrap();
+    std::fs::write(d.join("robco.toml"), "format = 1\n").unwrap();
+    let mut h = harness(Some(&*d));
+    banner_fits(&h, OLD_NAME).unwrap();
+    // The narrowest editor the layout allows.
+    h.state_mut().layout.files = true;
+    h.state_mut().layout.files_w = 1.0e4;
+    h.state_mut().layout.sim_w = 1.0e4;
+    h.run_steps(3);
+    banner_fits(&h, OLD_NAME).unwrap();
+    assert!(h.state().project.is_some());
+}
+
+#[test]
+fn a_folder_named_robco_toml_gets_no_hint() {
+    let d = sample("old-name-dir").unwrap();
+    std::fs::create_dir(d.join("robco.toml")).unwrap();
+    let h = harness(Some(&*d));
+    h.get_by_label("This folder has no .robco file, so Studio cannot build it.");
+    assert!(h.query_by_label(OLD_NAME).is_none());
+}

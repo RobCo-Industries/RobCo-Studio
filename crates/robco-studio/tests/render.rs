@@ -158,6 +158,14 @@ fn render_the_window() {
     h4.state_mut().layout.sim_w = 10_000.0;
     shot(&mut h4, &dir, "window-banner-narrow.png").unwrap();
     drop(h4);
+    // A folder that holds the manifest's old name: the longer banner.
+    std::fs::remove_file(ln.join("LONGNAME.robco")).unwrap();
+    std::fs::write(ln.join("robco.toml"), MANIFEST).unwrap();
+    let mut h5 = harness(Some(&ln));
+    h5.state_mut().layout.files_w = 10_000.0;
+    h5.state_mut().layout.sim_w = 10_000.0;
+    shot(&mut h5, &dir, "window-banner-old-name-narrow.png").unwrap();
+    drop(h5);
     h.state_mut().page = Page::Card;
     shot(&mut h, &dir, "window-card.png").unwrap();
     h.state_mut().page = Page::Project;
