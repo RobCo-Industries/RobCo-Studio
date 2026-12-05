@@ -15,7 +15,7 @@ To build and test, see [CONTRIBUTING.md](CONTRIBUTING.md). Changes are listed in
 
 ## The window
 
-`robco-studio` opens a 1280 by 720 window on the launcher, where a person picks a recent project or opens a folder. `robco-studio PATH` opens the folder PATH as the project when it holds a valid manifest. PATH may also be the project's manifest, `NAME.robco`, and then its folder opens. A path that is no project shows the launcher with the reason. File, Open folder, Cmd or Ctrl+O, opens another through the system's folder dialog. To try it from a checkout:
+`robco-studio` opens a 1280 by 720 window on the launcher, where a person picks a recent project or opens a folder. `robco-studio PATH` opens the folder PATH as the project when it holds a valid manifest. PATH may also be the project's manifest, `NAME.robco`, and then its folder opens. A path that is no project shows the launcher with the reason. File, Open folder, Cmd or Ctrl+O, opens another through the system's folder dialog. File, Open recent lists the recent projects. File, Close project, Cmd or Ctrl+Shift+W, goes back to the launcher. To try it from a checkout:
 
 ```sh
 cargo run -p robco-studio -- path/to/a/folder
