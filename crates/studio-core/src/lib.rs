@@ -15,6 +15,8 @@
 //! [`suite`] reads the manifest of a suite release.
 //! [`card`] judges the image of a released card.
 //! [`bootcheck`] judges the boot of a card from the lines of its PL011.
+//! [`new_project`] writes a new project from a template.
+//! [`cache`] finds the cache folder from the environment.
 //! [`untrusted`] is the one way to read a file that Studio did not write.
 //! It must never depend on a window or toolkit crate, nor on the two
 //! programs. It holds no `unsafe` code.
@@ -22,6 +24,7 @@
 
 pub mod boot;
 pub mod bootcheck;
+pub mod cache;
 pub mod card;
 pub mod cardboot;
 pub mod child_env;
@@ -30,6 +33,7 @@ pub mod guard;
 pub mod install;
 pub mod json;
 pub mod manifest;
+pub mod new_project;
 pub mod plan;
 #[cfg(test)]
 mod quick;

@@ -13,7 +13,6 @@
 mod args;
 mod boot;
 mod build;
-mod cache;
 mod card;
 mod index;
 mod install;
@@ -179,7 +178,7 @@ pub fn run(
             }
         };
     }
-    let cache = match cache::folder(var) {
+    let cache = match studio_core::cache::folder(var) {
         Ok(c) => c,
         Err(d) if name == "card boot" => {
             return out.fail_with(name, "cache: path", &d, 4, boot::keys(None));

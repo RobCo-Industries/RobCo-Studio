@@ -127,7 +127,7 @@ pub fn run(out: &mut Out<'_>, cache: &Path, net: &Net, req: &Request<'_>) -> Res
     let root = req.project;
     let host = req.host.unwrap_or("unknown");
 
-    // Before step 2: the project folder must be text. `cache::folder`
+    // Before step 2: the project folder must be text. `studio_core::cache::folder`
     // checked the cache already.
     check_project_folder(root)?;
 
@@ -671,7 +671,7 @@ fn install_gcc(
 /// carry paths as text, and the maps must spell the folder exactly as the
 /// compiler sees it.
 fn check_project_folder(root: &Path) -> Result<(), Failure> {
-    match crate::cache::non_unicode_part(root) {
+    match studio_core::cache::non_unicode_part(root) {
         Some(part) => Err(Failure::new(
             "project: path",
             format!(
@@ -683,7 +683,7 @@ fn check_project_folder(root: &Path) -> Result<(), Failure> {
     }
 }
 
-/// A folder as text. [`check_project_folder`] and `cache::folder` ran first, so a failure here is a
+/// A folder as text. [`check_project_folder`] and `studio_core::cache::folder` ran first, so a failure here is a
 /// fault of the tool.
 fn path_text(p: &Path) -> Result<String, Failure> {
     p.to_str()
