@@ -22,6 +22,7 @@ use studio_core::manifest::find::{EXTENSION, OLD_NAME};
 mod launcher;
 mod theme_pane;
 mod themes;
+pub(crate) use launcher::middle_cut;
 pub use launcher::{CHECKING, Judge, NEEDS_PROJECT, RECENT_TITLE, needs_project};
 pub use theme_pane::{Leaving, Naming, ThemeEditor, ThemeQuestion, ThemeTab};
 pub use themes::ThemeFault;
@@ -512,7 +513,10 @@ impl Studio {
         // tree tells it, not reported as opened.
         match &p.error {
             Some(e) => self.say(Level::Error, e.clone()),
-            None => self.say(Level::Info, format!("Opened {}.", p.root.display())),
+            None => self.say(
+                Level::Info,
+                format!("Opened {}.", crate::launch::shown_path(&p.root)),
+            ),
         }
         let root = p.root.clone();
         self.project = Some(p);
@@ -605,8 +609,10 @@ impl Studio {
         if self.project.is_none() && needs_project(it.command) {
             return Some(NEEDS_PROJECT.to_owned());
         }
-        if let Command::ThemeHeld(h) = it.command {
-            return Some(crate::theme::held_note(h).to_owned());
+        match it.command {
+            Command::ThemeHeld(h) => return Some(crate::theme::held_note(h).to_owned()),
+            Command::NoRecent => return Some(menus::NO_RECENT.to_owned()),
+            _ => {}
         }
         match it.command {
             Command::SimZoom(z) => zoom_unavailable(z, self.sim_room),
@@ -715,11 +721,17 @@ impl Studio {
     /// The menus, with the rows of View, Theme made from the themes now.
     pub fn menus(&self) -> Vec<menus::Menu> {
         let held = self.shown().held;
-        menus::menus_with(menus::theme_items(
-            &self.themes,
-            self.changed.as_ref(),
-            &held,
-        ))
+        let recent: Vec<&str> = self
+            .launch
+            .recent
+            .entries()
+            .iter()
+            .map(|e| e.path.as_str())
+            .collect();
+        menus::menus_with(
+            menus::theme_items(&self.themes, self.changed.as_ref(), &held),
+            menus::recent_items(&recent),
+        )
     }
 
     /// Change the theme in use by `edit`. A change makes it a changed
@@ -1012,6 +1024,8 @@ impl Studio {
                 None => self.say(Level::Error, themes::ThemeFault::NoFolder.message()),
             },
             Command::CloseProject => self.switch_to(Next::Close),
+            Command::OpenRecent(i) => self.open_recent(usize::from(i)),
+            Command::ClearRecent => self.clear_recent(),
             Command::Save => self.editor.save(),
             Command::SaveAll => self.editor.save_all(),
             Command::CloseTab => {
@@ -1445,7 +1459,7 @@ impl Studio {
         if it.separator {
             ui.separator();
         }
-        if let Command::ThemeHeld(_) = it.command {
+        if let Command::ThemeHeld(_) | Command::NoRecent = it.command {
             kit.menu_note(ui, &it.text, size::MENU_POPUP_W);
             return;
         }
@@ -2574,7 +2588,9 @@ pub fn verdict(c: Command, front: Front) -> Verdict {
         | C::ThemeHeld(_)
         | C::HighLegibility => Part::Theme,
         C::NewProject
-        | C::OpenRecent
+        | C::OpenRecent(_)
+        | C::NoRecent
+        | C::ClearRecent
         | C::CloseProject
         | C::Save
         | C::SaveAll

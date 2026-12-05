@@ -25,7 +25,11 @@ pub enum ThemeId {
 pub enum Command {
     NewProject,
     OpenFolder,
-    OpenRecent,
+    /// The entry at this place of the recent list, newest first.
+    OpenRecent(u8),
+    /// The note of an empty recent list: it cannot be picked.
+    NoRecent,
+    ClearRecent,
     CloseProject,
     Save,
     SaveAll,
@@ -174,6 +178,61 @@ pub struct Menu {
     pub items: Vec<Item>,
 }
 
+/// The submenu of the recent projects, in File.
+pub const OPEN_RECENT: &str = "Open recent";
+/// The note of an empty recent list.
+pub const NO_RECENT: &str = "No recent projects";
+/// The last row of Open recent: it empties the list.
+pub const CLEAR_RECENT: &str = "Clear the list";
+/// The most characters of the path a row of Open recent shows. A longer
+/// path is cut in the middle.
+pub const RECENT_PATH_CHARS: usize = 48;
+/// Why New project does not act yet.
+pub const NOT_BUILT: &str = "Not built yet";
+
+/// The text of a row of Open recent: the folder's name, then its path for
+/// the screen, cut in the middle past [`RECENT_PATH_CHARS`].
+pub fn recent_text(path: &str) -> String {
+    let shown = crate::launch::shown_text(path);
+    let name = std::path::Path::new(&shown)
+        .file_name()
+        .map_or_else(|| shown.clone(), |n| n.to_string_lossy().into_owned());
+    let (cut, _) = crate::app::middle_cut(&shown, RECENT_PATH_CHARS as f32, |t| {
+        t.chars().count() as f32
+    });
+    format!("{name}, {cut}")
+}
+
+/// The rows of File, Open recent: one for each of `paths`, newest first,
+/// at most [`crate::recent::MAX_ENTRIES`], or the note of an empty list;
+/// then a separator and Clear the list. The menu does not judge a path.
+pub fn recent_items(paths: &[&str]) -> Vec<Item> {
+    let row = |text: Cow<'static, str>, command: Command| Item {
+        text,
+        group: Some(OPEN_RECENT),
+        ..it("", command, None, None)
+    };
+    let mut out: Vec<Item> = paths
+        .iter()
+        .take(crate::recent::MAX_ENTRIES)
+        .enumerate()
+        .map(|(i, p)| {
+            row(
+                Cow::Owned(recent_text(p)),
+                Command::OpenRecent(u8::try_from(i).unwrap_or(u8::MAX)),
+            )
+        })
+        .collect();
+    if out.is_empty() {
+        out.push(row(Cow::Borrowed(NO_RECENT), Command::NoRecent));
+    }
+    out.push(Item {
+        separator: true,
+        ..row(Cow::Borrowed(CLEAR_RECENT), Command::ClearRecent)
+    });
+    out
+}
+
 /// Said by an item a later release brings.
 pub const LATER: &str = "Not in this release of Studio. Nothing was done.";
 
@@ -290,12 +349,16 @@ pub fn theme_items(themes: &[Spec], changed: Option<&Spec>, held: &[Held]) -> Ve
 /// Every menu of the design's menu table, in order, with the themes that
 /// ship in View, Theme, none changed and none held.
 pub fn menus() -> Vec<Menu> {
-    menus_with(theme_items(&crate::theme::SHIPPED, None, &[]))
+    menus_with(
+        theme_items(&crate::theme::SHIPPED, None, &[]),
+        recent_items(&[]),
+    )
 }
 
 /// Every menu of the design's menu table, in order, with `theme` as the
-/// rows of View, Theme, as [`theme_items`] makes them.
-pub fn menus_with(theme: Vec<Item>) -> Vec<Menu> {
+/// rows of View, Theme, as [`theme_items`] makes them, and `recent` as the
+/// rows of File, Open recent, as [`recent_items`] makes them.
+pub fn menus_with(theme: Vec<Item>, recent: Vec<Item>) -> Vec<Menu> {
     use Command as C;
     use Mods as M;
     let l = Some(LATER);
@@ -339,26 +402,34 @@ pub fn menus_with(theme: Vec<Item>) -> Vec<Menu> {
         it("Reset text size", C::TextReset, sc(M::Cmd, "0"), l),
     ];
     view.extend(looks);
+    let mut file = vec![
+        it(
+            "New project",
+            C::NewProject,
+            sc(M::CmdShift, "N"),
+            Some(NOT_BUILT),
+        ),
+        it("Open folder", C::OpenFolder, sc(M::Cmd, "O"), None),
+    ];
+    file.extend(recent);
+    file.extend([
+        it("Close project", C::CloseProject, sc(M::CmdShift, "W"), None),
+        it("Save", C::Save, sc(M::Cmd, "S"), None),
+        it("Save all", C::SaveAll, sc(M::CmdAlt, "S"), None),
+        it("Close tab", C::CloseTab, sc(M::Cmd, "W"), None),
+        it(
+            "Open in your editor",
+            C::OpenInEditor,
+            sc(M::CmdShift, "E"),
+            l,
+        ),
+        it("Settings", C::Settings, sc(M::Cmd, ","), l),
+        it("Quit", C::Quit, sc(M::Cmd, "Q"), None),
+    ]);
     vec![
         Menu {
             title: "File",
-            items: vec![
-                it("New project", C::NewProject, sc(M::CmdShift, "N"), l),
-                it("Open folder", C::OpenFolder, sc(M::Cmd, "O"), None),
-                it("Open recent", C::OpenRecent, None, l),
-                it("Close project", C::CloseProject, sc(M::CmdShift, "W"), None),
-                it("Save", C::Save, sc(M::Cmd, "S"), None),
-                it("Save all", C::SaveAll, sc(M::CmdAlt, "S"), None),
-                it("Close tab", C::CloseTab, sc(M::Cmd, "W"), None),
-                it(
-                    "Open in your editor",
-                    C::OpenInEditor,
-                    sc(M::CmdShift, "E"),
-                    l,
-                ),
-                it("Settings", C::Settings, sc(M::Cmd, ","), l),
-                it("Quit", C::Quit, sc(M::Cmd, "Q"), None),
-            ],
+            items: file,
         },
         Menu {
             title: "Edit",
@@ -490,7 +561,9 @@ pub fn check(c: Command) -> Check {
         // does not build until it says whether it has a state.
         C::NewProject
         | C::OpenFolder
-        | C::OpenRecent
+        | C::OpenRecent(_)
+        | C::NoRecent
+        | C::ClearRecent
         | C::CloseProject
         | C::Save
         | C::SaveAll
@@ -835,6 +908,71 @@ mod tests {
             assert_eq!(n[0].command, Command::ThemeHeld(h));
             assert_eq!(n[0].text, crate::theme::held_note(h));
         }
+    }
+
+    fn file() -> Menu {
+        menus().into_iter().find(|m| m.title == "File").unwrap()
+    }
+
+    #[test]
+    fn an_empty_recent_list_shows_its_note_and_clear() {
+        let items = recent_items(&[]);
+        assert_eq!(texts(&items), [NO_RECENT, CLEAR_RECENT]);
+        assert_eq!(items[0].command, Command::NoRecent);
+        assert_eq!(items[1].command, Command::ClearRecent);
+        assert!(!items[0].separator && items[1].separator);
+        assert!(items.iter().all(|i| i.group == Some(OPEN_RECENT)));
+        assert_eq!(NO_RECENT, "No recent projects");
+        assert_eq!(CLEAR_RECENT, "Clear the list");
+    }
+
+    #[test]
+    fn the_recent_list_comes_in_order_at_most_ten() {
+        let paths: Vec<String> = (0..12).map(|i| format!("/p/proj{i}")).collect();
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let items = recent_items(&refs);
+        assert_eq!(items.len(), 11);
+        for (i, it) in items[..10].iter().enumerate() {
+            assert_eq!(it.command, Command::OpenRecent(i as u8));
+            assert_eq!(it.text, format!("proj{i}, /p/proj{i}"));
+            assert!(!it.separator && it.unavailable.is_none());
+        }
+        assert_eq!(items[10].command, Command::ClearRecent);
+        assert!(items[10].separator);
+    }
+
+    #[test]
+    fn a_recent_item_cuts_a_long_path_in_the_middle() {
+        let long = format!("/head{}/tail", "/abc".repeat(40));
+        let t = recent_text(&long);
+        assert!(t.starts_with("tail, /head"), "{t}");
+        assert!(t.ends_with("/tail") && t.contains('\u{2026}'), "{t}");
+        assert_eq!(t.chars().count(), "tail, ".len() + RECENT_PATH_CHARS);
+        // A long drive path of Windows shows without its prefix. Its name
+        // is the system's own reading of the path, so only the path is
+        // checked here.
+        let t = recent_text(r"\\?\C:\a\proj");
+        assert!(t.ends_with(r", C:\a\proj") && !t.contains('?'), "{t}");
+    }
+
+    #[test]
+    fn the_file_menu_holds_open_recent_and_close_project() {
+        let f = file();
+        let order: Vec<Command> = f.items.iter().map(|i| i.command).collect();
+        let at = |c: Command| order.iter().position(|x| *x == c).unwrap();
+        assert!(at(Command::OpenFolder) < at(Command::NoRecent));
+        assert!(at(Command::ClearRecent) < at(Command::CloseProject));
+        assert!(at(Command::CloseProject) < at(Command::Save));
+        let close = &f.items[at(Command::CloseProject)];
+        assert_eq!(close.text, "Close project");
+        assert_eq!(
+            close.shortcut.map(|s| s.shown(true)),
+            Some("Cmd+Shift+W".into())
+        );
+        assert_eq!(close.group, None);
+        let new = &f.items[at(Command::NewProject)];
+        assert_eq!(new.unavailable, Some(NOT_BUILT));
+        assert_eq!(NOT_BUILT, "Not built yet");
     }
 
     #[test]

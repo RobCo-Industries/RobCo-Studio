@@ -105,6 +105,11 @@ impl Recent {
         Ok(())
     }
 
+    /// Empty the list.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
     /// Take `path` out of the list. True when it was listed.
     pub fn remove(&mut self, path: &Path) -> bool {
         let Some(text) = path.to_str() else {

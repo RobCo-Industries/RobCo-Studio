@@ -145,10 +145,59 @@ impl<P> View<P> {
     }
 }
 
+/// The text of a path for the screen. A long Windows drive path, the
+/// prefix `\\?\` then a drive letter, a colon and a backslash, loses its
+/// prefix. Every other text stays as it is. It is the same code on every
+/// system, and what is stored keeps the path as it is.
+pub fn shown_text(text: &str) -> String {
+    let Some(rest) = text.strip_prefix(r"\\?\") else {
+        return text.to_owned();
+    };
+    let b = rest.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' {
+        rest.to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+/// The text of `path` for the screen, by [`shown_text`].
+pub fn shown_path(path: &Path) -> String {
+    shown_text(&path.display().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::store::tests::TempDir;
+
+    #[test]
+    fn a_long_drive_path_loses_its_prefix() {
+        assert_eq!(shown_text(r"\\?\C:\Users\a\proj"), r"C:\Users\a\proj");
+        assert_eq!(shown_text(r"\\?\d:\x"), r"d:\x");
+        assert_eq!(shown_text(r"\\?\Z:\"), r"Z:\");
+    }
+
+    #[test]
+    fn every_other_path_stays_as_it_is() {
+        for p in [
+            r"\\?\UNC\server\share\proj",
+            r"\\?\Volume{0123}\proj",
+            r"\\?\C:",
+            r"\\?\C:proj",
+            r"\\?\1:\proj",
+            r"\\?\",
+            r"\\.\C:\proj",
+            r"C:\Users\a\proj",
+            r"\\server\share\proj",
+            "/home/a/proj",
+            r"/\\?\C:\proj",
+            "",
+        ] {
+            assert_eq!(shown_text(p), p);
+        }
+        assert_eq!(shown_path(Path::new("/a/b")), "/a/b");
+    }
 
     const PIPES: &str = "format = 1\n\n[project]\nname = \"PIPES\"\nversion = \"1.0.0\"\nkind = \"holotape\"\nsubtype = \"game\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.3\"\n";
 

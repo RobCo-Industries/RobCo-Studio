@@ -394,4 +394,73 @@ mod tests {
         let items = build(&changed);
         assert_eq!(items.len(), changed.len());
     }
+
+    /// File, Open recent in the bar holds the rows the window's menu
+    /// holds, in a submenu, with the note while the list is empty. A change
+    /// of the list builds the bar again. Pure data: no menu is put on the
+    /// screen.
+    #[test]
+    fn open_recent_follows_the_list() {
+        let rows = |l: &[NativeItem]| -> Vec<(String, Command, bool, bool)> {
+            l.iter()
+                .filter(|i| i.group == Some(menus::OPEN_RECENT))
+                .map(|i| (i.title.clone(), i.command, i.enabled, i.separator))
+                .collect()
+        };
+        let dir = crate::store::tests::TempDir::new("native-recent");
+        let empty = crate::Studio::new(None).with_settings(dir.0.clone());
+        let before = menus::native_items(&empty);
+        assert_eq!(
+            rows(&before),
+            [
+                (menus::NO_RECENT.to_owned(), Command::NoRecent, false, false),
+                (
+                    menus::CLEAR_RECENT.to_owned(),
+                    Command::ClearRecent,
+                    true,
+                    true
+                ),
+            ]
+        );
+        let mut list = crate::recent::Recent::default();
+        let (a, b) = (dir.0.join("one"), dir.0.join("two"));
+        list.opened(&a, 1).unwrap();
+        list.opened(&b, 2).unwrap();
+        assert!(list.write(&dir.0).unwrap());
+        let s = crate::Studio::new(None).with_settings(dir.0.clone());
+        let after = menus::native_items(&s);
+        let shown = |p: &std::path::Path| menus::recent_text(&p.to_string_lossy());
+        assert_eq!(
+            rows(&after),
+            [
+                (shown(&b), Command::OpenRecent(0), true, false),
+                (shown(&a), Command::OpenRecent(1), true, false),
+                (
+                    menus::CLEAR_RECENT.to_owned(),
+                    Command::ClearRecent,
+                    true,
+                    true
+                ),
+            ]
+        );
+        // The window's menu holds the same rows in the same order.
+        let window: Vec<String> = s
+            .menus()
+            .iter()
+            .flat_map(|m| m.items.iter())
+            .filter(|i| i.group == Some(menus::OPEN_RECENT))
+            .map(|i| i.text.to_string())
+            .collect();
+        let bar: Vec<String> = rows(&after).into_iter().map(|r| r.0).collect();
+        assert_eq!(window, bar);
+        assert_eq!(step(&before, &after), Step::Rebuild);
+        // Close project is greyed on the launcher and carries its key.
+        let close = after
+            .iter()
+            .find(|i| i.command == Command::CloseProject)
+            .unwrap();
+        assert!(!close.enabled);
+        assert!(accelerator(close).is_some());
+        assert_eq!(build(&after).len(), after.len());
+    }
 }

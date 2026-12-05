@@ -3787,8 +3787,11 @@ fn file_menu_click(h: &mut Harness<'static, Studio>, label: &str) -> bool {
     true
 }
 
-/// Open the File menu.
+/// Open the File menu, unless it is open.
 fn open_file_menu(h: &mut Harness<'static, Studio>) {
+    if menu_item(h, "Open folder").is_some() {
+        return;
+    }
     if let Some(m) = menu_item(h, "File") {
         m.click();
     }
@@ -3889,4 +3892,231 @@ fn close_project_is_unavailable_on_the_launcher() {
         a.description().as_deref(),
         Some(robco_studio::app::NEEDS_PROJECT)
     );
+}
+
+/// Open File, Open recent and give the labels of its rows.
+fn recent_rows(h: &mut Harness<'static, Studio>) -> Vec<String> {
+    open_file_menu(h);
+    let Some(sub) = menu_item(h, robco_studio::menus::OPEN_RECENT) else {
+        return Vec::new();
+    };
+    let r = sub.rect();
+    h.hover_at(r.center());
+    h.run_steps(3);
+    let rows: Vec<String> = h
+        .state()
+        .recent()
+        .entries()
+        .iter()
+        .map(|e| robco_studio::menus::recent_text(&e.path))
+        .chain([
+            robco_studio::menus::NO_RECENT.to_owned(),
+            robco_studio::menus::CLEAR_RECENT.to_owned(),
+        ])
+        .collect();
+    rows.into_iter()
+        .filter(|l| menu_item(h, l).is_some())
+        .collect()
+}
+
+/// Click the row `label` of File, Open recent.
+#[allow(
+    clippy::expect_used,
+    reason = "a test helper; a failed expect is a failed test"
+)]
+fn recent_click(h: &mut Harness<'static, Studio>, label: &str) {
+    recent_rows(h);
+    menu_item(h, label).expect("the row is there").click();
+    h.run_steps(3);
+}
+
+#[test]
+fn open_recent_lists_the_entries_and_opens_them() {
+    let a = pipes("recent-menu-a").unwrap();
+    let b = sample("recent-menu-b").unwrap();
+    let (pa, pb) = (
+        std::fs::canonicalize(&*a).unwrap(),
+        std::fs::canonicalize(&*b).unwrap(),
+    );
+    let s = list_of("recent-menu", &[&pa, &pb]);
+    let (mut h, _) = launch(None, &s, None);
+    let ta = robco_studio::menus::recent_text(&pa.to_string_lossy());
+    let tb = robco_studio::menus::recent_text(&pb.to_string_lossy());
+    assert!(ta.starts_with(&format!("{}, ", folder_name(&pa))), "{ta}");
+    assert_eq!(
+        recent_rows(&mut h),
+        [ta.clone(), tb.clone(), "Clear the list".to_owned()]
+    );
+    // From the launcher.
+    recent_click(&mut h, &tb);
+    assert!(!h.state().launcher_shown());
+    assert_eq!(h.state().title(), "SAMPLE - RobCo Studio");
+    // From another project, which goes to the top of the list.
+    let tb = robco_studio::menus::recent_text(&root(&b));
+    let ta = robco_studio::menus::recent_text(&root(&a));
+    assert_eq!(recent_rows(&mut h)[..2], [tb, ta.clone()]);
+    recent_click(&mut h, &ta);
+    assert_eq!(h.state().title(), "PIPES - RobCo Studio");
+    assert_eq!(listed(&s), [root(&a), root(&b)]);
+}
+
+#[test]
+fn open_recent_asks_about_edits_before_it_switches() {
+    let a = sample("recent-edit-a").unwrap();
+    let b = pipes("recent-edit-b").unwrap();
+    let pb = std::fs::canonicalize(&*b).unwrap();
+    let s = list_of("recent-edit", &[&pb]);
+    let (mut h, _) = launch(Some(&*a), &s, None);
+    open_main(&mut h);
+    h.state_mut().editor.docs[0].text.insert(0, 'x');
+    h.run_steps(2);
+    let tb = robco_studio::menus::recent_text(&root(&b));
+    recent_click(&mut h, &tb);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!(h.state().title(), "SAMPLE - RobCo Studio");
+    assert!(h.state().editor.docs[0].text.starts_with('x'));
+}
+
+#[test]
+fn open_recent_on_a_gone_folder_says_why() {
+    let gone = std::env::temp_dir().join(format!(
+        "robco-studio-test-recent-gone-{}",
+        std::process::id()
+    ));
+    let s = list_of("recent-gone", &[&gone]);
+    let t = robco_studio::menus::recent_text(&gone.to_string_lossy());
+    // On the launcher the refusal shows.
+    let (mut h, _) = launch(None, &s, None);
+    recent_click(&mut h, &t);
+    assert!(h.state().launcher_shown());
+    h.get_by_label(&format!(
+        "Studio did not open {}. There is no such folder.",
+        gone.display()
+    ));
+    // With a project open, it stays and the status line says why.
+    let a = pipes("recent-gone-a").unwrap();
+    let (mut h, _) = launch(Some(&*a), &s, None);
+    let t = robco_studio::menus::recent_text(&gone.to_string_lossy());
+    recent_click(&mut h, &t);
+    assert_eq!(h.state().title(), "PIPES - RobCo Studio");
+    assert_eq!(
+        h.state().status,
+        (
+            robco_studio::kit::Level::Error,
+            "Studio did not open that folder. There is no such folder.".to_owned()
+        )
+    );
+}
+
+#[test]
+fn open_recent_with_an_empty_list_shows_its_note_and_clear_empties_the_list() {
+    let s = settings("recent-empty");
+    let (mut h, _) = launch(None, &s, None);
+    assert_eq!(
+        recent_rows(&mut h),
+        ["No recent projects", "Clear the list"]
+    );
+    let note = menu_item(&h, "No recent projects").unwrap();
+    assert!(note.accesskit_node().is_disabled());
+    // Clear the list empties the page's list and the file.
+    let gone = std::env::temp_dir().join(format!(
+        "robco-studio-test-recent-clear-{}",
+        std::process::id()
+    ));
+    let s = list_of("recent-clear", &[&gone]);
+    let (mut h, _) = launch(None, &s, None);
+    assert_eq!(listed(&s).len(), 1);
+    recent_click(&mut h, "Clear the list");
+    h.run_steps(2);
+    assert!(h.state().recent().entries().is_empty());
+    h.get_by_label("Projects you open are listed here.");
+    assert!(listed(&s).is_empty());
+    assert!(s.join("recent.toml").exists());
+}
+
+#[test]
+fn clear_the_list_in_a_theme_run_leaves_the_file() {
+    let gone = std::env::temp_dir().join(format!(
+        "robco-studio-test-recent-held-{}",
+        std::process::id()
+    ));
+    let s = list_of("recent-held", &[&gone]);
+    let before = std::fs::read(s.join("recent.toml")).unwrap();
+    let mut h = launch_held(None, &s);
+    recent_click(&mut h, "Clear the list");
+    assert!(h.state().recent().entries().is_empty());
+    assert_eq!(std::fs::read(s.join("recent.toml")).unwrap(), before);
+}
+
+/// A long drive path of Windows shows without its prefix: on the
+/// launcher's refusal on every system, since the text is the same code.
+#[test]
+fn a_long_drive_path_shows_without_its_prefix() {
+    let s = settings("prefix-banner");
+    let given = format!(r"\\?\C:\robco-studio-test-prefix-{}", std::process::id());
+    let (h, _) = launch(Some(Path::new(&given)), &s, None);
+    assert!(h.state().launcher_shown());
+    h.get_by_label(&format!(
+        "Studio did not open {}. There is no such folder.",
+        &given[4..]
+    ));
+}
+
+/// A recent row of a long drive path shows it without its prefix. Only
+/// Windows lists such a path: elsewhere it is not absolute.
+#[cfg(windows)]
+#[test]
+fn a_recent_row_shows_a_long_drive_path_without_its_prefix() {
+    let given = format!(
+        r"\\?\C:\robco-studio-test-prefix-row-{}",
+        std::process::id()
+    );
+    let s = list_of("prefix-row", &[Path::new(&given)]);
+    let (h, _) = launch(None, &s, None);
+    let name = format!("robco-studio-test-prefix-row-{}", std::process::id());
+    let row = h.get_by_label(&name);
+    assert_eq!(
+        row.accesskit_node().description(),
+        Some(format!("There is no such folder. {}", &given[4..]))
+    );
+    assert!(h.query_all_by_label_contains(r"\\?\").next().is_none());
+}
+
+/// On the launcher every command of every menu works without a project or
+/// is unavailable with a reason. A new command that does neither fails
+/// here until it is placed.
+#[test]
+fn on_the_launcher_every_command_works_or_says_why() {
+    use robco_studio::menus::{Command as C, ThemeId};
+    let s = settings("sweep");
+    let (h, _) = launch(None, &s, None);
+    let works = |c: C| {
+        matches!(
+            c,
+            C::OpenFolder
+                | C::OpenRecent(_)
+                | C::ClearRecent
+                | C::Quit
+                | C::CompactHeader
+                | C::NextPane
+                | C::PreviousPane
+                | C::Theme(ThemeId::At(_))
+                | C::ThemeEdit
+                | C::ThemeAdd
+                | C::ThemeFolder
+                | C::HighLegibility
+        )
+    };
+    let mut slipped = Vec::new();
+    for m in h.state().menus() {
+        for it in &m.items {
+            match h.state().unavailable(it) {
+                Some(why) => assert!(!why.is_empty(), "{}", it.text),
+                None if works(it.command) => {}
+                None => slipped.push(format!("{}: {}", m.title, it.text)),
+            }
+        }
+    }
+    assert!(slipped.is_empty(), "{slipped:?}");
 }

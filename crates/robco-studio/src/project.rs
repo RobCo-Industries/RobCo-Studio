@@ -248,7 +248,7 @@ impl Project {
         match &self.manifest {
             Manifest::Read { name, .. } => name.clone(),
             _ => self.root.file_name().map_or_else(
-                || self.root.display().to_string(),
+                || crate::launch::shown_path(&self.root),
                 |n| n.to_string_lossy().into_owned(),
             ),
         }
