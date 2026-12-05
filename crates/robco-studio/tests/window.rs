@@ -3616,7 +3616,7 @@ fn a_row_with_no_verdict_says_checking_and_does_not_open() {
         h.get_by_label(&name).accesskit_node().description(),
         Some(format!(
             "Studio is checking this folder. {}",
-            path.display()
+            robco_studio::launch::shown_path(&path)
         ))
     );
     h.get_by_label(&name).click();
