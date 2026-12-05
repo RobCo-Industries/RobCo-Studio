@@ -20,10 +20,12 @@ use std::path::{Path, PathBuf};
 use studio_core::manifest::find::{EXTENSION, OLD_NAME};
 
 mod launcher;
+mod new_project;
 mod theme_pane;
 mod themes;
 pub(crate) use launcher::middle_cut;
 pub use launcher::{CHECKING, Judge, NEEDS_PROJECT, RECENT_TITLE, needs_project};
+pub use new_project::{MAKING, made_not_opened, will_make};
 pub use theme_pane::{Leaving, Naming, ThemeEditor, ThemeQuestion, ThemeTab};
 pub use themes::ThemeFault;
 
@@ -275,6 +277,8 @@ pub struct Studio {
     /// The cache folder, where the templates of New project are, or why
     /// there is none.
     cache: Result<PathBuf, String>,
+    /// The New project dialog.
+    new_project: new_project::NewProject,
 }
 
 /// Where File, Open folder stands.
@@ -471,6 +475,7 @@ impl Studio {
             next_project: None,
             launch: launcher::Launcher::default(),
             cache: Err(NO_CACHE.to_owned()),
+            new_project: new_project::NewProject::default(),
         };
         // A refused path shows the launcher with the refusal on it.
         match crate::launch::View::start(folder.map(crate::launch::admit)) {
@@ -556,6 +561,7 @@ impl Studio {
                     chooser::start_folder(self.project.as_ref().map(|p| p.root.as_path()))
                 }
                 Ask::ThemeFile => chooser::start_folder(None),
+                Ask::Place => self.new_project_start(),
             };
             self.chooser.start(ctx, start.as_deref(), self.asking);
         }
@@ -574,6 +580,7 @@ impl Studio {
                     self.say(Level::Error, e.message());
                 }
             }
+            Choice::Chosen(f) if self.asking == Ask::Place => self.new_project_place(f),
             Choice::Chosen(f) => self.open_path(&f),
         }
     }
@@ -586,11 +593,14 @@ impl Studio {
         };
         if self.editor.switch_allowed {
             match next {
-                Next::Open(p) => self.use_project(*p),
+                Next::Open(p) | Next::Made(p) => self.use_project(*p),
                 Next::Close => self.close_project(),
             }
         } else if self.editor.switching {
             self.next_project = Some(next);
+        } else if let Next::Made(p) = next {
+            // The new project stays on the disk, and the old one open.
+            self.say(Level::Info, made_not_opened(&p.root));
         }
     }
 
@@ -929,6 +939,8 @@ impl Studio {
     fn dialog_shown(&self) -> Front {
         if self.editor.question.is_some() || self.theme_editor.question.is_some() {
             Front::Question
+        } else if self.new_project_shown() {
+            Front::NewProject
         } else if self.theme_editor.open {
             Front::Theme
         } else {
@@ -1042,6 +1054,7 @@ impl Studio {
                 }
                 None => self.say(Level::Error, themes::ThemeFault::NoFolder.message()),
             },
+            Command::NewProject => self.open_new_project(),
             Command::CloseProject => self.switch_to(Next::Close),
             Command::OpenRecent(i) => self.open_recent(usize::from(i)),
             Command::ClearRecent => self.clear_recent(),
@@ -1147,6 +1160,11 @@ impl Studio {
                 Command::ThemeEdit,
             );
             k(Modifiers::COMMAND, Key::O, Command::OpenFolder);
+            k(
+                Modifiers::COMMAND | Modifiers::SHIFT,
+                Key::N,
+                Command::NewProject,
+            );
             k(Modifiers::COMMAND, Key::Q, Command::Quit);
         });
         cmds.append(&mut self.pending);
@@ -1300,7 +1318,7 @@ impl Studio {
                     self.say(Level::Info, ADJUSTING.to_owned());
                 }
             }
-            Front::Question | Front::Chooser => {
+            Front::Question | Front::Chooser | Front::NewProject => {
                 scrim(&ctx, full, kit.theme.scrim(), false);
             }
             Front::Nothing => {}
@@ -1308,6 +1326,9 @@ impl Studio {
         match self.dialog_shown() {
             Front::Question => self.dialog(&kit, &ctx, full),
             Front::Theme => self.theme_pane(&kit, &ctx, front == Front::Theme),
+            Front::NewProject => {
+                self.new_project_dialog(&kit, &ctx, full, front == Front::NewProject);
+            }
             Front::Chooser | Front::Nothing => {}
         }
         if self.front() != front {
@@ -2548,6 +2569,9 @@ fn rank(l: Level) -> u8 {
 enum Next {
     /// This project opens.
     Open(Box<Project>),
+    /// This project, just made, opens. If it does not, the status line
+    /// says it was made.
+    Made(Box<Project>),
     /// The project closes and the launcher shows.
     Close,
 }
@@ -2559,6 +2583,8 @@ pub enum Front {
     Chooser,
     /// A question about unsaved edits. It beats the theme editor.
     Question,
+    /// The New project dialog. Nothing acts behind it.
+    NewProject,
     /// The theme editor, a pane at the right of the page. The window
     /// behind it is its preview and takes no input.
     Theme,
@@ -2676,6 +2702,7 @@ pub fn verdict(c: Command, front: Front) -> Verdict {
     match (front, role) {
         (Front::Chooser, _) => Verdict::Refused(CHOOSING),
         (Front::Question, _) => Verdict::Refused(ASKING),
+        (Front::NewProject, _) => Verdict::Refused(MAKING),
         (Front::Theme, Part::Window) => Verdict::Refused(ADJUSTING),
         (Front::Theme, Part::Quit | Part::OpenFolder | Part::Theme) => Verdict::Acts,
         (Front::Nothing, _) => Verdict::Acts,
@@ -3039,6 +3066,7 @@ mod tests {
                 s.project.as_ref().map(|p| p.root.clone()),
                 docs,
                 (s.editor.question, s.editor.find.open, s.choosing),
+                s.new_project.open,
             )
         )
     }
@@ -3060,6 +3088,7 @@ mod tests {
                 assert!(!s.editor.request_quit());
             }
             Front::Chooser => s.choosing = Choosing::Due,
+            Front::NewProject => s.open_new_project(),
         }
         assert_eq!(s.front(), front);
         s
@@ -3107,6 +3136,7 @@ mod tests {
                 Front::Chooser,
                 Front::Question,
                 Front::Theme,
+                Front::NewProject,
                 Front::Nothing,
             ] {
                 let v = verdict(it.command, front);
@@ -3130,7 +3160,8 @@ mod tests {
                             it.command
                         );
                         assert!(
-                            ![ASKING, ADJUSTING, CHOOSING].contains(&why.as_deref().unwrap_or("")),
+                            ![ASKING, ADJUSTING, CHOOSING, MAKING]
+                                .contains(&why.as_deref().unwrap_or("")),
                             "{:?} over {front:?} said {why:?}",
                             it.command
                         );
@@ -3139,6 +3170,11 @@ mod tests {
             }
         }
         // The rows decided by hand, spelled out.
+        assert_eq!(
+            verdict(Command::Quit, Front::NewProject),
+            Verdict::Refused(MAKING)
+        );
+        assert_eq!(verdict(Command::NewProject, Front::Nothing), Verdict::Acts);
         assert_eq!(
             verdict(Command::Quit, Front::Question),
             Verdict::Refused(ASKING)

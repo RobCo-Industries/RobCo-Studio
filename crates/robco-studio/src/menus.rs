@@ -187,8 +187,6 @@ pub const CLEAR_RECENT: &str = "Clear the list";
 /// The most characters of the path a row of Open recent shows. A longer
 /// path is cut in the middle.
 pub const RECENT_PATH_CHARS: usize = 48;
-/// Why New project does not act yet.
-pub const NOT_BUILT: &str = "Not built yet";
 
 /// The text of a row of Open recent: the folder's name, then its path for
 /// the screen, cut in the middle past [`RECENT_PATH_CHARS`].
@@ -403,12 +401,7 @@ pub fn menus_with(theme: Vec<Item>, recent: Vec<Item>) -> Vec<Menu> {
     ];
     view.extend(looks);
     let mut file = vec![
-        it(
-            "New project",
-            C::NewProject,
-            sc(M::CmdShift, "N"),
-            Some(NOT_BUILT),
-        ),
+        it("New project", C::NewProject, sc(M::CmdShift, "N"), None),
         it("Open folder", C::OpenFolder, sc(M::Cmd, "O"), None),
     ];
     file.extend(recent);
@@ -971,8 +964,7 @@ mod tests {
         );
         assert_eq!(close.group, None);
         let new = &f.items[at(Command::NewProject)];
-        assert_eq!(new.unavailable, Some(NOT_BUILT));
-        assert_eq!(NOT_BUILT, "Not built yet");
+        assert_eq!(new.unavailable, None);
     }
 
     #[test]

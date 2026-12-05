@@ -46,6 +46,8 @@ pub enum Ask {
     Folder,
     /// A theme file, for Add a theme file.
     ThemeFile,
+    /// The folder a new project is made in, for New project.
+    Place,
 }
 
 /// Something that asks a person for a folder or a file.
@@ -62,6 +64,7 @@ fn title(ask: Ask) -> &'static str {
     match ask {
         Ask::Folder => "Open folder",
         Ask::ThemeFile => "Add a theme file",
+        Ask::Place => "Choose a folder for the new project",
     }
 }
 
@@ -82,7 +85,7 @@ fn pick(start: Option<&Path>, ask: Ask) -> Option<PathBuf> {
         None => d,
     };
     match ask {
-        Ask::Folder => d.pick_folder(),
+        Ask::Folder | Ask::Place => d.pick_folder(),
         Ask::ThemeFile => d.add_filter("Theme", &["toml"]).pick_file(),
     }
 }

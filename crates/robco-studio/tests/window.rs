@@ -4094,7 +4094,8 @@ fn on_the_launcher_every_command_works_or_says_why() {
     let works = |c: C| {
         matches!(
             c,
-            C::OpenFolder
+            C::NewProject
+                | C::OpenFolder
                 | C::OpenRecent(_)
                 | C::ClearRecent
                 | C::Quit
@@ -4119,4 +4120,324 @@ fn on_the_launcher_every_command_works_or_says_why() {
         }
     }
     assert!(slipped.is_empty(), "{slipped:?}");
+}
+
+// File, New project.
+
+/// The manifest of the fixture's one template, with the name token.
+const TEMPLATE_ROBCO: &str = "format = 1\n\n[project]\nname = \"@NAME@\"\ntitle = \"@NAME@\"\nversion = \"0.1.0\"\nkind = \"holotape\"\nsubtype = \"utility\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.0\"\n\n[build]\nbackend = \"robco\"\nsources = [\"src/*.c\"]\n";
+
+/// The fixture's `templates.json`: one template, `holotape-c`.
+const TEMPLATES_JSON: &str = r#"{
+  "format": 1,
+  "templates": [
+    {
+      "id": "holotape-c",
+      "title": "Holotape in C",
+      "description": "A holotape in C.",
+      "kind": "holotape",
+      "files": [
+        {"path": "src/main.c", "substitute": false},
+        {"path": "template.robco", "substitute": true}
+      ]
+    }
+  ]
+}
+"#;
+
+/// The row the fixture's template shows in the dialog.
+const TEMPLATE_ROW: &str = "holotape-c, Holotape in C";
+
+/// Writes a `templates` package into `cache` as an install leaves it:
+/// `packages/templates/0.1.0/` with its files, `sdk.json` that lists them
+/// with their sizes and hashes, and the record of a finished install.
+#[allow(
+    clippy::unwrap_used,
+    reason = "a test helper; a failed unwrap is a failed test"
+)]
+fn install_templates(cache: &Path) {
+    let files: [(&[&str], &[u8]); 4] = [
+        (&["LICENSES", "MIT.txt"], b"MIT licence text\n"),
+        (&["holotape-c", "src", "main.c"], MAIN_C.as_bytes()),
+        (&["holotape-c", "template.robco"], TEMPLATE_ROBCO.as_bytes()),
+        (&["templates.json"], TEMPLATES_JSON.as_bytes()),
+    ];
+    // One part per join, so the path has the system's separators.
+    let pkg = cache.join("packages").join("templates").join("0.1.0");
+    let mut listed = Vec::new();
+    for (parts, bytes) in files {
+        let mut at = pkg.clone();
+        at.extend(parts);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, bytes).unwrap();
+        listed.push(format!(
+            r#"{{"path": "{}", "size": {}, "sha256": "{}"}}"#,
+            parts.join("/"),
+            bytes.len(),
+            studio_core::install::sha256_hex(bytes)
+        ));
+    }
+    let sdk = format!(
+        r#"{{"format": 1, "name": "templates", "version": "0.1.0", "built_from": [{{"repo": "RobCo-Reel", "commit": "3333333333333333333333333333333333333333"}}], "formats": {{"templates": 1, "project": 1, "scenario": 1}}, "requires": [], "licences": [{{"paths": [""], "spdx": "MIT"}}], "files": [{}]}}"#,
+        listed.join(", ")
+    );
+    std::fs::write(pkg.join("sdk.json"), sdk).unwrap();
+    std::fs::write(pkg.join(".robco-archive"), format!("{}\n", "a".repeat(64))).unwrap();
+}
+
+/// A cache folder of its own with the fixture installed, removed when the
+/// test ends.
+fn cache_with_templates(tag: &str) -> Sample {
+    let c = settings(&format!("cache-{tag}"));
+    install_templates(&c);
+    c
+}
+
+/// A folder of its own to make projects in, removed when the test ends.
+#[allow(
+    clippy::unwrap_used,
+    reason = "a test helper; a failed unwrap is a failed test"
+)]
+fn work_folder(tag: &str) -> Sample {
+    let w = std::env::temp_dir().join(format!(
+        "robco-studio-test-work-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&w);
+    std::fs::create_dir_all(&w).unwrap();
+    // Through links, as a project's root is.
+    Sample(std::fs::canonicalize(&w).unwrap())
+}
+
+#[test]
+fn the_fixture_is_a_templates_package_the_core_reads() {
+    let c = cache_with_templates("fixture");
+    let t = studio_core::new_project::templates(&c).unwrap();
+    assert_eq!(t.templates.len(), 1);
+    assert_eq!(t.templates[0].id, "holotape-c");
+    assert_eq!(t.templates[0].title, "Holotape in C");
+}
+
+/// A window with the settings folder `dir` and the cache `cache`, whose
+/// chooser answers `answer`.
+fn launch_cached(
+    folder: Option<&Path>,
+    dir: &Path,
+    cache: &Path,
+    answer: Option<Choice>,
+) -> (Harness<'static, Studio>, Fake) {
+    let fake = Fake::default();
+    fake.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .answer = answer;
+    let studio = Studio::new(folder)
+        .with_settings(dir.to_path_buf())
+        .with_cache(Ok(cache.to_path_buf()))
+        .with_chooser(Box::new(FakeChooser(fake.clone())));
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 720.0))
+        .build_ui_state(|ui, s: &mut Studio| s.ui(ui), studio);
+    h.run_steps(3);
+    settle_rows(&mut h);
+    (h, fake)
+}
+
+fn new_open(h: &Harness<'static, Studio>) -> bool {
+    h.state().front() == Front::NewProject
+}
+
+/// Click the launcher's New project button.
+#[allow(
+    clippy::expect_used,
+    reason = "a test helper; a failed expect is a failed test"
+)]
+fn click_new(h: &mut Harness<'static, Studio>) {
+    node_of(h, "New project", Role::Button)
+        .expect("the button is there")
+        .click();
+    h.run_steps(3);
+}
+
+/// Every entry of `dir`, sorted.
+fn entries(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|r| {
+            r.filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// Put `text` into the dialog's Name field, in place of what it holds.
+fn type_name(h: &mut Harness<'static, Studio>, text: &str) {
+    if let Some(n) = node_of(h, "Name", Role::TextInput) {
+        n.focus();
+    }
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.key_press(Key::Backspace);
+    h.run_steps(1);
+    if !text.is_empty() {
+        h.event(Event::Text(text.to_owned()));
+    }
+    h.run_steps(2);
+}
+
+/// The Create button is there and acts.
+fn create_able(h: &Harness<'static, Studio>) -> Option<bool> {
+    node_of(h, "Create", Role::Button).map(|n| !n.accesskit_node().is_disabled())
+}
+
+#[test]
+fn the_button_and_the_menu_open_the_dialog_and_escape_and_cancel_close_it() {
+    let s = settings("new-open");
+    let c = cache_with_templates("new-open");
+    let w = work_folder("new-open");
+    let (mut h, _) = launch_cached(None, &s, &c, None);
+    let before = (entries(&s), entries(&c), entries(&w));
+    click_new(&mut h);
+    assert!(new_open(&h));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(!new_open(&h), "Escape closes it");
+    assert!(file_menu_click(&mut h, "New project"));
+    assert!(new_open(&h));
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(!new_open(&h), "Cancel closes it");
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::N);
+    h.run_steps(3);
+    assert!(new_open(&h), "the shortcut opens it");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!((entries(&s), entries(&c), entries(&w)), before);
+    // With a project open, the menu opens it too.
+    let d = pipes("new-open-project").unwrap();
+    let (mut h, _) = launch_cached(Some(&*d), &s, &c, None);
+    assert!(file_menu_click(&mut h, "New project"));
+    assert!(new_open(&h));
+}
+
+#[test]
+fn new_project_is_no_longer_marked_not_built() {
+    let s = settings("new-marks");
+    let c = cache_with_templates("new-marks");
+    let (mut h, _) = launch_cached(None, &s, &c, None);
+    let b = node_of(&h, "New project", Role::Button).unwrap();
+    assert!(!b.accesskit_node().is_disabled());
+    open_file_menu(&mut h);
+    let m = menu_item(&h, "New project").unwrap();
+    assert!(!m.accesskit_node().is_disabled());
+}
+
+#[test]
+fn the_dialog_lists_the_template() {
+    let s = settings("new-list");
+    let c = cache_with_templates("new-list");
+    let (mut h, _) = launch_cached(None, &s, &c, None);
+    click_new(&mut h);
+    let label = format!("Template: {TEMPLATE_ROW}");
+    assert!(node_of(&h, &label, Role::ComboBox).is_some());
+}
+
+#[test]
+fn the_name_takes_capitals_and_says_why_it_is_refused() {
+    let s = settings("new-name");
+    let c = cache_with_templates("new-name");
+    let w = work_folder("new-name");
+    let (mut h, fake) = launch_cached(None, &s, &c, None);
+    click_new(&mut h);
+    fake.lock().unwrap().answer = Some(Choice::Chosen(w.to_path_buf()));
+    h.get_by_label("Choose").click();
+    h.run_steps(4);
+    // Empty: the quiet rule and no error, and Create waits.
+    h.get_by_label("1 to 8 characters: A to Z, 0 to 9, _ and -");
+    assert_eq!(create_able(&h), Some(false));
+    type_name(&mut h, "pipes");
+    assert_eq!(h.state().new_project_name(), "PIPES");
+    assert_eq!(create_able(&h), Some(true));
+    type_name(&mut h, "pi.pes");
+    let why = studio_core::manifest::check_project_name("PI.PES")
+        .unwrap_err()
+        .detail();
+    h.get_by_label(&why);
+    assert!(
+        h.query_by_label("1 to 8 characters: A to Z, 0 to 9, _ and -")
+            .is_none()
+    );
+    assert_eq!(create_able(&h), Some(false));
+    type_name(&mut h, "toolongname");
+    assert_eq!(create_able(&h), Some(false));
+}
+
+#[test]
+fn choose_sets_the_place_and_a_cancelled_chooser_keeps_it() {
+    let s = settings("new-place");
+    let c = cache_with_templates("new-place");
+    let w = work_folder("new-place");
+    let (mut h, fake) = launch_cached(None, &s, &c, None);
+    click_new(&mut h);
+    h.get_by_label("No folder chosen");
+    fake.lock().unwrap().answer = Some(Choice::Chosen(w.to_path_buf()));
+    h.get_by_label("Choose").click();
+    h.run_steps(4);
+    assert!(new_open(&h), "the dialog stays after the chooser");
+    h.get_by_label(&robco_studio::launch::shown_path(&w));
+    type_name(&mut h, "PIPES");
+    h.get_by_label(&format!(
+        "Studio will make {} with PIPES.robco in it.",
+        robco_studio::launch::shown_path(&w.join("PIPES"))
+    ));
+    fake.lock().unwrap().answer = Some(Choice::Cancelled);
+    h.get_by_label("Choose").click();
+    h.run_steps(4);
+    h.get_by_label(&robco_studio::launch::shown_path(&w));
+}
+
+#[test]
+fn the_place_starts_beside_the_newest_recent_project() {
+    let w = work_folder("new-start");
+    let p = w.join("OLD");
+    std::fs::create_dir_all(&p).unwrap();
+    let s = list_of("new-start", &[&p]);
+    let c = cache_with_templates("new-start");
+    let (mut h, _) = launch_cached(None, &s, &c, None);
+    click_new(&mut h);
+    h.get_by_label(&robco_studio::launch::shown_path(&w));
+}
+
+#[test]
+fn tab_walks_the_dialog_in_reading_order_from_the_name() {
+    let s = settings("new-tab");
+    let c = cache_with_templates("new-tab");
+    let w = work_folder("new-tab");
+    let (mut h, fake) = launch_cached(None, &s, &c, None);
+    click_new(&mut h);
+    let focused = |h: &Harness<'static, Studio>, n: &str, r: Role| {
+        node_of(h, n, r).is_some_and(|x| x.accesskit_node().is_focused())
+    };
+    assert!(
+        focused(&h, "Name", Role::TextInput),
+        "the name has the first focus"
+    );
+    fake.lock().unwrap().answer = Some(Choice::Chosen(w.to_path_buf()));
+    h.get_by_label("Choose").click();
+    h.run_steps(4);
+    type_name(&mut h, "PIPES");
+    let template = format!("Template: {TEMPLATE_ROW}");
+    for (n, r) in [
+        ("Choose", Role::Button),
+        ("Create", Role::Button),
+        ("Cancel", Role::Button),
+        (template.as_str(), Role::ComboBox),
+        ("Name", Role::TextInput),
+    ] {
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        assert!(focused(&h, n, r), "{n}");
+    }
 }
