@@ -4507,6 +4507,39 @@ fn a_folder_in_the_way_keeps_the_dialog_and_says_why() {
 }
 
 #[test]
+fn a_changed_request_clears_the_error_of_the_last_create() {
+    const WHY: &str = "PIPES in the current folder is a folder that is not empty.";
+    let s = settings("new-error-clears");
+    let c = cache_with_templates("new-error-clears");
+    let w = work_folder("new-error-clears");
+    let other = work_folder("new-error-clears-other");
+    std::fs::create_dir_all(w.join("PIPES")).unwrap();
+    std::fs::write(w.join("PIPES").join("keep.txt"), "mine").unwrap();
+    let (mut h, fake) = launch_cached(None, &s, &c, None);
+    fill_new(&mut h, &fake, &w, "PIPES");
+    h.get_by_label("Create").click();
+    h.run_steps(4);
+    h.get_by_label(WHY);
+    // One letter more.
+    h.event(Event::Text("2".to_owned()));
+    h.run_steps(3);
+    assert_eq!(h.state().new_project_name(), "PIPES2");
+    assert!(h.query_all_by_label(WHY).next().is_none(), "a new name");
+    // The same again, then a new folder from the chooser.
+    type_name(&mut h, "PIPES");
+    h.get_by_label("Create").click();
+    h.run_steps(4);
+    h.get_by_label(WHY);
+    fake.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .answer = Some(Choice::Chosen(other.to_path_buf()));
+    h.get_by_label("Choose").click();
+    h.run_steps(4);
+    h.get_by_label(&robco_studio::launch::shown_path(&other));
+    assert!(h.query_all_by_label(WHY).next().is_none(), "a new folder");
+}
+
+#[test]
 fn cancel_at_the_question_keeps_the_old_project_and_says_the_new_one_was_made() {
     let a = sample("new-unsaved").unwrap();
     let s = settings("new-unsaved");

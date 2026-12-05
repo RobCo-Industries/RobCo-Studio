@@ -227,6 +227,10 @@ impl Studio {
 
     /// The folder the chooser answered for the new project.
     pub(super) fn new_project_place(&mut self, place: PathBuf) {
+        // A new folder makes the last error of Create stale.
+        if self.new_project.place.as_ref() != Some(&place) {
+            self.new_project.error = None;
+        }
         self.new_project.place = Some(place);
     }
 
@@ -397,6 +401,7 @@ impl Studio {
         if asked.again {
             self.new_project.templates = Some(self.read_templates());
             self.new_project.choice = 0;
+            self.new_project.error = None;
         }
         if asked.choose {
             self.choosing = super::Choosing::Due;
@@ -431,6 +436,33 @@ impl Studio {
 /// The template, the name, the folder and the last error, top down in
 /// `ui` of width `w`. Returns the name field's response.
 fn fields(
+    kit: &Kit<'_>,
+    ui: &mut egui::Ui,
+    np: &mut NewProject,
+    fault: Option<&String>,
+    w: f32,
+    asked: &mut Asked,
+) -> egui::Response {
+    let p = kit.p();
+    // A new name or template makes the last error of Create stale.
+    let before = (np.choice, np.name.clone());
+    let resp = fields_drawn(kit, ui, np, fault, w, asked);
+    if before != (np.choice, np.name.clone()) {
+        np.error = None;
+    }
+    if let Some(e) = &np.error {
+        let r = live_line(kit, ui, e, p.alarm, w);
+        // A new error scrolls into view.
+        if std::mem::take(&mut np.error_new) {
+            r.scroll_to_me(Some(egui::Align::Max));
+        }
+    }
+    resp
+}
+
+/// The template, the name and the folder, top down in `ui` of width `w`.
+/// Returns the name field's response.
+fn fields_drawn(
     kit: &Kit<'_>,
     ui: &mut egui::Ui,
     np: &mut NewProject,
@@ -539,13 +571,6 @@ fn fields(
     {
         let text = will_make(place, &np.name);
         left_label(kit, ui, &text, Type::Small, p.dim, w);
-    }
-    if let Some(e) = &np.error {
-        let r = live_line(kit, ui, e, p.alarm, w);
-        // A new error scrolls into view.
-        if std::mem::take(&mut np.error_new) {
-            r.scroll_to_me(Some(egui::Align::Max));
-        }
     }
     resp
 }
