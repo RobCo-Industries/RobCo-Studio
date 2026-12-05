@@ -262,7 +262,12 @@ impl Studio {
                 self.new_project.open = false;
                 match launch::admit(&root) {
                     Ok(p) => self.switch_to(Next::Made(Box::new(p))),
-                    Err(r) => self.say(Level::Error, super::launcher::refused_line(&r)),
+                    // The line says the project was made, and why it
+                    // did not open.
+                    Err(r) => self.say(
+                        Level::Error,
+                        format!("{} {}", made_not_opened(&root), r.reason.sentence()),
+                    ),
                 }
             }
             Err(e) => {

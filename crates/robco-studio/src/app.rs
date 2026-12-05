@@ -599,8 +599,14 @@ impl Studio {
         } else if self.editor.switching {
             self.next_project = Some(next);
         } else if let Next::Made(p) = next {
-            // The new project stays on the disk, and the old one open.
-            self.say(Level::Info, made_not_opened(&p.root));
+            // The new project stays on the disk, and the old one open. The
+            // line says both: that it was made, and why it did not open,
+            // so the editor's news cannot cover the notice.
+            let made = made_not_opened(&p.root);
+            match self.editor.news.take() {
+                Some((level, why)) => self.say(level, format!("{made} {why}")),
+                None => self.say(Level::Info, made),
+            }
         }
     }
 

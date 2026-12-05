@@ -4532,6 +4532,35 @@ fn cancel_at_the_question_keeps_the_old_project_and_says_the_new_one_was_made() 
 }
 
 #[test]
+fn a_failed_save_at_the_question_keeps_the_notice_of_the_made_project() {
+    let a = sample("new-save-fails").unwrap();
+    let s = settings("new-save-fails");
+    let c = cache_with_templates("new-save-fails");
+    let w = work_folder("new-save-fails");
+    let (mut h, fake) = launch_cached(Some(&*a), &s, &c, None);
+    edit_two(&mut h);
+    fill_new(&mut h, &fake, &w, "PIPES");
+    h.get_by_label("Create").click();
+    h.run_steps(3);
+    assert!(!new_open(&h));
+    h.get_by_label("Save").click();
+    h.run_steps(3);
+    // The folder goes before the last answer: the gate asks, the write
+    // then fails.
+    std::fs::remove_dir_all(a.join("src")).unwrap();
+    h.get_by_label("Do not save").click();
+    h.run_steps(3);
+    h.get_by_label("Overwrite").click();
+    h.run_steps(3);
+    assert!(w.join("PIPES").join("PIPES.robco").is_file());
+    assert_eq!(h.state().title(), "SAMPLE - RobCo Studio");
+    let made = robco_studio::app::made_not_opened(&w.join("PIPES"));
+    let line = &h.state().status.1;
+    assert!(line.starts_with(&made), "{line}");
+    assert!(line.len() > made.len(), "the line says why: {line}");
+}
+
+#[test]
 fn a_run_that_holds_its_settings_makes_the_project_and_writes_no_list() {
     let s = settings("new-held");
     let c = cache_with_templates("new-held");
