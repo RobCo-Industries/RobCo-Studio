@@ -15,7 +15,7 @@ To build and test, see [CONTRIBUTING.md](CONTRIBUTING.md). Changes are listed in
 
 ## The window
 
-`robco-studio` opens a 1280 by 720 window on no project. `robco-studio PATH` opens the folder PATH as the project. PATH may also be the project's manifest, `NAME.robco`, and then its folder opens. File, Open folder, Cmd or Ctrl+O, opens another through the system's folder dialog. To try it from a checkout:
+`robco-studio` opens a 1280 by 720 window on the launcher, where a person picks a recent project or opens a folder. `robco-studio PATH` opens the folder PATH as the project when it holds a valid manifest. PATH may also be the project's manifest, `NAME.robco`, and then its folder opens. A path that is no project shows the launcher with the reason. File, Open folder, Cmd or Ctrl+O, opens another through the system's folder dialog. To try it from a checkout:
 
 ```sh
 cargo run -p robco-studio -- path/to/a/folder
@@ -29,7 +29,7 @@ What works today:
 - The editor edits plain text and C, with line numbers and colours for C. It saves with Cmd or Ctrl+S, finds and replaces with Cmd or Ctrl+F, and keeps a file's CRLF line endings. A file it cannot open as text is refused with the reason, and nothing changes.
 - A tab with unsaved edits shows a square after its name. Closing it, or quitting, asks "Save ... before closing?" first.
 - F6 and Shift+F6 move between the panes. Every control takes keyboard focus and has a name for a screen reader.
-- View, Theme and high legibility. Six themes ship: Green, Amber, Blue, White, Arcade and Flat. Edit theme makes your own from a base colour and the sliders, and saves, renames or deletes it. A theme's screen passes the whole window through a CRT shader: bloom, vignette, scanlines, a curved glass, persistence, noise, flicker and a rolling band. It moves only while the window has focus. Studio shows a theme still when the system asks for reduced motion, which only macOS tells it, and without the shader on a software adapter. `--theme NAME` starts in a theme.
+- View, Theme and high legibility. Six themes ship: Green, Amber, Blue, White, Arcade and Flat. Edit theme makes your own from a base colour and the sliders, and saves, renames or deletes it. A theme's screen passes the whole window through a CRT shader: bloom, vignette, scanlines, a curved glass, persistence, noise, flicker and a rolling band. It moves only while the window has focus. Studio shows a theme still when the system asks for reduced motion, which only macOS tells it, and without the shader on a software adapter. `--theme NAME` starts in a theme and writes no settings and no recent list in that run.
 
 What does not work yet, and says so:
 

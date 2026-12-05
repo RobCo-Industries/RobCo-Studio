@@ -12,8 +12,9 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use robco_studio::Studio;
-use robco_studio::app::Page;
+use robco_studio::app::{Judge, Page};
 use robco_studio::art::{Art, Icon, Mark};
+use robco_studio::project::Manifest;
 use std::path::{Path, PathBuf};
 
 const MANIFEST: &str = "format = 1\n\n[project]\nname = \"PIPES\"\ntitle = \"Pipes\"\nversion = \"1.0.0\"\nkind = \"holotape\"\nsubtype = \"game\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.3\"\n\n[build]\nbackend = \"robco\"\nsources = [\"src/*.c\"]\n";
@@ -146,22 +147,20 @@ fn render_the_window() {
     open_main(&mut h3);
     shot(&mut h3, &dir, "window-longname.png").unwrap();
     drop(h3);
-    // A name the manifest refuses: the banner wraps and keeps its button.
-    std::fs::write(
-        ln.join("LONGNAME.robco"),
-        MANIFEST.replace("name = \"PIPES\"", "name = \"@NAME@\""),
-    )
-    .unwrap();
+    // A manifest that breaks once the project is open: the banner wraps
+    // and keeps its button.
     let mut h4 = harness(Some(&ln));
+    h4.state_mut().project.as_mut().unwrap().manifest = Manifest::Refused(
+        "manifest: name: \"@NAME@\": '@' is not one of A to Z, 0 to 9, _ and -".to_owned(),
+    );
     shot(&mut h4, &dir, "window-banner.png").unwrap();
     h4.state_mut().layout.files_w = 10_000.0;
     h4.state_mut().layout.sim_w = 10_000.0;
     shot(&mut h4, &dir, "window-banner-narrow.png").unwrap();
     drop(h4);
-    // A folder that holds the manifest's old name: the longer banner.
-    std::fs::remove_file(ln.join("LONGNAME.robco")).unwrap();
-    std::fs::write(ln.join("robco.toml"), MANIFEST).unwrap();
+    // A manifest gone, and the old name there: the longer banner.
     let mut h5 = harness(Some(&ln));
+    h5.state_mut().project.as_mut().unwrap().manifest = Manifest::Missing { old: true };
     h5.state_mut().layout.files_w = 10_000.0;
     h5.state_mut().layout.sim_w = 10_000.0;
     shot(&mut h5, &dir, "window-banner-old-name-narrow.png").unwrap();
@@ -224,8 +223,7 @@ fn render_the_window() {
     open_main(&mut h);
     shot(&mut h, &dir, "window-compact.png").unwrap();
 
-    let mut h = harness(None);
-    shot(&mut h, &dir, "window-no-project.png").unwrap();
+    let mut h = harness(Some(&d));
     h.state_mut().page = Page::Sdk;
     shot(&mut h, &dir, "window-sdk.png").unwrap();
 }
@@ -1239,4 +1237,109 @@ fn a_click_on_the_last_shown_row_picks_it_under_arcade() {
     click_at(&mut h, r.center());
     h.run_steps(3);
     assert_eq!(h.state().theme_name(), label);
+}
+
+/// A window with no project and the settings folder `settings`, whose
+/// recent list holds `listed`, newest first.
+#[allow(
+    clippy::unwrap_used,
+    reason = "a test helper; a failed unwrap is a failed test"
+)]
+fn launcher(settings: &Path, listed: &[&Path], start: Option<&Path>) -> Harness<'static, Studio> {
+    let mut h = launcher_judged(settings, listed, start, Judge::default());
+    for _ in 0..20_000 {
+        if h.state().recent_settled() {
+            break;
+        }
+        h.step();
+        std::thread::yield_now();
+    }
+    assert!(h.state().recent_settled(), "the verdicts did not come");
+    h.run_steps(2);
+    h
+}
+
+/// The same window, whose recent rows `judge` judges. It does not wait.
+#[allow(
+    clippy::unwrap_used,
+    reason = "a test helper; a failed unwrap is a failed test"
+)]
+fn launcher_judged(
+    settings: &Path,
+    listed: &[&Path],
+    start: Option<&Path>,
+    judge: Judge,
+) -> Harness<'static, Studio> {
+    let _ = std::fs::remove_dir_all(settings);
+    std::fs::create_dir_all(settings).unwrap();
+    let mut r = robco_studio::recent::Recent::default();
+    for (i, p) in listed.iter().rev().enumerate() {
+        r.opened(p, i as u64).unwrap();
+    }
+    r.write(settings).unwrap();
+    let studio = Studio::new(start)
+        .with_settings(settings.to_path_buf())
+        .with_judge(judge);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 720.0))
+        .wgpu()
+        .build_ui_state(full_window, studio);
+    h.run_steps(3);
+    h
+}
+
+/// The launcher with an empty list, with three rows of which one is
+/// dimmed, with a refusal, and with long paths at the smallest window.
+#[test]
+#[ignore = "writes PNG files; needs a wgpu adapter"]
+fn render_the_launcher() {
+    let Some(dir) = std::env::var_os("STUDIO_SHOTS").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = Sample(std::env::temp_dir().join(format!(
+        "robco-studio-shots-settings-{}",
+        std::process::id()
+    )));
+    let mut h = launcher(&settings, &[], None);
+    shot(&mut h, &dir, "launcher-empty.png").unwrap();
+    let a = sample("launch-a").unwrap();
+    let b = sample("launch-b").unwrap();
+    std::fs::rename(b.join("PIPES.robco"), b.join("TUNES.robco")).unwrap();
+    std::fs::write(
+        b.join("TUNES.robco"),
+        MANIFEST
+            .replace("name = \"PIPES\"", "name = \"TUNES\"")
+            .replace("title = \"Pipes\"", "title = \"Tunes\""),
+    )
+    .unwrap();
+    let gone = std::env::temp_dir().join(format!("robco-studio-shots-gone-{}", std::process::id()));
+    let (a, b) = (
+        std::fs::canonicalize(&*a).unwrap(),
+        std::fs::canonicalize(&*b).unwrap(),
+    );
+    let mut h = launcher(&settings, &[&a, &gone, &b], None);
+    shot(&mut h, &dir, "launcher-rows.png").unwrap();
+    let bare = sample("launch-bare").unwrap();
+    std::fs::remove_file(bare.join("PIPES.robco")).unwrap();
+    let mut h = launcher(&settings, &[&a, &gone, &b], Some(&bare));
+    shot(&mut h, &dir, "launcher-refused.png").unwrap();
+    let long = std::env::temp_dir().join(format!(
+        "robco-studio-shots-{}{}",
+        "a-very-long-folder-name-".repeat(10),
+        std::process::id()
+    ));
+    let mut h = launcher(&settings, &[&a, &long, &gone], None);
+    shot(&mut h, &dir, "launcher-small.png").unwrap();
+    // A judge that never answers: every row says Checking. Its thread
+    // ends when the sender goes at the end of the test.
+    let (hold, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let judge = Judge(std::sync::Arc::new(move |p: &Path| {
+        let _ = wait.lock().map(|w| w.recv());
+        robco_studio::launch::admit(p)
+    }));
+    let mut h = launcher_judged(&settings, &[&a, &gone, &b], None, judge);
+    shot(&mut h, &dir, "launcher-checking.png").unwrap();
+    drop(hold);
 }

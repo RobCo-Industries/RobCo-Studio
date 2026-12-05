@@ -21,6 +21,8 @@ pub enum Manifest {
     Read {
         /// `project.name`.
         name: String,
+        /// `project.title`, empty when absent.
+        title: String,
         /// The target.
         target: Target,
         /// What it builds, as the Tape pane shows it: "Holotape, game".
@@ -171,6 +173,7 @@ fn read_found(path: &Path) -> Manifest {
         {
             Ok(m) => Manifest::Read {
                 name: m.project.name.clone(),
+                title: m.project.title.clone(),
                 target: Target {
                     abi: format!("{}.{}", m.target.abi.major, m.target.abi.minor),
                 },

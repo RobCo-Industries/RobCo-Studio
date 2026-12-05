@@ -18,6 +18,9 @@ pub(super) struct Store {
     /// False when `settings.toml` could not be read, or a theme was asked
     /// for on the command line: Studio then writes no settings in the run.
     write: bool,
+    /// A theme was asked for on the command line: Studio writes no file
+    /// of the settings folder in the run, `recent.toml` included.
+    held: bool,
     /// Studio fell back to Green by itself, at start or at a reload: the
     /// stored theme or the theme its changed theme came from could not be
     /// had, for any reason. Studio then writes the stored choice and the
@@ -119,6 +122,7 @@ impl Studio {
             dir,
             settings: settings.clone(),
             write,
+            held: false,
             keep_choice: false,
             unread: Some(Vec::new()),
         });
@@ -160,6 +164,7 @@ impl Studio {
         // it until the next write the person causes.
         self.settle_change();
         self.refresh_theme();
+        self.read_recent();
         self
     }
 
@@ -229,12 +234,18 @@ impl Studio {
         }
     }
 
-    /// Write no settings for the rest of the run, as with a theme asked
-    /// for on the command line.
+    /// Write no settings and no recent list for the rest of the run, as
+    /// with a theme asked for on the command line.
     pub fn hold_settings(&mut self) {
         if let Some(s) = &mut self.store {
             s.write = false;
+            s.held = true;
         }
+    }
+
+    /// The run holds its settings: see [`Studio::hold_settings`].
+    pub(super) fn settings_held(&self) -> bool {
+        self.store.as_ref().is_some_and(|s| s.held)
     }
 
     /// The themes folder, when Studio has a settings folder.
@@ -255,8 +266,13 @@ impl Studio {
             .or_else(|| self.find_key(name))
     }
 
+    /// The settings folder, when Studio has one.
+    pub(super) fn settings_dir(&self) -> Option<PathBuf> {
+        self.store.as_ref().map(|s| s.dir.clone())
+    }
+
     /// Say a line about a file, once in a session.
-    fn note(&mut self, n: Note) {
+    pub(super) fn note(&mut self, n: Note) {
         if !self.said.contains(&n.text) {
             self.said.push(n.text.clone());
             self.say(n.level, n.text);

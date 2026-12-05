@@ -4,8 +4,8 @@
 //! window, on FOLDER as the project when one is given, or on the folder
 //! that holds the manifest NAME.robco, with the theme NAME, a theme
 //! that ships or one of the person's own, in any case. With a theme asked
-//! for, it writes no settings in the run. `robco-studio --version` prints
-//! the version.
+//! for, it writes no file of the settings folder in the run, the recent
+//! list included. `robco-studio --version` prints the version.
 #![forbid(unsafe_code)]
 
 use robco_studio::Studio;
@@ -65,6 +65,25 @@ fn find(studio: &Studio, name: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("robco-studio: no theme is named {name}\n{USAGE}"))
 }
 
+/// The window's state before it opens: the project at `folder`, the
+/// settings folder `dir`, and the place of the theme `asked`. A theme
+/// asked for holds the settings. The error is the message to print.
+fn start(
+    folder: Option<&std::path::Path>,
+    dir: Option<PathBuf>,
+    asked: Option<&str>,
+) -> Result<(Studio, Option<usize>), String> {
+    let mut studio = Studio::new(folder);
+    if let Some(dir) = dir {
+        studio = studio.with_settings(dir);
+    }
+    let asked = asked.map(|n| find(&studio, n)).transpose()?;
+    if asked.is_some() {
+        studio.hold_settings();
+    }
+    Ok((studio, asked))
+}
+
 fn main() -> std::process::ExitCode {
     let (folder, asked) = match parse(std::env::args_os().skip(1)) {
         Ok(Args::Version) => {
@@ -88,21 +107,20 @@ fn main() -> std::process::ExitCode {
         viewport,
         ..Default::default()
     };
-    let mut studio = Studio::new(folder.as_deref());
-    match robco_studio::store::folder(|n| std::env::var_os(n)) {
-        Ok(dir) => studio = studio.with_settings(dir),
-        Err(e) => eprintln!("robco-studio: no settings folder, nothing is kept: {e}"),
-    }
-    let asked = match asked.map(|n| find(&studio, &n)).transpose() {
-        Ok(a) => a,
+    let dir = match robco_studio::store::folder(|n| std::env::var_os(n)) {
+        Ok(dir) => Some(dir),
+        Err(e) => {
+            eprintln!("robco-studio: no settings folder, nothing is kept: {e}");
+            None
+        }
+    };
+    let (studio, asked) = match start(folder.as_deref(), dir, asked.as_deref()) {
+        Ok(s) => s,
         Err(e) => {
             eprintln!("{e}");
             return std::process::ExitCode::FAILURE;
         }
     };
-    if asked.is_some() {
-        studio.hold_settings();
-    }
     let start = Box::new(
         |cc: &eframe::CreationContext<'_>| -> Result<Box<dyn eframe::App>, _> {
             let mut studio = studio;
@@ -240,6 +258,73 @@ mod tests {
         .unwrap();
         let s = Studio::new(None).with_settings(d.clone());
         assert_eq!(find(&s, "ember"), Ok(6));
+    }
+
+    /// A folder made for the test, removed when dropped.
+    struct Gone(std::path::PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A project folder and a settings folder whose list holds one
+    /// made-up path, both made for the test.
+    fn folders(tag: &str) -> (Gone, Gone, Vec<u8>) {
+        let base =
+            std::env::temp_dir().join(format!("robco-studio-main-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let p = Gone(base.join("project"));
+        std::fs::create_dir_all(&p.0).unwrap();
+        std::fs::write(
+            p.0.join("PIPES.robco"),
+            "format = 1\n\n[project]\nname = \"PIPES\"\nversion = \"1.0.0\"\nkind = \"holotape\"\nsubtype = \"game\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.3\"\n",
+        )
+        .unwrap();
+        let s = Gone(base);
+        let mut r = robco_studio::recent::Recent::default();
+        r.opened(&s.0.join("made-up"), 1).unwrap();
+        r.write(&s.0).unwrap();
+        let bytes = std::fs::read(s.0.join(robco_studio::recent::RECENT)).unwrap();
+        (p, s, bytes)
+    }
+
+    #[test]
+    fn a_name_that_is_no_theme_leaves_the_list() {
+        let (p, s, before) = folders("no-theme");
+        let e = start(Some(&p.0), Some(s.0.clone()), Some("nope")).err();
+        assert_eq!(
+            e,
+            Some(format!("robco-studio: no theme is named nope\n{USAGE}"))
+        );
+        let now = std::fs::read(s.0.join(robco_studio::recent::RECENT)).unwrap();
+        assert_eq!(now, before);
+    }
+
+    #[test]
+    fn a_theme_start_holds_the_list() {
+        let (p, s, before) = folders("theme-start");
+        let (studio, asked) = start(Some(&p.0), Some(s.0.clone()), Some("Arcade")).unwrap();
+        assert_eq!(asked, Some(4));
+        let mut h =
+            egui_kittest::Harness::builder().build_ui_state(|ui, s: &mut Studio| s.ui(ui), studio);
+        h.run_steps(3);
+        assert!(!h.state().launcher_shown());
+        let now = std::fs::read(s.0.join(robco_studio::recent::RECENT)).unwrap();
+        assert_eq!(now, before);
+    }
+
+    #[test]
+    fn a_start_without_a_theme_writes_the_list() {
+        let (p, s, before) = folders("plain-start");
+        let (studio, asked) = start(Some(&p.0), Some(s.0.clone()), None).unwrap();
+        assert_eq!(asked, None);
+        let mut h =
+            egui_kittest::Harness::builder().build_ui_state(|ui, s: &mut Studio| s.ui(ui), studio);
+        h.run_steps(3);
+        let now = std::fs::read(s.0.join(robco_studio::recent::RECENT)).unwrap();
+        assert_ne!(now, before);
+        assert_eq!(h.state().recent().entries().len(), 2);
     }
 
     #[test]
