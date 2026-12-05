@@ -170,7 +170,7 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
     env:
-      PIPOS_COMMIT: c799276057eeb831de22efc1e950a1c6ecf6028f
+      PIPOS_COMMIT: 98926b10b3b4d8cb0a65ab49a08bf60917b125ef
       XPACK_RELEASE: 15.2.1-1.1
       XPACK_SHA256: da6a49ad4003944b823c6c93702a8787c922ab34bd7e918ec0eaf6933a9b1ff6
     steps:
@@ -217,7 +217,7 @@ jobs:
     permissions:
       contents: read
     env:
-      REEL_COMMIT: d0692b783d5e3516fab0082195f9b48cd90f9faf
+      REEL_COMMIT: c0eb64701583d05542a58bd444634c73931ae604
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -372,7 +372,7 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
     env:
-      PIPOS_COMMIT: c799276057eeb831de22efc1e950a1c6ecf6028f
+      PIPOS_COMMIT: 98926b10b3b4d8cb0a65ab49a08bf60917b125ef
       XPACK_RELEASE: 15.2.1-1.1
       XPACK_SHA256: da6a49ad4003944b823c6c93702a8787c922ab34bd7e918ec0eaf6933a9b1ff6
       RUSTUP_VERSION: 1.28.2
