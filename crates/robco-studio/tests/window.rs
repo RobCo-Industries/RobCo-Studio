@@ -4665,3 +4665,56 @@ fn quit_and_the_close_button_ask_about_edits_with_no_dialog_behind() {
         assert!(!h.state().editor.quit_allowed);
     }
 }
+
+#[test]
+fn a_long_error_stays_above_the_buttons_inside_the_dialog() {
+    let s = settings("new-long");
+    // A long cache path makes a long error.
+    let c = cache_with_templates(&format!("new-long-{}", "x".repeat(110)));
+    let w = work_folder("new-long");
+    for height in [720.0, 400.0] {
+        let fake = Fake::default();
+        let studio = Studio::new(None)
+            .with_settings(s.to_path_buf())
+            .with_cache(Ok(c.to_path_buf()))
+            .with_chooser(Box::new(FakeChooser(fake.clone())));
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, height))
+            .build_ui_state(|ui, s: &mut Studio| s.ui(ui), studio);
+        h.run_steps(3);
+        fill_new(&mut h, &fake, &w, "PIPES");
+        // The package breaks after the dialog read it.
+        let sdk = c
+            .join("packages")
+            .join("templates")
+            .join("0.1.0")
+            .join("sdk.json");
+        let kept = std::fs::read(&sdk).unwrap();
+        std::fs::remove_file(&sdk).unwrap();
+        h.get_by_label("Create").click();
+        h.run_steps(4);
+        std::fs::write(&sdk, kept).unwrap();
+        assert!(new_open(&h));
+        let error = h
+            .query_all(egui_kittest::kittest::by().label_contains("Sdk.json is missing"))
+            .next()
+            .expect("the error is shown");
+        let text = error.accesskit_node().value().unwrap_or_default();
+        assert!(text.len() > 200, "{} characters", text.len());
+        assert!(text.contains(&robco_studio::launch::shown_path(&c)));
+        let error = error.rect();
+        let create = node_of(&h, "Create", Role::Button).unwrap().rect();
+        let cancel = node_of(&h, "Cancel", Role::Button).unwrap().rect();
+        let row = create.union(cancel);
+        let dialog = h.state().new_project_rect().expect("the dialog is drawn");
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, height));
+        assert!(!error.intersects(row), "{height}: {error:?} and {row:?}");
+        assert!(error.bottom() <= row.top(), "{height}: the error is above");
+        assert!(
+            dialog.contains_rect(error),
+            "{height}: {error:?} in {dialog:?}"
+        );
+        assert!(dialog.contains_rect(row), "{height}: {row:?} in {dialog:?}");
+        assert!(window.contains_rect(dialog), "{height}: {dialog:?}");
+    }
+}

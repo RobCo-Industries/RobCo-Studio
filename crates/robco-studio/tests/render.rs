@@ -1399,8 +1399,8 @@ fn install_templates(cache: &Path) {
     std::fs::write(pkg.join(".robco-archive"), format!("{}\n", "a".repeat(64))).unwrap();
 }
 
-/// The New project dialog: filled in, with an error, and with no
-/// templates package.
+/// The New project dialog: filled in, with an error, with no templates
+/// package, and with a long error.
 #[test]
 #[ignore = "writes PNG files; needs a wgpu adapter"]
 fn render_the_new_project_dialog() {
@@ -1454,4 +1454,19 @@ fn render_the_new_project_dialog() {
     shot(&mut h, &dir, "new-project-error.png").unwrap();
     let mut h = open(&empty);
     shot(&mut h, &dir, "new-project-no-package.png").unwrap();
+    // A package that breaks after the dialog read it, deep in a long path,
+    // gives a long error.
+    let deep = base.join("a".repeat(60)).join("b".repeat(60));
+    install_templates(&deep);
+    let mut h = open(&deep);
+    std::fs::remove_file(
+        deep.join("packages")
+            .join("templates")
+            .join("0.1.0")
+            .join("sdk.json"),
+    )
+    .unwrap();
+    h.get_by_label("Create").click();
+    h.run_steps(3);
+    shot(&mut h, &dir, "new-project-long-error.png").unwrap();
 }

@@ -11,9 +11,7 @@ use crate::chooser::Ask;
 use crate::kit::{Button, ButtonKind, Kit, Level};
 use crate::launch;
 use crate::theme::{Type, size};
-use eframe::egui::{
-    self, CornerRadius, Id, Key, Rect, Sense, UiBuilder, WidgetInfo, accesskit::Role,
-};
+use eframe::egui::{self, CornerRadius, Id, Key, Rect, Sense, WidgetInfo, accesskit::Role};
 use std::path::{Path, PathBuf};
 use studio_core::new_project::{self, Error, Request};
 use studio_core::templates::Template;
@@ -74,7 +72,8 @@ pub fn made_not_opened(root: &Path) -> String {
 /// a sentence for every code but two: a read or a write the system
 /// refused gives only the path and the system's word, so those say so.
 pub fn failure(e: &Error) -> String {
-    let d = e.detail.trim_end_matches('.');
+    let d = shown_detail(&e.detail);
+    let d = d.trim_end_matches('.');
     let mut s = match e.code {
         "io: read" => format!("The system refused a read: {d}."),
         "io: write" => format!("The system refused a write: {d}."),
@@ -87,6 +86,24 @@ pub fn failure(e: &Error) -> String {
         s.replace_range(..1, &c.to_ascii_uppercase());
     }
     s
+}
+
+/// A detail with each path in it as the screen shows a path: a long
+/// Windows drive path loses its prefix, by [`launch::shown_text`].
+fn shown_detail(text: &str) -> String {
+    const PREFIX: &str = r"\\?\";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(PREFIX) {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        if launch::shown_text(tail).len() == tail.len() {
+            out.push_str(PREFIX);
+        }
+        rest = &tail[PREFIX.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The row a template shows: its id, then its title, or its description
@@ -122,6 +139,10 @@ pub(super) struct NewProject {
     error: Option<String>,
     /// The name field takes the focus on the next frame.
     focus: bool,
+    /// The dialog's rectangle, as last drawn.
+    rect: Option<Rect>,
+    /// The error is new: it scrolls into view on the next frame.
+    error_new: bool,
 }
 
 impl NewProject {
@@ -190,6 +211,8 @@ impl Studio {
             place,
             error: None,
             focus: true,
+            rect: None,
+            error_new: false,
         };
     }
 
@@ -244,12 +267,17 @@ impl Studio {
                     Err(r) => self.say(Level::Error, super::launcher::refused_line(&r)),
                 }
             }
-            Err(e) => self.new_project.error = Some(failure(&e)),
+            Err(e) => {
+                self.new_project.error = Some(failure(&e));
+                self.new_project.error_new = true;
+            }
         }
     }
 
     /// Draw the dialog in front, under its scrim. `enabled` is false while
-    /// the chooser is open over it.
+    /// the chooser is open over it. The dialog is as tall as what it holds,
+    /// up to the window less its margins; past that the part above Create
+    /// and Cancel scrolls, and the buttons stay at the bottom.
     pub(super) fn new_project_dialog(
         &mut self,
         kit: &Kit<'_>,
@@ -258,10 +286,11 @@ impl Studio {
         enabled: bool,
     ) {
         let p = kit.p();
-        let rect = Rect::from_center_size(
-            full.center(),
-            egui::vec2(size::NEW_PROJECT_W, size::NEW_PROJECT_H),
-        );
+        let room = full.shrink(size::NEW_PROJECT_MARGIN);
+        let pad = size::PAD_SIDE + size::UNIT;
+        let outer_w = size::NEW_PROJECT_W.min(room.width()).max(pad * 2.0);
+        let w = outer_w - pad * 2.0;
+        let gap = size::UNIT * 2.0;
         let mut asked = Asked {
             close: enabled
                 && !egui::Popup::is_any_open(ctx)
@@ -271,147 +300,48 @@ impl Studio {
         let why_not = self.new_project.why_not();
         let fault = self.new_project.name_fault();
         let np = &mut self.new_project;
-        egui::Area::new(Id::unique("new-project"))
+        let last = np.rect;
+        let shown = egui::Area::new(Id::unique("new-project"))
             .order(egui::Order::Foreground)
-            .fixed_pos(rect.min)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .fixed_pos(full.center())
+            .constrain_to(room)
             .accessible_name(TITLE)
             .show(ctx, |ui| {
                 if !enabled {
                     ui.disable();
                 }
-                ui.set_min_size(rect.size());
-                if let Some(h) = kit.theme.halo() {
-                    ui.painter().add(h.as_shape(rect, CornerRadius::ZERO));
-                }
-                ui.painter().rect_filled(rect, CornerRadius::ZERO, p.pane);
-                ui.painter().rect_stroke(
-                    rect,
-                    CornerRadius::ZERO,
-                    kit.theme.frame(p.bright),
-                    egui::StrokeKind::Inside,
-                );
-                let inner = rect.shrink(size::PAD_SIDE + size::UNIT);
-                let w = inner.width();
-                let mut ui = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(inner)
-                        .layout(egui::Layout::top_down(egui::Align::Min)),
-                );
-                ui.spacing_mut().item_spacing.y = size::UNIT * 2.0;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = size::UNIT * 2.0;
-                    let (r, _) = ui.allocate_exact_size(
-                        egui::vec2(size::ICON, size::CONTROL_H),
-                        Sense::hover(),
-                    );
-                    kit.art.icon(ui.painter(), r, Icon::Add, p.bright);
-                    kit.text(ui, TITLE, Type::BodyBold, p.text);
-                });
-
-                // The template, or why there is none.
-                match &np.templates {
-                    Some(Ok(list)) if !list.is_empty() => {
-                        let rows: Vec<String> = list.iter().map(row_text).collect();
-                        let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
-                        let at = np.choice.min(rows.len() - 1);
-                        if let Some(i) = kit.dropdown(
-                            &mut ui,
-                            TEMPLATE,
-                            Icon::Folder,
-                            rows[at],
-                            Some(at),
-                            false,
-                            w,
-                            &rows,
-                        ) {
-                            np.choice = i;
-                        }
-                    }
-                    Some(Err(e)) if e.code == "templates: none" => {
-                        live_line(kit, &mut ui, NO_TEMPLATES, p.text, w);
-                        ui.horizontal(|ui| {
-                            let mut cmd = INSTALL;
-                            let bw = kit.button_width(ui, &Button::quiet(CHECK_AGAIN));
-                            let fw = (w - bw - ui.spacing().item_spacing.x).max(0.0);
-                            ui.add_sized(
-                                egui::vec2(fw, size::FIELD_H),
-                                egui::TextEdit::singleline(&mut cmd)
-                                    .font(kit.theme.font(Type::Body))
-                                    .text_color(p.text),
-                            );
-                            if kit.button(ui, Button::quiet(CHECK_AGAIN)).clicked() {
-                                asked.again = true;
-                            }
+                // The frame goes under the content, once its size is known.
+                let halo_at = ui.painter().add(egui::Shape::Noop);
+                let fill_at = ui.painter().add(egui::Shape::Noop);
+                let top = ui.cursor().top();
+                let mut name_resp = None;
+                let inner = egui::Frame::NONE.inner_margin(pad).show(ui, |ui| {
+                    ui.set_width(w);
+                    ui.spacing_mut().item_spacing.y = gap;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = size::UNIT * 2.0;
+                        let (r, _) = ui.allocate_exact_size(
+                            egui::vec2(size::ICON, size::CONTROL_H),
+                            Sense::hover(),
+                        );
+                        kit.art.icon(ui.painter(), r, Icon::Add, p.bright);
+                        kit.text(ui, TITLE, Type::BodyBold, p.text);
+                    });
+                    // What is left above the buttons, inside the margins.
+                    let used = ui.cursor().top() - top;
+                    let scroll_h = (room.height() - used - pad - gap - size::CONTROL_H).max(0.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("new-project-scroll")
+                        .max_height(scroll_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_width(w);
+                            ui.spacing_mut().item_spacing.y = gap;
+                            name_resp = Some(fields(kit, ui, np, fault.as_ref(), w, &mut asked));
                         });
-                    }
-                    other => {
-                        let text = match other {
-                            Some(Err(e)) => failure(e),
-                            _ => NO_PACKAGE.to_owned(),
-                        };
-                        ui.horizontal(|ui| {
-                            let bw = kit.button_width(ui, &Button::quiet(CHECK_AGAIN));
-                            let tw = (w - bw - ui.spacing().item_spacing.x).max(0.0);
-                            live_line(kit, ui, &text, p.alarm, tw);
-                            if kit.button(ui, Button::quiet(CHECK_AGAIN)).clicked() {
-                                asked.again = true;
-                            }
-                        });
-                    }
-                }
-
-                // The name, with its rule or why it is refused.
-                let id = Id::unique("new-project-name");
-                let resp = kit.text_field(&mut ui, id, &mut np.name, NAME, "", w, fault.is_some());
-                if np.name.chars().any(|c| c.is_ascii_lowercase()) {
-                    np.name = np.name.to_ascii_uppercase();
-                }
-                if std::mem::take(&mut np.focus) {
-                    resp.request_focus();
-                }
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    asked.create = true;
-                }
-                match &fault {
-                    Some(f) => live_line(kit, &mut ui, f, p.alarm, w),
-                    None => {
-                        kit.text(&mut ui, NAME_RULE, Type::Small, p.dim);
-                    }
-                }
-
-                // The folder, and Choose.
-                ui.horizontal(|ui| {
-                    let bw = kit.button_width(ui, &Button::quiet(CHOOSE));
-                    let tw = (w - bw - ui.spacing().item_spacing.x).max(0.0);
-                    let text = np
-                        .place
-                        .as_deref()
-                        .map_or_else(|| NO_FOLDER.to_owned(), launch::shown_path);
-                    path_line(kit, ui, &text, tw);
-                    if kit.button(ui, Button::quiet(CHOOSE)).clicked() {
-                        asked.choose = true;
-                    }
-                });
-                if let Some(place) = &np.place
-                    && !np.name.is_empty()
-                {
-                    let text = will_make(place, &np.name);
-                    left_label(kit, &mut ui, &text, Type::Small, p.dim, w);
-                }
-                if let Some(e) = &np.error {
-                    live_line(kit, &mut ui, e, p.alarm, w);
-                }
-
-                // Create and Cancel, at the bottom.
-                let row = Rect::from_min_max(
-                    egui::pos2(inner.left(), inner.bottom() - size::CONTROL_H),
-                    inner.right_bottom(),
-                );
-                ui.scope_builder(
-                    UiBuilder::new()
-                        .max_rect(row)
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    |ui| {
+                    // Create and Cancel, at the bottom.
+                    ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = size::STEP_12;
                         let mut b = Button::quiet(CREATE).kind(ButtonKind::Filled);
                         if let Some(why) = &why_not {
@@ -423,17 +353,41 @@ impl Studio {
                         if kit.button(ui, Button::quiet(CANCEL)).clicked() {
                             asked.close = true;
                         }
-                    },
+                    });
+                });
+                let rect = inner.response.rect;
+                if let Some(h) = kit.theme.halo() {
+                    ui.painter()
+                        .set(halo_at, h.as_shape(rect, CornerRadius::ZERO));
+                }
+                ui.painter().set(
+                    fill_at,
+                    egui::epaint::RectShape::filled(rect, CornerRadius::ZERO, p.pane),
+                );
+                ui.painter().rect_stroke(
+                    rect,
+                    CornerRadius::ZERO,
+                    kit.theme.frame(p.bright),
+                    egui::StrokeKind::Inside,
                 );
                 // Focus that left the dialog comes back to the name.
                 let inside = ui
                     .memory(|m| m.focused())
                     .and_then(|f| ui.ctx().read_response(f))
                     .is_some_and(|r| rect.contains(r.rect.center()));
-                if enabled && !inside {
-                    resp.request_focus();
+                if enabled
+                    && !inside
+                    && let Some(r) = &name_resp
+                {
+                    r.request_focus();
                 }
+                rect
             });
+        self.new_project.rect = Some(shown.inner);
+        if last != Some(shown.inner) {
+            // The area centres on its size of the frame before.
+            ctx.request_repaint();
+        }
         if !enabled {
             return;
         }
@@ -456,18 +410,147 @@ impl Studio {
         }
     }
 
+    /// The New project dialog's rectangle, as last drawn. None when it
+    /// is closed.
+    pub fn new_project_rect(&self) -> Option<Rect> {
+        self.new_project
+            .open
+            .then_some(self.new_project.rect)
+            .flatten()
+    }
+
     /// The New project dialog is in front of the window.
     pub(super) fn new_project_shown(&self) -> bool {
         self.new_project.open
     }
 }
 
+/// The template, the name, the folder and the last error, top down in
+/// `ui` of width `w`. Returns the name field's response.
+fn fields(
+    kit: &Kit<'_>,
+    ui: &mut egui::Ui,
+    np: &mut NewProject,
+    fault: Option<&String>,
+    w: f32,
+    asked: &mut Asked,
+) -> egui::Response {
+    let p = kit.p();
+    // The template, or why there is none.
+    match &np.templates {
+        Some(Ok(list)) if !list.is_empty() => {
+            let rows: Vec<String> = list.iter().map(row_text).collect();
+            let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+            let at = np.choice.min(rows.len() - 1);
+            if let Some(i) = kit.dropdown(
+                ui,
+                TEMPLATE,
+                Icon::Folder,
+                rows[at],
+                Some(at),
+                false,
+                w,
+                &rows,
+            ) {
+                np.choice = i;
+            }
+        }
+        Some(Err(e)) if e.code == "templates: none" => {
+            live_line(kit, ui, NO_TEMPLATES, p.text, w);
+            ui.horizontal(|ui| {
+                let mut cmd = INSTALL;
+                let bw = kit.button_width(ui, &Button::quiet(CHECK_AGAIN));
+                let fw = (w - bw - ui.spacing().item_spacing.x).max(0.0);
+                ui.add_sized(
+                    egui::vec2(fw, size::FIELD_H),
+                    egui::TextEdit::singleline(&mut cmd)
+                        .font(kit.theme.font(Type::Body))
+                        .text_color(p.text),
+                );
+                if kit.button(ui, Button::quiet(CHECK_AGAIN)).clicked() {
+                    asked.again = true;
+                }
+            });
+        }
+        other => {
+            let text = match other {
+                Some(Err(e)) => failure(e),
+                _ => NO_PACKAGE.to_owned(),
+            };
+            ui.horizontal(|ui| {
+                let bw = kit.button_width(ui, &Button::quiet(CHECK_AGAIN));
+                let tw = (w - bw - ui.spacing().item_spacing.x).max(0.0);
+                live_line(kit, ui, &text, p.alarm, tw);
+                if kit.button(ui, Button::quiet(CHECK_AGAIN)).clicked() {
+                    asked.again = true;
+                }
+            });
+        }
+    }
+
+    // The name, with its rule or why it is refused.
+    let id = Id::unique("new-project-name");
+    let resp = kit.text_field(ui, id, &mut np.name, NAME, "", w, fault.is_some());
+    if np.name.chars().any(|c| c.is_ascii_lowercase()) {
+        np.name = np.name.to_ascii_uppercase();
+    }
+    if std::mem::take(&mut np.focus) {
+        resp.request_focus();
+    }
+    if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        asked.create = true;
+    }
+    match fault {
+        Some(f) => {
+            live_line(kit, ui, f, p.alarm, w);
+        }
+        None => {
+            kit.text(ui, NAME_RULE, Type::Small, p.dim);
+        }
+    }
+
+    // The folder, and Choose.
+    ui.horizontal(|ui| {
+        let bw = kit.button_width(ui, &Button::quiet(CHOOSE));
+        let tw = (w - bw - ui.spacing().item_spacing.x).max(0.0);
+        let text = np
+            .place
+            .as_deref()
+            .map_or_else(|| NO_FOLDER.to_owned(), launch::shown_path);
+        path_line(kit, ui, &text, tw);
+        if kit.button(ui, Button::quiet(CHOOSE)).clicked() {
+            asked.choose = true;
+        }
+    });
+    if let Some(place) = &np.place
+        && !np.name.is_empty()
+    {
+        let text = will_make(place, &np.name);
+        left_label(kit, ui, &text, Type::Small, p.dim, w);
+    }
+    if let Some(e) = &np.error {
+        let r = live_line(kit, ui, e, p.alarm, w);
+        // A new error scrolls into view.
+        if std::mem::take(&mut np.error_new) {
+            r.scroll_to_me(Some(egui::Align::Max));
+        }
+    }
+    resp
+}
+
 /// A line of text that wraps in `width`, which a screen reader hears when
 /// it changes.
-fn live_line(kit: &Kit<'_>, ui: &mut egui::Ui, text: &str, colour: egui::Color32, width: f32) {
+fn live_line(
+    kit: &Kit<'_>,
+    ui: &mut egui::Ui,
+    text: &str,
+    colour: egui::Color32,
+    width: f32,
+) -> egui::Response {
     let r = left_label(kit, ui, text, Type::Body, colour, width);
     ui.ctx()
         .accesskit_node_builder(r.id, |n| n.set_live(egui::accesskit::Live::Polite));
+    r
 }
 
 /// A line of text that wraps in `width`, from the left.
@@ -518,4 +601,35 @@ fn path_line(kit: &Kit<'_>, ui: &mut egui::Ui, text: &str, width: f32) {
     );
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     resp.on_hover_text(text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_drive_path_in_an_error_loses_its_prefix() {
+        let e = Error {
+            code: "io: write",
+            detail: r"\\?\C:\Users\a\work\PIPES: permission denied".to_owned(),
+        };
+        assert_eq!(
+            failure(&e),
+            r"The system refused a write: C:\Users\a\work\PIPES: permission denied."
+        );
+        let e = Error {
+            code: "templates: package",
+            detail: r"sdk.json is missing from the installed package \\?\D:\cache\x".to_owned(),
+        };
+        assert_eq!(
+            failure(&e),
+            r"Sdk.json is missing from the installed package D:\cache\x."
+        );
+        // A prefix that is no drive path stays.
+        let e = Error {
+            code: "x",
+            detail: r"at \\?\UNC\host\share".to_owned(),
+        };
+        assert_eq!(failure(&e), r"At \\?\UNC\host\share.");
+    }
 }

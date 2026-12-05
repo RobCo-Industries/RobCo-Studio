@@ -595,8 +595,9 @@ pub mod size {
     pub const DIALOG_W: f32 = 440.0;
     /// The New project dialog.
     pub const NEW_PROJECT_W: f32 = 560.0;
-    /// The height of the New project dialog.
-    pub const NEW_PROJECT_H: f32 = 370.0;
+    /// The least room between the New project dialog and the window's
+    /// edges.
+    pub const NEW_PROJECT_MARGIN: f32 = 24.0;
     /// The width of an empty state's sentence.
     pub const EMPTY_TEXT_W: f32 = 360.0;
     /// The widest the launcher's column gets.
