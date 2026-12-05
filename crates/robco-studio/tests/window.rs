@@ -3304,14 +3304,30 @@ impl Gate {
     }
 }
 
-/// The paths `recent.toml` of `dir` lists, newest first.
+/// The paths `recent.toml` of `dir` lists, newest first. The product's
+/// reader reads the file, so a path in any TOML string form reads back.
 fn listed(dir: &Path) -> Vec<String> {
-    std::fs::read_to_string(dir.join("recent.toml"))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.strip_prefix("path = "))
-        .map(|p| p.trim_matches('"').to_owned())
-        .collect()
+    let (list, _) = robco_studio::recent::Recent::read(dir);
+    list.entries().iter().map(|e| e.path.clone()).collect()
+}
+
+#[test]
+fn listed_reads_a_backslash_and_a_single_quote() {
+    let s = settings("listed-quotes");
+    let base = std::path::absolute(&*s).unwrap();
+    let back = base.join("a\\b");
+    let quote = base.join("it's");
+    let mut list = robco_studio::recent::Recent::default();
+    list.opened(&back, 1).unwrap();
+    list.opened(&quote, 2).unwrap();
+    assert!(list.write(&s).unwrap());
+    assert_eq!(
+        listed(&s),
+        [
+            quote.to_string_lossy().into_owned(),
+            back.to_string_lossy().into_owned()
+        ]
+    );
 }
 
 #[allow(
