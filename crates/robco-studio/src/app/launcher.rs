@@ -146,6 +146,30 @@ pub(super) struct LaunchRow {
     path: PathBuf,
     /// The verdict, or None while the judge is at work.
     judged: Option<Verdict>,
+    /// The path cut to its room, with the room and the font it was cut
+    /// for.
+    cut: Option<((u32, egui::FontId), String)>,
+}
+
+impl LaunchRow {
+    /// The path cut to `max_w` in `font`, measured with `width`. It is cut
+    /// again only when the room or the font changes.
+    fn path_cut(
+        &mut self,
+        font: &egui::FontId,
+        max_w: f32,
+        width: impl FnMut(&str) -> f32,
+    ) -> String {
+        let key = (max_w.to_bits(), font.clone());
+        if let Some((k, t)) = &self.cut
+            && *k == key
+        {
+            return t.clone();
+        }
+        let (t, _) = middle_cut(&self.path.display().to_string(), max_w, width);
+        self.cut = Some((key, t.clone()));
+        t
+    }
 }
 
 /// The state of the launcher, kept beside the window's.
@@ -182,12 +206,13 @@ impl Launcher {
             let mut old = std::mem::take(&mut self.rows);
             self.rows = paths
                 .into_iter()
-                .map(|path| {
-                    let judged = old
-                        .iter_mut()
-                        .find(|r| r.path == path)
-                        .and_then(|r| r.judged.take());
-                    LaunchRow { path, judged }
+                .map(|path| match old.iter().position(|r| r.path == path) {
+                    Some(i) => old.swap_remove(i),
+                    None => LaunchRow {
+                        path,
+                        judged: None,
+                        cut: None,
+                    },
                 })
                 .collect();
         }
@@ -266,30 +291,31 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// `text` cut in the middle with an ellipsis to fit `max_w` in `font`.
-/// True when it was cut.
-fn middle_cut(ui: &Ui, text: &str, font: &egui::FontId, max_w: f32) -> (String, bool) {
-    let width = |t: &str| {
-        ui.painter()
-            .layout_no_wrap(t.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
-            .size()
-            .x
-    };
+/// `text` cut in the middle with an ellipsis so that `width` of it is at
+/// most `max_w`. True when it was cut. It measures about the log of the
+/// length plus one times, never once per character.
+fn middle_cut(text: &str, max_w: f32, mut width: impl FnMut(&str) -> f32) -> (String, bool) {
     if width(text) <= max_w {
         return (text.to_owned(), false);
     }
     let chars: Vec<char> = text.chars().collect();
-    let mut keep = chars.len();
-    while keep > 0 {
-        keep -= 1;
+    let cut = |keep: usize| -> String {
         let head: String = chars[..keep.div_ceil(2)].iter().collect();
         let tail: String = chars[chars.len() - keep / 2..].iter().collect();
-        let t = format!("{head}\u{2026}{tail}");
-        if width(&t) <= max_w {
-            return (t, true);
+        format!("{head}\u{2026}{tail}")
+    };
+    // A binary search for the most characters kept that fit: `lo` fits,
+    // or is 0, and `hi` does not fit.
+    let (mut lo, mut hi) = (0, chars.len());
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if width(&cut(mid)) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid;
         }
     }
-    ("\u{2026}".to_owned(), true)
+    (cut(lo), true)
 }
 
 impl Studio {
@@ -409,7 +435,7 @@ impl Studio {
             egui::pos2(col.left(), top),
             egui::pos2(col.right(), (buttons.top() - size::STEP_12).max(top)),
         );
-        let rows = self.launch.rows.clone();
+        let mut rows = std::mem::take(&mut self.launch.rows);
         let mut open = None;
         let mut remove = None;
         let mut first: Option<egui::Response> = None;
@@ -427,7 +453,7 @@ impl Studio {
                 .auto_shrink([false, false])
                 .show(&mut inner, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for row in &rows {
+                    for row in &mut rows {
                         let (o, x, resp) = recent_row(kit, ui, row);
                         if o {
                             open = Some(row.path.clone());
@@ -441,6 +467,7 @@ impl Studio {
                     }
                 });
         });
+        self.launch.rows = rows;
         let mut b = ui.new_child(
             UiBuilder::new()
                 .max_rect(buttons)
@@ -482,7 +509,7 @@ impl Studio {
 /// its Remove button. A row still being checked shows its folder name and
 /// the quiet word Checking, does not open, and can be removed too. Gives
 /// open, remove, and the row's response.
-fn recent_row(kit: &Kit<'_>, ui: &mut Ui, row: &LaunchRow) -> (bool, bool, egui::Response) {
+fn recent_row(kit: &Kit<'_>, ui: &mut Ui, row: &mut LaunchRow) -> (bool, bool, egui::Response) {
     let p = kit.p();
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, size::LAUNCH_ROW_H), Sense::hover());
@@ -555,7 +582,12 @@ fn recent_row(kit: &Kit<'_>, ui: &mut Ui, row: &LaunchRow) -> (bool, bool, egui:
         painter.galley(egui::pos2(sx, line1 - g.size().y / 2.0), g, sub);
     }
     let font = kit.theme.font(Type::Small);
-    let (path_text, _) = middle_cut(ui, &shown, &font, max_w);
+    let path_text = row.path_cut(&font, max_w, |t| {
+        painter
+            .layout_no_wrap(t.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    });
     let g = painter.layout_no_wrap(path_text, font, sub);
     painter.galley(egui::pos2(x, line2 - g.size().y / 2.0), g, sub);
     if resp.has_focus() {
@@ -567,4 +599,82 @@ fn recent_row(kit: &Kit<'_>, ui: &mut Ui, row: &LaunchRow) -> (bool, bool, egui:
     let opened = ok && resp.clicked();
     let resp = resp.on_hover_text(shown);
     (opened, removed, resp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A width of seven points a character, counting its calls.
+    fn counted(calls: &std::cell::Cell<usize>) -> impl FnMut(&str) -> f32 + '_ {
+        |t: &str| {
+            calls.set(calls.get() + 1);
+            t.chars().count() as f32 * 7.0
+        }
+    }
+
+    fn long_path(bytes: usize) -> String {
+        let mut p = String::from("/head");
+        while p.len() < bytes - 5 {
+            p.push_str("/abc");
+        }
+        p.truncate(bytes - 5);
+        p.push_str("/tail");
+        p
+    }
+
+    #[test]
+    fn a_row_cuts_its_path_once_per_width() {
+        let mut row = LaunchRow {
+            path: PathBuf::from(long_path(4096)),
+            judged: None,
+            cut: None,
+        };
+        let font = egui::FontId::monospace(12.0);
+        let calls = std::cell::Cell::new(0);
+        let a = row.path_cut(&font, 300.0, counted(&calls));
+        let first = calls.get();
+        assert!(first > 0);
+        // The next frames measure nothing.
+        for _ in 0..5 {
+            assert_eq!(row.path_cut(&font, 300.0, counted(&calls)), a);
+        }
+        assert_eq!(calls.get(), first);
+        // Another room cuts again.
+        let b = row.path_cut(&font, 200.0, counted(&calls));
+        assert!(calls.get() > first);
+        assert!(b.chars().count() < a.chars().count());
+    }
+
+    #[test]
+    fn a_path_that_fits_is_shown_whole() {
+        let calls = std::cell::Cell::new(0);
+        let (t, cut) = middle_cut("/a/b/c", 100.0, counted(&calls));
+        assert_eq!((t.as_str(), cut), ("/a/b/c", false));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn a_long_path_is_cut_to_fit_and_keeps_both_ends() {
+        let p = long_path(4096);
+        assert_eq!(p.len(), 4096);
+        let calls = std::cell::Cell::new(0);
+        let max_w = 300.0;
+        let (t, cut) = middle_cut(&p, max_w, counted(&calls));
+        assert!(cut);
+        assert!(t.chars().count() as f32 * 7.0 <= max_w, "{}", t.len());
+        // The widest cut that fits: one more character does not.
+        assert_eq!(t.chars().count(), 42);
+        assert!(t.starts_with("/head") && t.ends_with("/tail"), "{t}");
+        assert!(t.contains('\u{2026}'));
+    }
+
+    #[test]
+    fn the_cut_takes_few_measurements_whatever_the_length() {
+        for bytes in [100, 1000, 4096] {
+            let calls = std::cell::Cell::new(0);
+            middle_cut(&long_path(bytes), 300.0, counted(&calls));
+            assert!(calls.get() <= 16, "{bytes}: {}", calls.get());
+        }
+    }
 }
