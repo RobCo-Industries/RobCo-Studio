@@ -4590,3 +4590,78 @@ fn with_no_cache_folder_the_dialog_says_why() {
     h.get_by_label("Studio has no cache folder: HOME is not set.");
     assert_eq!(create_able(&h), Some(false));
 }
+
+/// The last frame asked the window to close and did not take it back.
+fn asked_to_close(h: &Harness<'static, Studio>) -> bool {
+    let cmds: Vec<&egui::ViewportCommand> = h
+        .output()
+        .viewport_output
+        .values()
+        .flat_map(|v| v.commands.iter())
+        .collect();
+    cmds.contains(&&egui::ViewportCommand::Close)
+        && !cmds.contains(&&egui::ViewportCommand::CancelClose)
+}
+
+/// Ask the window to close, as its close button does, and draw one frame.
+fn close_button(h: &mut Harness<'static, Studio>) {
+    if let Some(v) = h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT) {
+        v.events.push(egui::ViewportEvent::Close);
+    }
+    h.step();
+}
+
+/// Quit, by its shortcut, and draw one frame.
+fn quit(h: &mut Harness<'static, Studio>) {
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Q);
+    h.step();
+}
+
+#[test]
+fn quit_and_the_close_button_close_the_dialog_and_the_window() {
+    let s = settings("new-quit");
+    let c = cache_with_templates("new-quit");
+    let w = work_folder("new-quit");
+    for close in [quit, close_button] {
+        let (mut h, fake) = launch_cached(None, &s, &c, None);
+        fill_new(&mut h, &fake, &w, "PIPES");
+        let before = (entries(&s), entries(&c), entries(&w));
+        close(&mut h);
+        assert!(asked_to_close(&h), "the window closes");
+        assert!(!new_open(&h), "the dialog is closed");
+        assert_eq!((entries(&s), entries(&c), entries(&w)), before);
+    }
+}
+
+#[test]
+fn quit_and_the_close_button_ask_about_edits_with_no_dialog_behind() {
+    let s = settings("new-quit-edit");
+    let c = cache_with_templates("new-quit-edit");
+    for (i, close) in [quit, close_button].into_iter().enumerate() {
+        let a = sample(&format!("new-quit-edit-{i}")).unwrap();
+        let (mut h, _) = launch_cached(Some(&*a), &s, &c, None);
+        open_main(&mut h);
+        h.state_mut().editor.docs[0].text.insert(0, 'x');
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::N);
+        h.run_steps(3);
+        assert!(new_open(&h));
+        close(&mut h);
+        assert!(!asked_to_close(&h), "the question comes first");
+        h.run_steps(2);
+        assert_eq!(h.state().front(), Front::Question);
+        assert!(
+            h.query_all_by_label("Save src/main.c before closing?")
+                .next()
+                .is_some()
+        );
+        assert!(node_of(&h, "Create", Role::Button).is_none(), "no dialog");
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        assert_eq!(h.state().front(), Front::Nothing, "no dialog comes back");
+        assert!(node_of(&h, "Create", Role::Button).is_none());
+        assert_eq!(h.state().title(), "SAMPLE - RobCo Studio");
+        assert!(h.state().editor.docs[0].text.starts_with('x'));
+        assert!(!h.state().editor.quit_allowed);
+    }
+}

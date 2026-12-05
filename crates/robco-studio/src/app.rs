@@ -948,6 +948,15 @@ impl Studio {
         }
     }
 
+    /// A quit, from Quit or the close button. A typed name is not worth
+    /// keeping a person for: the New project dialog closes as Cancel closes
+    /// it, then the unsaved documents are asked about. True when the window
+    /// can close now.
+    fn quit_asked(&mut self) -> bool {
+        self.new_project.open = false;
+        self.editor.request_quit()
+    }
+
     /// The folder chooser is open or about to open.
     pub fn choosing(&self) -> bool {
         self.choosing != Choosing::Idle
@@ -1067,7 +1076,7 @@ impl Studio {
                 }
             }
             Command::Quit => {
-                if self.editor.request_quit() {
+                if self.quit_asked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
@@ -1243,8 +1252,8 @@ impl Studio {
         self.prepare(&ctx);
         // While the folder chooser is open the window stays: the chooser
         // answers first, as with every other command.
-        if ctx.input(|i| i.viewport().close_requested())
-            && (self.choosing() || !self.editor.request_quit())
+        // The close button takes the path of Quit.
+        if ctx.input(|i| i.viewport().close_requested()) && (self.choosing() || !self.quit_asked())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
@@ -2702,6 +2711,7 @@ pub fn verdict(c: Command, front: Front) -> Verdict {
     match (front, role) {
         (Front::Chooser, _) => Verdict::Refused(CHOOSING),
         (Front::Question, _) => Verdict::Refused(ASKING),
+        (Front::NewProject, Part::Quit) => Verdict::Acts,
         (Front::NewProject, _) => Verdict::Refused(MAKING),
         (Front::Theme, Part::Window) => Verdict::Refused(ADJUSTING),
         (Front::Theme, Part::Quit | Part::OpenFolder | Part::Theme) => Verdict::Acts,
@@ -3170,8 +3180,9 @@ mod tests {
             }
         }
         // The rows decided by hand, spelled out.
+        assert_eq!(verdict(Command::Quit, Front::NewProject), Verdict::Acts);
         assert_eq!(
-            verdict(Command::Quit, Front::NewProject),
+            verdict(Command::Save, Front::NewProject),
             Verdict::Refused(MAKING)
         );
         assert_eq!(verdict(Command::NewProject, Front::Nothing), Verdict::Acts);
