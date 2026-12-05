@@ -3699,3 +3699,60 @@ fn two_refused_rows_of_one_name_are_told_apart() {
     h.run_steps(3);
     assert_eq!(listed(&s), [a.to_string_lossy().into_owned()]);
 }
+
+/// A window as `robco-studio --theme` makes it: the settings folder `dir`
+/// is given, then the settings are held, before the first frame.
+fn launch_held(folder: Option<&Path>, dir: &Path) -> Harness<'static, Studio> {
+    let mut studio = Studio::new(folder).with_settings(dir.to_path_buf());
+    assert!(studio.theme_index("Arcade").is_some());
+    studio.hold_settings();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 720.0))
+        .build_ui_state(|ui, s: &mut Studio| s.ui(ui), studio);
+    h.run_steps(3);
+    settle_rows(&mut h);
+    h
+}
+
+#[test]
+fn a_theme_run_on_a_project_writes_no_recent_list() {
+    let d = pipes("held-start").unwrap();
+    let s = settings("held-start");
+    let h = launch_held(Some(&*d), &s);
+    assert!(!h.state().launcher_shown());
+    assert!(!s.join("recent.toml").exists());
+    // An existing list keeps its bytes.
+    let gone = std::env::temp_dir().join(format!("robco-studio-test-held-{}", std::process::id()));
+    let s = list_of("held-start-list", &[&gone]);
+    let before = std::fs::read(s.join("recent.toml")).unwrap();
+    let h = launch_held(Some(&*d), &s);
+    assert!(!h.state().launcher_shown());
+    assert_eq!(std::fs::read(s.join("recent.toml")).unwrap(), before);
+    // The list still works in memory.
+    assert_eq!(h.state().recent().entries().len(), 2);
+}
+
+#[test]
+fn an_open_and_a_remove_in_a_theme_run_leave_the_list() {
+    let d = pipes("held-acts").unwrap();
+    let path = std::fs::canonicalize(&*d).unwrap();
+    let gone = std::env::temp_dir().join(format!(
+        "robco-studio-test-held-gone-{}",
+        std::process::id()
+    ));
+    let s = list_of("held-acts", &[&gone, &path]);
+    let before = std::fs::read(s.join("recent.toml")).unwrap();
+    let mut h = launch_held(None, &s);
+    let name = folder_name(&gone);
+    let row = h.get_by_label(&name).rect();
+    h.query_all_by_label("Remove from the list")
+        .find(|b| row.contains_rect(b.rect()))
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    assert!(h.query_by_label(&name).is_none());
+    h.get_by_label("PIPES, Pipes").click();
+    h.run_steps(3);
+    assert!(!h.state().launcher_shown());
+    assert_eq!(std::fs::read(s.join("recent.toml")).unwrap(), before);
+}

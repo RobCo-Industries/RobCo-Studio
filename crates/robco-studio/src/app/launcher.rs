@@ -191,6 +191,9 @@ pub(super) struct Launcher {
     asked: Vec<PathBuf>,
     /// Give focus to the first row, or to Open a folder, next frame.
     pub focus: bool,
+    /// The project open at start went to the top of the list, and the
+    /// first frame writes the list.
+    due: bool,
 }
 
 impl Launcher {
@@ -347,8 +350,17 @@ impl Studio {
             self.note(n);
         }
         self.launch.recent = r;
+        // The write waits for the first frame: a run that ends before its
+        // window opens, or holds its settings, writes nothing.
         if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
-            self.remember(&root);
+            self.launch.due = self.launch.recent.opened(&root, now()).is_ok();
+        }
+    }
+
+    /// Write the list the start changed, once, on the first frame.
+    pub(super) fn frame_recent(&mut self) {
+        if std::mem::take(&mut self.launch.due) {
+            self.write_recent();
         }
     }
 
@@ -361,7 +373,11 @@ impl Studio {
     }
 
     /// Write the list. A failure says why once, and the window goes on.
+    /// A run that holds its settings writes no list: it lives in memory.
     fn write_recent(&mut self) {
+        if self.settings_held() {
+            return;
+        }
         let Some(dir) = self.settings_dir() else {
             return;
         };

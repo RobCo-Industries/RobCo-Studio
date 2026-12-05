@@ -29,7 +29,7 @@ What works today:
 - The editor edits plain text and C, with line numbers and colours for C. It saves with Cmd or Ctrl+S, finds and replaces with Cmd or Ctrl+F, and keeps a file's CRLF line endings. A file it cannot open as text is refused with the reason, and nothing changes.
 - A tab with unsaved edits shows a square after its name. Closing it, or quitting, asks "Save ... before closing?" first.
 - F6 and Shift+F6 move between the panes. Every control takes keyboard focus and has a name for a screen reader.
-- View, Theme and high legibility. Six themes ship: Green, Amber, Blue, White, Arcade and Flat. Edit theme makes your own from a base colour and the sliders, and saves, renames or deletes it. A theme's screen passes the whole window through a CRT shader: bloom, vignette, scanlines, a curved glass, persistence, noise, flicker and a rolling band. It moves only while the window has focus. Studio shows a theme still when the system asks for reduced motion, which only macOS tells it, and without the shader on a software adapter. `--theme NAME` starts in a theme.
+- View, Theme and high legibility. Six themes ship: Green, Amber, Blue, White, Arcade and Flat. Edit theme makes your own from a base colour and the sliders, and saves, renames or deletes it. A theme's screen passes the whole window through a CRT shader: bloom, vignette, scanlines, a curved glass, persistence, noise, flicker and a rolling band. It moves only while the window has focus. Studio shows a theme still when the system asks for reduced motion, which only macOS tells it, and without the shader on a software adapter. `--theme NAME` starts in a theme and writes no settings and no recent list in that run.
 
 What does not work yet, and says so:
 

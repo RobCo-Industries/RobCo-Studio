@@ -1165,6 +1165,7 @@ impl Studio {
         // A setting changed: write it once no button is held, so a slider
         // being dragged does not write.
         self.frame_settings(ctx.input(|i| i.pointer.any_down()));
+        self.frame_recent();
         // Whatever is in front, the window behind is inert, to the pointer
         // and to the keyboard alike: it is drawn disabled, so none of its
         // widgets takes a click or joins the Tab order, and the widget
