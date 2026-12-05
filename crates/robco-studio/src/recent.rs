@@ -25,8 +25,11 @@ pub const RECENT: &str = "recent.toml";
 pub const MAX_ENTRIES: usize = 10;
 /// The most bytes of a listed path.
 pub const PATH_MAX: usize = 4096;
-/// The most bytes Studio reads of the list file.
-pub const RECENT_MAX: u64 = 64 * 1024;
+/// The most bytes Studio reads or writes of the list file. A listed path
+/// holds no control character, so each byte of it escapes to at most two
+/// bytes of TOML. Ten paths of 4096 bytes so take about 80 KiB, and the
+/// bound leaves room to spare.
+pub const RECENT_MAX: u64 = 128 * 1024;
 
 /// One project of the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +49,8 @@ pub enum Refused {
     NotUnicode,
     /// The path is over [`PATH_MAX`] bytes.
     TooLong,
+    /// The path holds a control character.
+    Control,
 }
 
 /// The text of `path` when the list may hold it.
@@ -56,6 +61,9 @@ fn listable(path: &Path) -> Result<&str, Refused> {
     }
     if !path.is_absolute() {
         return Err(Refused::NotAbsolute);
+    }
+    if text.chars().any(char::is_control) {
+        return Err(Refused::Control);
     }
     Ok(text)
 }
@@ -117,7 +125,7 @@ impl Recent {
             Err(e) => return (Recent::default(), Some(unreadable(&e.to_string()))),
         };
         if bytes.len() as u64 > RECENT_MAX {
-            return (Recent::default(), Some(unreadable("it is over 64 KiB")));
+            return (Recent::default(), Some(unreadable("it is over 128 KiB")));
         }
         match Self::parse(&bytes) {
             Ok(r) if r.frozen => (r, Some(newer())),
@@ -181,12 +189,17 @@ impl Recent {
     }
 
     /// Write the file to `dir`, through a temporary file and a rename.
-    /// False when the list is frozen and nothing was written.
+    /// False when the list is frozen and nothing was written. A text over
+    /// [`RECENT_MAX`] is an error and writes nothing, since the reader
+    /// would refuse it.
     pub fn write(&self, dir: &Path) -> std::io::Result<bool> {
         if self.frozen {
             return Ok(false);
         }
         let text = self.text().map_err(std::io::Error::other)?;
+        if text.len() as u64 > RECENT_MAX {
+            return Err(std::io::Error::other("the list is over 128 KiB"));
+        }
         #[cfg(test)]
         store::writes::record(&text)?;
         store::write_file(dir, RECENT, text.as_bytes())?;

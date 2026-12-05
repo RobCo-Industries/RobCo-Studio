@@ -85,6 +85,9 @@ fn refused_paths_change_nothing() {
         let bad = Path::new(std::ffi::OsStr::from_bytes(b"/made/up/\xff"));
         assert_eq!(r.opened(bad, 2), Err(Refused::NotUnicode));
     }
+    assert_eq!(r.opened(&p("a\u{1}b"), 2), Err(Refused::Control));
+    assert_eq!(r.opened(&p("a\nb"), 2), Err(Refused::Control));
+    assert_eq!(r.opened(&p("a\u{7f}"), 2), Err(Refused::Control));
     assert_eq!(paths(&r), [s("a")]);
     assert_eq!(r.entries()[0].opened, 1);
 }
@@ -125,6 +128,7 @@ fn bad_entries_are_dropped_and_the_rest_kept() {
          [[project]]\npath = \"{b}\"\nopened = -1\n\
          [[project]]\npath = \"{b}\"\nopened = \"5\"\n\
          [[project]]\nopened = 5\n\
+         [[project]]\npath = \"{a}\\u0001b\"\nopened = 5\n\
          [[project]]\npath = \"{a}\"\nopened = 9\n\
          [[project]]\npath = \"{c}\"\nopened = 4\n",
         a = q("a"),
@@ -196,7 +200,7 @@ fn a_file_that_is_too_large_is_empty_with_a_note() {
     let (r, note) = Recent::read(&d.0);
     assert!(r.entries().is_empty());
     let note = note.unwrap();
-    assert!(note.text.contains("over 64 KiB"), "{}", note.text);
+    assert!(note.text.contains("over 128 KiB"), "{}", note.text);
 }
 
 #[test]
@@ -236,4 +240,35 @@ fn a_failed_write_keeps_the_old_file() {
     assert!(res.is_err());
     assert_eq!(std::fs::read(d.0.join(RECENT)).unwrap(), before);
     let _ = writes::take();
+}
+
+/// A path of `PATH_MAX` bytes, absolute on this system: three single
+/// quotes, then `fill` to the end. The quotes keep the writer off TOML
+/// literal strings, so each `fill` escapes to two bytes.
+fn full(i: usize, fill: char) -> PathBuf {
+    let mut text = s(&format!("{i}'''"));
+    while text.len() < PATH_MAX {
+        text.push(fill);
+    }
+    PathBuf::from(text)
+}
+
+#[test]
+fn the_largest_list_fits_and_reads_back() {
+    for fill in ['"', '\\'] {
+        let d = TempDir::new("recent-largest");
+        let mut r = Recent::default();
+        for i in 0..MAX_ENTRIES {
+            let path = full(i, fill);
+            assert_eq!(path.to_str().unwrap().len(), PATH_MAX);
+            r.opened(&path, i as u64).unwrap();
+        }
+        let text = r.text().unwrap();
+        assert!((text.len() as u64) < RECENT_MAX, "{}", text.len());
+        assert!(r.write(&d.0).unwrap());
+        let (back, note) = Recent::read(&d.0);
+        assert_eq!(note, None);
+        assert_eq!(back, r);
+        let _ = writes::take();
+    }
 }
