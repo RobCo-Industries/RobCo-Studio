@@ -4441,3 +4441,152 @@ fn tab_walks_the_dialog_in_reading_order_from_the_name() {
         assert!(focused(&h, n, r), "{n}");
     }
 }
+
+/// Open the dialog, choose `place` and type `name`.
+fn fill_new(h: &mut Harness<'static, Studio>, fake: &Fake, place: &Path, name: &str) {
+    if !new_open(h) {
+        h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::N);
+        h.run_steps(3);
+    }
+    fake.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .answer = Some(Choice::Chosen(place.to_path_buf()));
+    h.get_by_label("Choose").click();
+    h.run_steps(4);
+    type_name(h, name);
+}
+
+#[test]
+fn create_writes_the_project_and_opens_it() {
+    let s = settings("new-create");
+    let c = cache_with_templates("new-create");
+    let w = work_folder("new-create");
+    let (mut h, fake) = launch_cached(None, &s, &c, None);
+    fill_new(&mut h, &fake, &w, "PIPES");
+    h.get_by_label("Create").click();
+    h.run_steps(4);
+    assert!(w.join("PIPES").join("PIPES.robco").is_file());
+    assert!(w.join("PIPES").join("src").join("main.c").is_file());
+    assert!(!new_open(&h), "the dialog is gone");
+    assert!(!h.state().launcher_shown());
+    assert_eq!(h.state().title(), "PIPES - RobCo Studio");
+    assert_eq!(listed(&s)[0], root(&w.join("PIPES")));
+    // Enter in the name field acts as Create.
+    let (mut h, fake) = launch_cached(None, &s, &c, None);
+    fill_new(&mut h, &fake, &w, "TAPE");
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(w.join("TAPE").join("TAPE.robco").is_file());
+    assert_eq!(h.state().title(), "TAPE - RobCo Studio");
+}
+
+#[test]
+fn a_folder_in_the_way_keeps_the_dialog_and_says_why() {
+    let s = settings("new-exists");
+    let c = cache_with_templates("new-exists");
+    let w = work_folder("new-exists");
+    std::fs::create_dir_all(w.join("PIPES")).unwrap();
+    std::fs::write(w.join("PIPES").join("keep.txt"), "mine").unwrap();
+    let (mut h, fake) = launch_cached(None, &s, &c, None);
+    fill_new(&mut h, &fake, &w, "PIPES");
+    let before = (entries(&w), entries(&w.join("PIPES")));
+    h.get_by_label("Create").click();
+    h.run_steps(4);
+    assert!(new_open(&h), "the dialog stays");
+    h.get_by_label("PIPES in the current folder is a folder that is not empty.");
+    assert_eq!(h.state().new_project_name(), "PIPES", "the fields stay");
+    h.get_by_label(&robco_studio::launch::shown_path(&w));
+    assert_eq!((entries(&w), entries(&w.join("PIPES"))), before);
+    assert!(h.state().launcher_shown());
+}
+
+#[test]
+fn cancel_at_the_question_keeps_the_old_project_and_says_the_new_one_was_made() {
+    let a = sample("new-unsaved").unwrap();
+    let s = settings("new-unsaved");
+    let c = cache_with_templates("new-unsaved");
+    let w = work_folder("new-unsaved");
+    let (mut h, fake) = launch_cached(Some(&*a), &s, &c, None);
+    open_main(&mut h);
+    h.state_mut().editor.docs[0].text.insert(0, 'x');
+    h.run_steps(2);
+    fill_new(&mut h, &fake, &w, "PIPES");
+    h.get_by_label("Create").click();
+    h.run_steps(3);
+    assert!(!new_open(&h));
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(w.join("PIPES").join("PIPES.robco").is_file());
+    assert_eq!(h.state().title(), "SAMPLE - RobCo Studio");
+    assert!(h.state().editor.docs[0].text.starts_with('x'));
+    assert_eq!(
+        h.state().status.1,
+        robco_studio::app::made_not_opened(&w.join("PIPES"))
+    );
+}
+
+#[test]
+fn a_run_that_holds_its_settings_makes_the_project_and_writes_no_list() {
+    let s = settings("new-held");
+    let c = cache_with_templates("new-held");
+    let w = work_folder("new-held");
+    let fake = Fake::default();
+    let mut studio = Studio::new(None)
+        .with_settings(s.to_path_buf())
+        .with_cache(Ok(c.to_path_buf()))
+        .with_chooser(Box::new(FakeChooser(fake.clone())));
+    studio.hold_settings();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 720.0))
+        .build_ui_state(|ui, s: &mut Studio| s.ui(ui), studio);
+    h.run_steps(3);
+    fill_new(&mut h, &fake, &w, "PIPES");
+    h.get_by_label("Create").click();
+    h.run_steps(4);
+    assert!(w.join("PIPES").join("PIPES.robco").is_file());
+    assert_eq!(h.state().title(), "PIPES - RobCo Studio");
+    assert!(!s.join("recent.toml").exists());
+}
+
+#[test]
+fn with_no_templates_package_the_dialog_says_how_to_install_one() {
+    let s = settings("new-none");
+    let c = settings("new-none-cache");
+    let w = work_folder("new-none");
+    let (mut h, fake) = launch_cached(None, &s, &c, None);
+    fill_new(&mut h, &fake, &w, "PIPES");
+    assert!(new_open(&h));
+    h.get_by_label(
+        "No templates package is installed. This command installs one, then check again:",
+    );
+    assert!(
+        h.query_all_by_value("robco sdk install templates")
+            .next()
+            .is_some()
+    );
+    assert_eq!(create_able(&h), Some(false));
+    let label = format!("Template: {TEMPLATE_ROW}");
+    assert!(node_of(&h, &label, Role::ComboBox).is_none());
+    // The person installs the package in a terminal, then checks again.
+    install_templates(&c);
+    h.get_by_label("Check again").click();
+    h.run_steps(3);
+    assert!(node_of(&h, &label, Role::ComboBox).is_some());
+    assert_eq!(create_able(&h), Some(true));
+    assert_eq!(h.state().new_project_name(), "PIPES", "the name stays");
+}
+
+#[test]
+fn with_no_cache_folder_the_dialog_says_why() {
+    let s = settings("new-no-cache");
+    let studio = Studio::new(None)
+        .with_settings(s.to_path_buf())
+        .with_cache(Err("HOME is not set".to_owned()));
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 720.0))
+        .build_ui_state(|ui, s: &mut Studio| s.ui(ui), studio);
+    h.run_steps(3);
+    click_new(&mut h);
+    h.get_by_label("Studio has no cache folder: HOME is not set.");
+    assert_eq!(create_able(&h), Some(false));
+}
