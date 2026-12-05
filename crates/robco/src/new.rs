@@ -87,7 +87,7 @@ pub struct Request<'a> {
 /// line from the returned failure.
 pub fn run(out: &mut Out<'_>, cache: &Path, req: &Request<'_>) -> Result<(), Failure> {
     // 1. The path of the current folder is text.
-    if let Some(part) = crate::cache::non_unicode_part(req.cwd) {
+    if let Some(part) = studio_core::cache::non_unicode_part(req.cwd) {
         return Err(Failure::new(
             "project: path",
             format!(
