@@ -85,6 +85,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - `studio-core::card` leaves every validation step of a data item to the library. Its own Rust check of the data block, with the offsets of the format and an ABI major written as a number, is gone. The verdicts are the same.
 - The tests of `studio-core::suite` run the library's suite manifest vectors, all 57 at this pin, in place of their own rows for the same cases.
 - Every workflow pins its actions by a full commit and passes values to scripts through `env:`. The `pins` job checks both with the library's workflow checker.
+- The banner of a folder without a `.robco` file says when the folder holds `robco.toml`, the old name of the manifest, and says to rename it, as `robco build` does.
 
 ### Fixed
 

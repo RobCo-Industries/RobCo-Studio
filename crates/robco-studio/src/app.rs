@@ -17,6 +17,7 @@ use eframe::egui::{
 };
 use egui::text_edit::TextEditState;
 use std::path::{Path, PathBuf};
+use studio_core::manifest::find::{EXTENSION, OLD_NAME};
 
 mod theme_pane;
 mod themes;
@@ -2130,9 +2131,17 @@ impl Studio {
         let fr = self.focus_request == Some(Place::Editor);
         let has_docs = !self.editor.docs.is_empty();
         let banner = match self.project.as_ref().map(|p| &p.manifest) {
-            Some(Manifest::Missing) => Some((
+            Some(Manifest::Missing { old }) => Some((
                 Level::Warning,
-                "This folder has no .robco file, so Studio cannot build it.".to_owned(),
+                if *old {
+                    format!(
+                        "This folder has no .robco file, so Studio cannot build it. It holds \
+                         {OLD_NAME}, the old name of the manifest: rename it to the project's \
+                         name followed by {EXTENSION}."
+                    )
+                } else {
+                    "This folder has no .robco file, so Studio cannot build it.".to_owned()
+                },
             )),
             Some(Manifest::Refused(e)) => Some((
                 Level::Error,
