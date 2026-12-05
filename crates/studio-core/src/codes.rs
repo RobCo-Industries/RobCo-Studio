@@ -3,7 +3,7 @@
 //! Error codes and the exit code of each.
 //!
 //! Implements RobCo-Core `docs/spec/STUDIO_CLI.md`, "Exit codes" and
-//! "Error codes", as read at RobCo-Core commit `719072a`. Every error of
+//! "Error codes", as read at RobCo-Core commit `0d77e86`. Every error of
 //! [`crate::manifest`], [`crate::resolve`], [`crate::install`] and
 //! [`crate::boot`] gives its code through [`ErrorCode`], and [`exit_code`]
 //! maps a code to the number the command ends with.
@@ -13,6 +13,7 @@
 pub const CODES: &[(&str, u8)] = &[
     ("usage", 2),
     ("project: none", 3),
+    ("project: many", 3),
     ("project: path", 3),
     ("manifest: syntax", 3),
     ("manifest: format", 3),
@@ -29,6 +30,7 @@ pub const CODES: &[(&str, u8)] = &[
     ("manifest: path", 3),
     ("manifest: icon", 3),
     ("manifest: sources", 3),
+    ("manifest: file", 3),
     ("lock: syntax", 3),
     ("lock: format", 3),
     ("lock: unknown key", 3),
@@ -117,6 +119,7 @@ mod tests {
     use crate::boot::BootError;
     use crate::install::Error as InstallError;
     use crate::manifest::ManifestError;
+    use crate::manifest::find::FindError;
     use crate::resolve::Error;
 
     /// The table of "Error codes", copied from the spec.
@@ -247,6 +250,7 @@ mod tests {
             },
             ManifestError::Icon(s()),
             ManifestError::Sources(s()),
+            ManifestError::File(s()),
         ];
         for e in &all {
             match e {
@@ -264,7 +268,8 @@ mod tests {
                 | ManifestError::Abi(_)
                 | ManifestError::Path { .. }
                 | ManifestError::Icon(_)
-                | ManifestError::Sources(_) => {}
+                | ManifestError::Sources(_)
+                | ManifestError::File(_) => {}
             }
         }
         all
@@ -361,6 +366,17 @@ mod tests {
         }
         for e in boot_errors() {
             check(&e, e.to_string(), &spec);
+        }
+        for e in [
+            FindError::None { old: false },
+            FindError::Many(vec![s()]),
+            FindError::Read {
+                path: s(),
+                reason: s(),
+            },
+        ] {
+            check(&e, e.to_string(), &spec);
+            assert!(e.to_string().starts_with(e.error_code()), "{e}");
         }
         for e in install_errors() {
             check(&e, e.to_string(), &spec);

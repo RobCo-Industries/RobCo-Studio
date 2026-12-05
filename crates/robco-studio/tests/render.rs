@@ -68,7 +68,7 @@ fn sample(tag: &str) -> std::io::Result<Sample> {
     let _ = std::fs::remove_dir_all(&*d);
     std::fs::create_dir_all(d.join("src"))?;
     std::fs::create_dir_all(d.join("assets"))?;
-    std::fs::write(d.join("robco.toml"), MANIFEST)?;
+    std::fs::write(d.join("PIPES.robco"), MANIFEST)?;
     std::fs::write(d.join("src/main.c"), MAIN_C)?;
     std::fs::write(d.join("src/game.c"), "#include \"game.h\"\n")?;
     std::fs::write(d.join("src/game.h"), "#pragma once\n")?;
@@ -136,8 +136,9 @@ fn render_the_window() {
     drop(h2);
     // The longest project name the manifest allows, on the tape's label.
     let ln = sample("longname").unwrap();
+    std::fs::remove_file(ln.join("PIPES.robco")).unwrap();
     std::fs::write(
-        ln.join("robco.toml"),
+        ln.join("LONGNAME.robco"),
         MANIFEST.replace("name = \"PIPES\"", "name = \"LONGNAME\""),
     )
     .unwrap();
@@ -147,7 +148,7 @@ fn render_the_window() {
     drop(h3);
     // A name the manifest refuses: the banner wraps and keeps its button.
     std::fs::write(
-        ln.join("robco.toml"),
+        ln.join("LONGNAME.robco"),
         MANIFEST.replace("name = \"PIPES\"", "name = \"@NAME@\""),
     )
     .unwrap();

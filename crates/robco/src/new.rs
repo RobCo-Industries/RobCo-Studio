@@ -174,7 +174,7 @@ pub fn run(out: &mut Out<'_>, cache: &Path, req: &Request<'_>) -> Result<(), Fai
 
     write_project(&cwd, req.name, &files, empty)?;
 
-    let mut written: Vec<String> = files.iter().map(|(p, _)| (*p).to_owned()).collect();
+    let mut written: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
     written.sort();
     out.text(&format!(
         "wrote {} from {}, {} files",
@@ -260,11 +260,13 @@ impl templates::TemplateFiles for CacheFiles<'_> {
 /// The bytes of each file of `t`, with `@NAME@` replaced in each
 /// substitute file. The one check read every file and found no other
 /// token, so this changes only the name.
-fn fill_names<'t>(
-    t: &'t Template,
+/// `template.robco` is written as `NAME.robco`, the manifest of the new
+/// project. Every other file keeps its path.
+fn fill_names(
+    t: &Template,
     files: &mut CacheFiles<'_>,
     name: &str,
-) -> Result<Vec<(&'t str, Vec<u8>)>, Failure> {
+) -> Result<Vec<(String, Vec<u8>)>, Failure> {
     let mut out = Vec::with_capacity(t.files.len());
     for f in &t.files {
         let bytes = templates::TemplateFiles::read(files, &t.id, f)
@@ -276,7 +278,12 @@ fn fill_names<'t>(
         } else {
             bytes.to_vec()
         };
-        out.push((f.path.as_str(), bytes));
+        let path = if f.path == templates::TEMPLATE_MANIFEST {
+            format!("{name}{}", manifest::find::EXTENSION)
+        } else {
+            f.path.clone()
+        };
+        out.push((path, bytes));
     }
     Ok(out)
 }
@@ -502,7 +509,7 @@ fn make_temp(cwd: &Path, name: &str) -> Result<PathBuf, Failure> {
 fn write_project(
     cwd: &Path,
     name: &str,
-    files: &[(&str, Vec<u8>)],
+    files: &[(String, Vec<u8>)],
     empty: bool,
 ) -> Result<(), Failure> {
     let tmp = make_temp(cwd, name)?;
@@ -528,7 +535,7 @@ fn write_project(
 
 /// Writes each file under `root`, with its folders. Every folder and file
 /// is created new, so nothing is written through a link.
-fn fill(root: &Path, files: &[(&str, Vec<u8>)]) -> Result<(), Failure> {
+fn fill(root: &Path, files: &[(String, Vec<u8>)]) -> Result<(), Failure> {
     for (rel, bytes) in files {
         let parts: Vec<&str> = rel.split('/').collect();
         let Some((file, dirs)) = parts.split_last() else {
@@ -680,7 +687,10 @@ mod tests {
         let cwd = &t.0;
         fs::create_dir_all(cwd.join("EMPTY")).unwrap();
         // The second file needs a folder where the first is a file.
-        let files = [("a", b"1".to_vec()), ("a/b", b"2".to_vec())];
+        let files = [
+            ("a".to_owned(), b"1".to_vec()),
+            ("a/b".to_owned(), b"2".to_vec()),
+        ];
         for (name, empty) in [("PIPES", false), ("EMPTY", true)] {
             let e = write_project(cwd, name, &files, empty).unwrap_err();
             assert_eq!(e.code, "io: write");
@@ -692,7 +702,7 @@ mod tests {
         left.sort();
         // The empty folder the person had is kept.
         assert_eq!(left, vec!["EMPTY".to_owned()]);
-        write_project(cwd, "EMPTY", &[("a/b", b"2".to_vec())], true).unwrap();
+        write_project(cwd, "EMPTY", &[("a/b".to_owned(), b"2".to_vec())], true).unwrap();
         assert_eq!(fs::read(cwd.join("EMPTY/a/b")).unwrap(), b"2");
     }
 }

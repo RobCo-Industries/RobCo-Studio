@@ -314,7 +314,7 @@ impl fmt::Display for Abi {
 }
 
 /// What a project asks for: `target.platform` and `target.abi` of its
-/// `robco.toml`.
+/// manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     /// `target.platform`, such as `pipos`.
@@ -500,7 +500,7 @@ impl Root {
 
     fn text(&self) -> String {
         match self {
-            Root::Project(t) => format!("robco.toml abi {}", t.abi),
+            Root::Project(t) => format!("manifest abi {}", t.abi),
             Root::Install { argument, .. } => format!("command line {argument}"),
         }
     }

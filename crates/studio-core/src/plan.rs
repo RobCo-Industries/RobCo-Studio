@@ -132,9 +132,9 @@ impl std::error::Error for FlagsError {}
 /// | `abi_define` | Steps 1, 2, `-D<name>=<abi>` | A macro name | A C name | `X=1\n#include ...` |
 /// | Keys of `linker_scripts` and `crt0_defines` | Nowhere: a lookup key | Kind names | Looked up only | Nothing reaches a command |
 /// | Unknown keys of `flags.json` | Nowhere | Ignored | Ignored | Nothing reaches a command |
-/// | `robco.toml` `project.name` | Steps 3, 4, `build/NAME.elf` | Name rules | Manifest name rules: `[A-Z0-9_-]`, after `build/` | Nothing outside `build/` |
-/// | `robco.toml` `build.sources` | Step 2, the source | A manifest path | `manifest: path`, `manifest: sources`; a name with a leading `-` is passed as `./NAME` | `-specs=x.c` as a file name |
-/// | `robco.toml` `target.abi` | Steps 1, 2, `0x` and 8 hex digits | `MAJOR.MINOR` | Parsed to numbers | Nothing: only digits reach the command |
+/// | Manifest `project.name` | Steps 3, 4, `build/NAME.elf` | Name rules | Manifest name rules: `[A-Z0-9_-]`, after `build/` | Nothing outside `build/` |
+/// | Manifest `build.sources` | Step 2, the source | A manifest path | `manifest: path`, `manifest: sources`; a name with a leading `-` is passed as `./NAME` | `-specs=x.c` as a file name |
+/// | Manifest `target.abi` | Steps 1, 2, `0x` and 8 hex digits | `MAJOR.MINOR` | Parsed to numbers | Nothing: only digits reach the command |
 /// | `sdk.json` `name`, `version`; the tool manifest's name, version, host | The absolute `PKG` and toolchain folders, program paths, path maps | Names and versions | The cache folder name checks of `install` | Nothing: the folder is absolute, under the cache |
 /// | The project root | `cwd`, a path map | The person's own folder | Not checked: not package text | Nothing: the person chose it |
 pub fn parse_flags(bytes: &[u8]) -> Result<Flags, FlagsError> {
@@ -659,7 +659,7 @@ pub struct BuildPlan {
 /// What a plan needs.
 #[derive(Debug, Clone, Copy)]
 pub struct PlanInput<'a> {
-    /// The checked `robco.toml`.
+    /// The checked manifest.
     pub manifest: &'a Manifest,
     /// The bytes of the installed package's `flags.json`.
     pub flags_json: &'a [u8],
@@ -667,7 +667,7 @@ pub struct PlanInput<'a> {
     pub package: &'a str,
     /// The absolute path of the folder that holds the gcc archive's `bin/`.
     pub toolchain: &'a str,
-    /// The absolute path of the folder that holds `robco.toml`.
+    /// The absolute path of the folder that holds the manifest.
     pub project: &'a str,
     /// Every regular file of the project, relative, with `/`.
     pub files: &'a [&'a str],

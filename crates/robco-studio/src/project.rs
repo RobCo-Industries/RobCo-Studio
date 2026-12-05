@@ -6,10 +6,12 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// What the folder's `robco.toml` said.
+use studio_core::manifest::find::{self, FindError};
+
+/// What the folder's manifest, its `NAME.robco` file, said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Manifest {
-    /// The folder has no `robco.toml`.
+    /// The folder has no `.robco` file.
     Missing,
     /// It has one and it reads: the project name and its target.
     Read {
@@ -20,7 +22,8 @@ pub enum Manifest {
         /// What it builds, as the Tape pane shows it: "Holotape, game".
         kind: String,
     },
-    /// It has one and the core refused it, with the core's reason.
+    /// The core refused it, with the core's reason: two `.robco` files,
+    /// a manifest that breaks a rule, or a wrong file name.
     Refused(String),
     /// It is there but could not be read, with the system's reason.
     Unreadable(String),
@@ -78,6 +81,12 @@ pub struct Project {
     pub root_open: bool,
 }
 
+/// Whether a file named `name` is shown as a manifest: its name ends in
+/// `.robco`, in any case.
+pub fn is_manifest_name(name: &str) -> bool {
+    find::has_extension(std::ffi::OsStr::new(name))
+}
+
 /// `p` as an absolute path without `.` or `..`: resolved through links
 /// when it can be, else joined to the working folder.
 fn absolute(p: &Path) -> PathBuf {
@@ -86,50 +95,90 @@ fn absolute(p: &Path) -> PathBuf {
         .unwrap_or_else(|_| p.to_owned())
 }
 
-impl Project {
-    /// Open `root` and read its top level. The root is kept as an
-    /// absolute path, so `.` or `my-project` has a name and a parent.
-    pub fn open(root: &Path) -> Result<Project, String> {
-        if !root.is_dir() {
-            return Err(format!(
-                "{} is not a folder. No project is open.",
-                root.display()
-            ));
+/// Read the manifest of the folder `root`, found by the core's lookup.
+fn read_manifest(root: &Path) -> Manifest {
+    let path = match find::find(root) {
+        Ok(p) => p,
+        Err(FindError::None { .. }) => return Manifest::Missing,
+        Err(FindError::Read { reason, .. }) => return Manifest::Unreadable(reason),
+        Err(e) => return Manifest::Refused(e.to_string()),
+    };
+    match crate::document::read_regular(&path, crate::document::MAX_FILE) {
+        Err(_)
+            if std::fs::metadata(&path)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Manifest::Missing
         }
-        let root = &absolute(root);
-        let path = root.join("robco.toml");
-        let manifest = match crate::document::read_regular(&path, crate::document::MAX_FILE) {
-            Err(_)
-                if std::fs::metadata(&path)
-                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-            {
-                Manifest::Missing
-            }
-            Err(crate::document::LoadError::Read(e)) => Manifest::Unreadable(e),
-            Err(crate::document::LoadError::TooLarge) => Manifest::Unreadable(format!(
-                "it is larger than {} MiB, the most Studio reads.",
-                crate::document::MAX_FILE / (1024 * 1024)
-            )),
-            Err(_) => Manifest::Unreadable(
-                "it is not a regular file. Studio opens regular files only.".to_owned(),
-            ),
-            Ok(bytes) => match studio_core::manifest::parse(&bytes) {
-                Ok(m) => Manifest::Read {
-                    name: m.project.name.clone(),
-                    target: Target {
-                        abi: format!("{}.{}", m.target.abi.major, m.target.abi.minor),
-                    },
-                    kind: format!(
-                        "Holotape, {}",
-                        match m.project.subtype {
-                            studio_core::manifest::Subtype::Game => "game",
-                            studio_core::manifest::Subtype::Utility => "utility",
-                        }
-                    ),
+        Err(crate::document::LoadError::Read(e)) => Manifest::Unreadable(e),
+        Err(crate::document::LoadError::TooLarge) => Manifest::Unreadable(format!(
+            "it is larger than {} MiB, the most Studio reads.",
+            crate::document::MAX_FILE / (1024 * 1024)
+        )),
+        Err(_) => Manifest::Unreadable(
+            "it is not a regular file. Studio opens regular files only.".to_owned(),
+        ),
+        Ok(bytes) => match studio_core::manifest::parse(&bytes)
+            .and_then(|m| find::check_file_name(&path, &m).map(|()| m))
+        {
+            Ok(m) => Manifest::Read {
+                name: m.project.name.clone(),
+                target: Target {
+                    abi: format!("{}.{}", m.target.abi.major, m.target.abi.minor),
                 },
-                Err(e) => Manifest::Refused(e.to_string()),
+                kind: format!(
+                    "Holotape, {}",
+                    match m.project.subtype {
+                        studio_core::manifest::Subtype::Game => "game",
+                        studio_core::manifest::Subtype::Utility => "utility",
+                    }
+                ),
             },
+            Err(e) => Manifest::Refused(e.to_string()),
+        },
+    }
+}
+
+impl Project {
+    /// Open a project and read its top level. `path` is the folder, or
+    /// its manifest: a file whose name ends in `.robco`, which must be the
+    /// one manifest of the folder that holds it. The root is kept as an
+    /// absolute path, so `.` or `my-project` has a name and a parent.
+    pub fn open(path: &Path) -> Result<Project, String> {
+        let root = if path.is_dir() {
+            absolute(path)
+        } else if path.is_file()
+            && let Some(name) = path.file_name()
+            && find::has_extension(name)
+        {
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            let root = absolute(parent);
+            match find::find(&root) {
+                Ok(found) if found.file_name() == Some(name) => root,
+                Ok(_) => {
+                    return Err(format!(
+                        "{} is not the manifest of its folder. No project is open.",
+                        path.display()
+                    ));
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "{} is not the one manifest of its folder: {e}. No project is open.",
+                        path.display()
+                    ));
+                }
+            }
+        } else {
+            return Err(format!(
+                "{} is not a folder or a .robco file. No project is open.",
+                path.display()
+            ));
         };
+        let root = &root;
+        let manifest = read_manifest(root);
         let mut p = Project {
             root: root.to_owned(),
             manifest,
@@ -263,6 +312,82 @@ mod tests {
 
     use crate::store::tests::TempDir;
 
+    const PIPES: &str = "format = 1\n\n[project]\nname = \"PIPES\"\nversion = \"1.0.0\"\nkind = \"holotape\"\nsubtype = \"game\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.3\"\n";
+
+    #[test]
+    fn the_manifest_is_found_by_its_extension() {
+        let d = TempDir::new("found");
+        std::fs::write(d.0.join("PIPES.robco"), PIPES).unwrap();
+        let p = Project::open(&d.0).unwrap();
+        assert!(
+            matches!(&p.manifest, Manifest::Read { name, .. } if name == "PIPES"),
+            "{:?}",
+            p.manifest
+        );
+    }
+
+    #[test]
+    fn the_manifest_icon_goes_to_robco_files() {
+        assert!(is_manifest_name("PIPES.robco"));
+        assert!(is_manifest_name("x.ROBCO"));
+        assert!(!is_manifest_name("robco.toml"));
+        assert!(!is_manifest_name("main.c"));
+    }
+
+    #[test]
+    fn the_old_name_is_no_manifest() {
+        let d = TempDir::new("old-name");
+        std::fs::write(d.0.join("robco.toml"), PIPES).unwrap();
+        assert_eq!(Project::open(&d.0).unwrap().manifest, Manifest::Missing);
+    }
+
+    #[test]
+    fn two_manifests_are_refused() {
+        let d = TempDir::new("two");
+        std::fs::write(d.0.join("PIPES.robco"), PIPES).unwrap();
+        std::fs::write(d.0.join("OTHER.ROBCO"), PIPES).unwrap();
+        let p = Project::open(&d.0).unwrap();
+        assert_eq!(
+            p.manifest,
+            Manifest::Refused("project: many: the folder holds OTHER.ROBCO, PIPES.robco".into())
+        );
+    }
+
+    #[test]
+    fn a_wrong_file_name_is_refused() {
+        let d = TempDir::new("wrong-name");
+        std::fs::write(d.0.join("pipes.robco"), PIPES).unwrap();
+        let p = Project::open(&d.0).unwrap();
+        assert!(
+            matches!(&p.manifest, Manifest::Refused(e) if e.starts_with("manifest: file: pipes.robco")),
+            "{:?}",
+            p.manifest
+        );
+    }
+
+    #[test]
+    fn a_manifest_file_opens_its_folder() {
+        let d = TempDir::new("by-file");
+        std::fs::write(d.0.join("PIPES.robco"), PIPES).unwrap();
+        let p = Project::open(&d.0.join("PIPES.robco")).unwrap();
+        assert_eq!(p.root, std::fs::canonicalize(&d.0).unwrap());
+        assert!(matches!(p.manifest, Manifest::Read { .. }));
+    }
+
+    #[test]
+    fn another_file_is_refused() {
+        let d = TempDir::new("other-file");
+        std::fs::write(d.0.join("PIPES.robco"), PIPES).unwrap();
+        std::fs::write(d.0.join("notes.txt"), "x").unwrap();
+        let e = Project::open(&d.0.join("notes.txt")).unwrap_err();
+        assert!(e.contains("is not a folder or a .robco file"), "{e}");
+        // A .robco file that is not its folder's one manifest.
+        std::fs::write(d.0.join("OTHER.robco"), PIPES).unwrap();
+        let e = Project::open(&d.0.join("OTHER.robco")).unwrap_err();
+        assert!(e.contains("project: many"), "{e}");
+        assert!(Project::open(&d.0.join("gone.robco")).is_err());
+    }
+
     /// A manifest that is there but cannot be read is not reported as
     /// missing. Root reads a mode 000 file anyway, so the test checks that
     /// the file really cannot be read, which detects root without `unsafe`
@@ -272,7 +397,7 @@ mod tests {
     fn unreadable_manifest_is_not_missing() {
         use std::os::unix::fs::PermissionsExt;
         let d = TempDir::new("unreadable");
-        let m = d.0.join("robco.toml");
+        let m = d.0.join("PIPES.robco");
         std::fs::write(&m, "[project]\n").unwrap();
         std::fs::set_permissions(&m, std::fs::Permissions::from_mode(0o000)).unwrap();
         if std::fs::read(&m).is_ok() {
@@ -287,18 +412,18 @@ mod tests {
         );
     }
 
-    /// A robco.toml that is a named pipe does not hang the open.
+    /// A manifest that is a named pipe does not hang the open.
     #[cfg(unix)]
     #[test]
     fn manifest_pipe_does_not_hang() {
         use crate::document::tests::{mkfifo, within_time};
         let d = TempDir::new("manifest-fifo");
-        if !mkfifo(&d.0.join("robco.toml")) {
+        if !mkfifo(&d.0.join("PIPES.robco")) {
             return;
         }
         let root = d.0.clone();
         let p = within_time(move || Project::open(&root).map(|p| p.manifest))
-            .expect("opening a project whose robco.toml is a pipe hung")
+            .expect("opening a project whose manifest is a pipe hung")
             .unwrap();
         assert!(
             matches!(&p, Manifest::Unreadable(e) if e.contains("regular files only")),

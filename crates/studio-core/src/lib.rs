@@ -7,7 +7,7 @@
 //! `robco` command and the window both call it, and every feature lands
 //! here with a test before the window shows it. Today it holds the version
 //! [`guard`], which starts a child process that dies with Studio, and
-//! [`manifest`], which reads `robco.toml`, [`plan`], which lists the
+//! [`manifest`], which finds and reads `NAME.robco`, [`plan`], which lists the
 //! commands of a build, [`resolve`], which picks packages and tools, and
 //! [`install`], which downloads, checks and installs them into the cache,
 //! and [`serial`], which splits, sorts and judges the serial lines of a run,

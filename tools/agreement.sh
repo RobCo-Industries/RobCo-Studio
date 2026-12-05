@@ -6,7 +6,7 @@
 # RobCo-Core's rimg.py and by the C sealer must give the same bytes.
 #
 # It builds sdk/examples/tape of a Pip-OS checkout by Make, writes a
-# robco.toml from the Makefile's own variables, builds the same folder with
+# manifest NAME.robco from the Makefile's own variables, builds the same folder with
 # `robco build` from a pipos package and a compiler archive, then runs the
 # checks of RobCo-Core's STUDIO_PROJECT.md, "A project that also builds
 # with a Makefile", in their order:
@@ -17,7 +17,7 @@
 #      equal. Make's value comes from the example's Makefile and the SDK's
 #      pipos-app.mk, with nothing on the command line: ABI when the
 #      Makefile states it, else the default of the SDK's pipos/abi.h, which
-#      the script then names in a note. robco.toml gets the same value.
+#      the script then names in a note. The manifest gets the same value.
 #   3. Make ran the compiler robco build installed: the SHA-256 of the gcc
 #      program Make ran equals the one in robco build's tool folder, and
 #      the release robco build reports equals the gcc entry of the
@@ -331,7 +331,7 @@ kind=${vars[4]} subtype=${vars[5]} srcs=${vars[6]} image=${vars[7]}
 case $subtype in
     "" | 0 | game) subtype=game ;;
     1 | utility) subtype=utility ;;
-    *) die "SUBTYPE $subtype has no robco.toml value" ;;
+    *) die "SUBTYPE $subtype has no manifest value" ;;
 esac
 case "$name$title$version$icon$srcs" in
     *'"'* | *\\*) die "a Makefile value holds a quote or a back slash" ;;
@@ -351,7 +351,8 @@ make "${make_args[@]}" all >"$OUT/make.log" 2>&1 || { cat "$OUT/make.log" >&2; d
 make_tape="$OUT/make/$image"
 [ -f "$make_tape" ] || die "make wrote no $image"
 
-# The manifest, from the Makefile's values. Sources keep SRCS's order.
+# The manifest, from the Makefile's values, named after NAME. Sources keep
+# SRCS's order.
 src_list=""
 for s in $srcs; do src_list="$src_list${src_list:+, }\"$s\""; done
 mkdir -p "$OUT/project"
@@ -366,7 +367,7 @@ done
     [ -z "$icon" ] || printf 'icon = "%s"\n' "$icon"
     printf '\n[target]\nplatform = "pipos"\nabi = "%s"\n' "$abi"
     printf '\n[build]\nsources = [%s]\n' "$src_list"
-} > "$OUT/project/robco.toml"
+} > "$OUT/project/$name.robco"
 
 echo "agreement: robco build of the same folder"
 mkdir -p "$OUT/studio"

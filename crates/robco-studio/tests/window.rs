@@ -43,7 +43,7 @@ fn sample(tag: &str) -> std::io::Result<Sample> {
 fn pipes(tag: &str) -> std::io::Result<Sample> {
     let d = sample(tag)?;
     std::fs::write(
-        d.join("robco.toml"),
+        d.join("PIPES.robco"),
         "format = 1\n\n[project]\nname = \"PIPES\"\ntitle = \"Pipes\"\nversion = \"1.0.0\"\nkind = \"holotape\"\nsubtype = \"game\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.3\"\n\n[build]\nbackend = \"robco\"\nsources = [\"src/*.c\"]\n",
     )?;
     Ok(d)
@@ -167,7 +167,7 @@ fn no_widget_is_named_for_the_rail() {
 fn the_pages_control_switches_pages() {
     let mut h = harness(None);
     h.get_by_label(
-        "No project is open. Make one from a template, or open a folder that holds a robco.toml.",
+        "No project is open. Make one from a template, or open a folder that holds a .robco file.",
     );
     h.get_by_label("No files yet.");
     let sdk = h
@@ -405,7 +405,38 @@ fn find_and_replace() {
 fn a_folder_without_manifest_says_so() {
     let d = sample("nomanifest").unwrap();
     let h = harness(Some(&*d));
-    h.get_by_label("This folder has no robco.toml, so Studio cannot build it.");
+    h.get_by_label("This folder has no .robco file, so Studio cannot build it.");
+}
+
+/// A manifest given in place of its folder opens that folder.
+#[test]
+fn a_manifest_file_opens_its_project() {
+    let d = pipes("by-file").unwrap();
+    let h = harness(Some(&d.join("PIPES.robco")));
+    assert!(tree_root(&h, "PIPES").is_some());
+    assert_eq!(h.state().title(), "PIPES - RobCo Studio");
+}
+
+/// Two manifests in one folder: the banner gives the reason.
+#[test]
+fn two_manifests_are_refused_with_the_reason() {
+    let d = pipes("two-manifests").unwrap();
+    std::fs::copy(d.join("PIPES.robco"), d.join("OTHER.robco")).unwrap();
+    let h = harness(Some(&*d));
+    h.get_by_label(
+        "Studio cannot read this project: project: many: the folder holds OTHER.robco, PIPES.robco",
+    );
+}
+
+/// A manifest whose file name is not its project's name is refused.
+#[test]
+fn a_wrong_manifest_name_is_refused_with_the_reason() {
+    let d = pipes("wrong-manifest-name").unwrap();
+    std::fs::rename(d.join("PIPES.robco"), d.join("pipes.robco")).unwrap();
+    let h = harness(Some(&*d));
+    h.get_by_label(
+        "Studio cannot read this project: manifest: file: pipes.robco: the manifest of PIPES must be named PIPES.robco",
+    );
 }
 
 #[test]
@@ -954,7 +985,7 @@ fn the_tree_has_the_project_as_its_root() {
         h.query_all_by_label(n)
             .any(|x| x.accesskit_node().role() == Role::TreeItem)
     };
-    assert!(below(&h, "src") && below(&h, "robco.toml"));
+    assert!(below(&h, "src") && below(&h, "PIPES.robco"));
     // The rows hang one step in from the root.
     assert!(h.get_by_label("src").rect().top() > tree_root(&h, "PIPES").unwrap().rect().top());
     tree_root(&h, "PIPES").unwrap().click();
@@ -967,7 +998,7 @@ fn the_tree_has_the_project_as_its_root() {
             .is_expanded(),
         Some(false)
     );
-    assert!(!below(&h, "src") && !below(&h, "robco.toml"));
+    assert!(!below(&h, "src") && !below(&h, "PIPES.robco"));
     // The keys open it again, and Down moves from the root to its first row.
     tree_root(&h, "PIPES").unwrap().focus();
     h.run_steps(1);
@@ -1328,7 +1359,7 @@ fn a_chosen_folder_says_what_the_command_line_says() {
     let (mut h, _) = with_fake(Some(&*a), Some(Choice::Chosen(b.to_path_buf())));
     press_open(&mut h);
     assert_eq!(h.state().status, Studio::new(Some(&*b)).status);
-    h.get_by_label("This folder has no robco.toml, so Studio cannot build it.");
+    h.get_by_label("This folder has no .robco file, so Studio cannot build it.");
     // Not a folder: the project stays, and the line is the same.
     let file = b.join("notes.txt");
     let (mut h, _) = with_fake(Some(&*a), Some(Choice::Chosen(file.clone())));
@@ -1643,7 +1674,7 @@ fn the_empty_states_open_folder_opens_the_chooser() {
         [std::env::home_dir()]
     );
     assert!(tree_root(&h, &folder_name(&b)).is_some());
-    // The banner's button of a folder without robco.toml does the same.
+    // The banner's button of a folder without a manifest does the same.
     let c = sample("empty-open-next").unwrap();
     fake.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1656,9 +1687,10 @@ fn the_empty_states_open_folder_opens_the_chooser() {
 #[test]
 fn an_eight_character_name_stays_inside_the_tape_label() {
     let d = pipes("longname").unwrap();
-    let manifest = std::fs::read_to_string(d.join("robco.toml")).unwrap();
+    let manifest = std::fs::read_to_string(d.join("PIPES.robco")).unwrap();
+    std::fs::remove_file(d.join("PIPES.robco")).unwrap();
     std::fs::write(
-        d.join("robco.toml"),
+        d.join("LONGNAME.robco"),
         manifest.replace("name = \"PIPES\"", "name = \"LONGNAME\""),
     )
     .unwrap();
@@ -2976,7 +3008,7 @@ fn a_click_behind_the_theme_editor_says_why() {
 }
 
 /// The banner of a refused name.
-const BAD_NAME: &str = "Studio cannot read this folder's robco.toml: manifest: name: \"@NAME@\": '@' is not one of A to Z, 0 to 9, _ and -";
+const BAD_NAME: &str = "Studio cannot read this project: manifest: name: \"@NAME@\": '@' is not one of A to Z, 0 to 9, _ and -";
 
 /// The banner's text and button lie inside the editor pane and the window.
 fn banner_fits(h: &Harness<'static, Studio>, text: &str) -> Option<egui::Rect> {
@@ -3004,9 +3036,9 @@ fn banner_fits(h: &Harness<'static, Studio>, text: &str) -> Option<egui::Rect> {
 #[test]
 fn a_long_banner_wraps_and_keeps_its_button() {
     let a = pipes("bad-name").unwrap();
-    let manifest = std::fs::read_to_string(a.join("robco.toml")).unwrap();
+    let manifest = std::fs::read_to_string(a.join("PIPES.robco")).unwrap();
     std::fs::write(
-        a.join("robco.toml"),
+        a.join("PIPES.robco"),
         manifest.replace("name = \"PIPES\"", "name = \"@NAME@\""),
     )
     .unwrap();
@@ -3028,7 +3060,7 @@ fn a_long_banner_wraps_and_keeps_its_button() {
 #[test]
 fn a_short_banner_stays_on_one_line() {
     let d = sample("short-banner").unwrap();
-    let text = "This folder has no robco.toml, so Studio cannot build it.";
+    let text = "This folder has no .robco file, so Studio cannot build it.";
     let mut h = harness(Some(&*d));
     // A wide editor: Files hidden, the simulator at its least.
     h.state_mut().layout.files = false;

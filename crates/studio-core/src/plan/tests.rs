@@ -22,7 +22,7 @@ sources = [\"src/main.c\", \"src/*.c\"]
 ";
 
 const FILES: &[&str] = &[
-    "robco.toml",
+    "PIPES.robco",
     "src/game.c",
     "src/main.c",
     "src/draw.c",
@@ -844,7 +844,7 @@ fn plan_sources_with_a_leading_dash_get_dot_slash() {
         "[\"src/main.c\", \"src/*.c\"]",
         "[\"-x.c\", \"src/main.c\"]",
     ));
-    let files = ["-x.c", "src/main.c", "robco.toml"];
+    let files = ["-x.c", "src/main.c", "PIPES.robco"];
     let p = match make_with(&m, FLAGS, Host::Unix, &files) {
         Ok(p) => p,
         Err(e) => panic!("{e}"),
@@ -874,7 +874,7 @@ fn plan_sources_with_a_leading_dash_get_dot_slash() {
 #[test]
 fn plan_source_with_a_leading_dash_is_not_an_option() {
     let m = manifest(&MANIFEST.replace("[\"src/main.c\", \"src/*.c\"]", "[\"*.c\"]"));
-    let p = match make_with(&m, FLAGS, Host::Unix, &["-specs=x.c", "robco.toml"]) {
+    let p = match make_with(&m, FLAGS, Host::Unix, &["-specs=x.c", "PIPES.robco"]) {
         Ok(p) => p,
         Err(e) => panic!("{e}"),
     };
