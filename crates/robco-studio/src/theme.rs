@@ -595,6 +595,10 @@ pub mod size {
     pub const DIALOG_W: f32 = 440.0;
     /// The width of an empty state's sentence.
     pub const EMPTY_TEXT_W: f32 = 360.0;
+    /// The widest the launcher's column gets.
+    pub const LAUNCH_W: f32 = 720.0;
+    /// One row of the launcher's recent list: two lines.
+    pub const LAUNCH_ROW_H: f32 = 48.0;
     /// Files pane, default and limits.
     pub const FILES_W: f32 = 216.0;
     /// Narrowest Files pane.

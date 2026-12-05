@@ -160,6 +160,7 @@ impl Studio {
         // it until the next write the person causes.
         self.settle_change();
         self.refresh_theme();
+        self.read_recent();
         self
     }
 
@@ -255,8 +256,13 @@ impl Studio {
             .or_else(|| self.find_key(name))
     }
 
+    /// The settings folder, when Studio has one.
+    pub(super) fn settings_dir(&self) -> Option<PathBuf> {
+        self.store.as_ref().map(|s| s.dir.clone())
+    }
+
     /// Say a line about a file, once in a session.
-    fn note(&mut self, n: Note) {
+    pub(super) fn note(&mut self, n: Note) {
         if !self.said.contains(&n.text) {
             self.said.push(n.text.clone());
             self.say(n.level, n.text);

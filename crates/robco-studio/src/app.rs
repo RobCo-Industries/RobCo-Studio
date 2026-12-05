@@ -19,8 +19,10 @@ use egui::text_edit::TextEditState;
 use std::path::{Path, PathBuf};
 use studio_core::manifest::find::{EXTENSION, OLD_NAME};
 
+mod launcher;
 mod theme_pane;
 mod themes;
+pub use launcher::{NEEDS_PROJECT, RECENT_TITLE, needs_project};
 pub use theme_pane::{Leaving, Naming, ThemeEditor, ThemeQuestion, ThemeTab};
 pub use themes::ThemeFault;
 
@@ -265,6 +267,8 @@ pub struct Studio {
     /// What the chooser asks for.
     asking: Ask,
     next_project: Option<Project>,
+    /// The launcher's state: the last refusal and the recent list.
+    launch: launcher::Launcher,
 }
 
 /// Where File, Open folder stands.
@@ -456,11 +460,14 @@ impl Studio {
             choosing: Choosing::Idle,
             asking: Ask::Folder,
             next_project: None,
+            launch: launcher::Launcher::default(),
         };
-        if let Some(f) = folder {
-            match Project::open(f) {
-                Ok(p) => s.use_project(p),
-                Err(e) => s.say(Level::Error, e),
+        // A refused path shows the launcher with the refusal on it.
+        match crate::launch::View::start(folder.map(crate::launch::admit)) {
+            crate::launch::View::Project(p) => s.use_project(p),
+            crate::launch::View::Launcher { refused } => {
+                s.launch.refusal = refused;
+                s.launch.focus = true;
             }
         }
         s
@@ -505,8 +512,11 @@ impl Studio {
             Some(e) => self.say(Level::Error, e.clone()),
             None => self.say(Level::Info, format!("Opened {}.", p.root.display())),
         }
+        let root = p.root.clone();
         self.project = Some(p);
         self.editor = Editor::default();
+        self.launch.refusal = None;
+        self.remember(&root);
     }
 
     /// Show the chooser when it is due, and act on its answer.
@@ -539,15 +549,7 @@ impl Studio {
                     self.say(Level::Error, e.message());
                 }
             }
-            Choice::Chosen(f) => match Project::open(&f) {
-                Err(e) => self.say(Level::Error, e),
-                Ok(p) => {
-                    self.editor.switch_allowed = false;
-                    self.next_project = Some(p);
-                    self.editor.request_switch();
-                    self.finish_switch();
-                }
-            },
+            Choice::Chosen(f) => self.open_path(&f),
         }
     }
 
@@ -570,6 +572,9 @@ impl Studio {
     pub fn unavailable(&self, it: &menus::Item) -> Option<String> {
         if let Verdict::Refused(why) = verdict(it.command, self.front()) {
             return Some(why.to_owned());
+        }
+        if self.project.is_none() && needs_project(it.command) {
+            return Some(NEEDS_PROJECT.to_owned());
         }
         if let Command::ThemeHeld(h) = it.command {
             return Some(crate::theme::held_note(h).to_owned());
@@ -900,6 +905,9 @@ impl Studio {
     }
 
     fn visible_places(&self) -> Vec<Place> {
+        if self.project.is_none() {
+            return vec![Place::Page, Place::Status];
+        }
         let mut v = vec![Place::Toolbar];
         if self.page == Page::Project {
             if self.layout.files {
@@ -951,6 +959,10 @@ impl Studio {
         // One table decides which command acts over what is in front.
         if let Verdict::Refused(why) = verdict(c, self.front()) {
             self.say(Level::Info, why.to_owned());
+            return;
+        }
+        if self.project.is_none() && needs_project(c) {
+            self.say(Level::Info, NEEDS_PROJECT.to_owned());
             return;
         }
         // The editor keeps one sentence: pass on the last command's before
@@ -1072,7 +1084,10 @@ impl Studio {
         for c in cmds {
             self.run(ctx, c);
         }
-        if self.page == Page::Project && matches!(self.front(), Front::Nothing | Front::Question) {
+        if self.project.is_some()
+            && self.page == Page::Project
+            && matches!(self.front(), Front::Nothing | Front::Question)
+        {
             self.editor.keys(ctx);
         }
     }
@@ -1189,11 +1204,18 @@ impl Studio {
         if let Some(r) = st.menu {
             self.menu_bar(&kit, ui, r);
         }
-        self.toolbar(&kit, ui, tool);
-        let mut page_ui = kit.region(ui, page, "Page", Role::Main, p.ground, false);
-        match self.page {
-            Page::Project => self.project_page(&kit, &mut page_ui, page),
-            other => self.later_page(&kit, &mut page_ui, page, other),
+        if self.project.is_some() {
+            self.toolbar(&kit, ui, tool);
+            let mut page_ui = kit.region(ui, page, "Page", Role::Main, p.ground, false);
+            match self.page {
+                Page::Project => self.project_page(&kit, &mut page_ui, page),
+                other => self.later_page(&kit, &mut page_ui, page, other),
+            }
+        } else {
+            // The launcher takes the toolbar's room too.
+            let page = Rect::from_min_max(tool.min, page.max);
+            let mut page_ui = kit.region(ui, page, "Page", Role::Main, p.ground, false);
+            self.launcher(&kit, &mut page_ui, page);
         }
         self.status_bar(&kit, ui, status);
         // One dialog at most, the one in front, under one scrim. It is
@@ -1885,9 +1907,9 @@ impl Studio {
     fn tape_pane(&mut self, kit: &Kit<'_>, ui: &mut Ui, rect: Rect, focus: bool) {
         let p = kit.p();
         let read = self.project.as_ref().and_then(|pr| match &pr.manifest {
-            Manifest::Read { name, target, kind } => {
-                Some((name.clone(), target.needs(), kind.clone()))
-            }
+            Manifest::Read {
+                name, target, kind, ..
+            } => Some((name.clone(), target.needs(), kind.clone())),
             _ => None,
         });
         let pending = &mut self.pending;
@@ -3083,13 +3105,26 @@ mod tests {
         ctx.end_pass().textures_delta.clear();
     }
 
+    /// A window on a project of its own, in a folder removed with the
+    /// first value.
+    fn opened(tag: &str) -> (crate::store::tests::TempDir, Studio) {
+        let d = crate::store::tests::TempDir::new(tag);
+        std::fs::write(
+            d.0.join("PIPES.robco"),
+            "format = 1\n\n[project]\nname = \"PIPES\"\nversion = \"1.0.0\"\nkind = \"holotape\"\nsubtype = \"game\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.3\"\n",
+        )
+        .unwrap();
+        let s = Studio::new(Some(&d.0));
+        assert!(s.project.is_some());
+        (d, s)
+    }
+
     #[test]
     fn editor_shortcuts_work_on_every_page() {
-        let d = crate::store::tests::TempDir::new("keys");
+        let (d, mut s) = opened("keys");
         let f = d.0.join("main.c");
         std::fs::write(&f, b"old\n").unwrap();
         let ctx = egui::Context::default();
-        let mut s = Studio::new(None);
         s.open_file(&f);
         s.page = Page::Card;
         if let Some(doc) = s.editor.current_mut() {
@@ -3440,7 +3475,7 @@ mod tests {
     #[test]
     fn marks_follow_the_state_by_menu_key_and_rule() {
         let ctx = egui::Context::default();
-        let mut s = Studio::new(None);
+        let (_d, mut s) = opened("marks");
         // By the menu.
         assert!(!native(&s, Command::HighLegibility).checked);
         s.run(&ctx, Command::HighLegibility);
@@ -3471,7 +3506,7 @@ mod tests {
     #[test]
     fn a_refused_scale_keeps_its_mark_and_stays_greyed() {
         let ctx = egui::Context::default();
-        let mut s = Studio::new(None);
+        let (_d, mut s) = opened("scale");
         let z3 = native(&s, Command::SimZoom(3));
         assert!(!z3.enabled);
         s.run(&ctx, Command::SimZoom(3));

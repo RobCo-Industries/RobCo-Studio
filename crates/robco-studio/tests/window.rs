@@ -27,8 +27,20 @@ impl Drop for Sample {
     }
 }
 
-/// A sample project in a fresh folder of its own.
+/// The manifest of the sample project: SAMPLE, with no title.
+const SAMPLE_ROBCO: &str = "format = 1\n\n[project]\nname = \"SAMPLE\"\nversion = \"1.0.0\"\nkind = \"holotape\"\nsubtype = \"game\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.3\"\n";
+
+/// A sample project in a fresh folder of its own, with the manifest
+/// SAMPLE.robco, so the window opens it.
 fn sample(tag: &str) -> std::io::Result<Sample> {
+    let d = bare(tag)?;
+    std::fs::write(d.join("SAMPLE.robco"), SAMPLE_ROBCO)?;
+    Ok(d)
+}
+
+/// The sample's files in a fresh folder of its own, with no manifest:
+/// no project, so the window shows the launcher.
+fn bare(tag: &str) -> std::io::Result<Sample> {
     let d = Sample(
         std::env::temp_dir().join(format!("robco-studio-test-{tag}-{}", std::process::id())),
     );
@@ -41,7 +53,7 @@ fn sample(tag: &str) -> std::io::Result<Sample> {
 
 /// The sample project with a manifest: PIPES, for Pip-OS ABI 1.3.
 fn pipes(tag: &str) -> std::io::Result<Sample> {
-    let d = sample(tag)?;
+    let d = bare(tag)?;
     std::fs::write(
         d.join("PIPES.robco"),
         "format = 1\n\n[project]\nname = \"PIPES\"\ntitle = \"Pipes\"\nversion = \"1.0.0\"\nkind = \"holotape\"\nsubtype = \"game\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.3\"\n\n[build]\nbackend = \"robco\"\nsources = [\"src/*.c\"]\n",
@@ -136,7 +148,8 @@ fn selected_pages(h: &Harness<'static, Studio>) -> Vec<String> {
 
 #[test]
 fn the_pages_control_is_one_named_tab_list_in_the_toolbar() {
-    let h = harness(None);
+    let d = sample("pages-list").unwrap();
+    let h = harness(Some(&*d));
     let list = h
         .query_all_by_label("Pages")
         .find(|n| n.accesskit_node().role() == Role::TabList)
@@ -165,11 +178,9 @@ fn no_widget_is_named_for_the_rail() {
 
 #[test]
 fn the_pages_control_switches_pages() {
-    let mut h = harness(None);
-    h.get_by_label(
-        "No project is open. Make one from a template, or open a folder that holds a .robco file.",
-    );
-    h.get_by_label("No files yet.");
+    let d = sample("pages-switch").unwrap();
+    let mut h = harness(Some(&*d));
+    h.get_by_label("No file is open. Choose one in Files.");
     let sdk = h
         .query_all_by_label("SDK")
         .find(|n| n.accesskit_node().role() == Role::Tab)
@@ -193,7 +204,8 @@ fn the_pages_control_switches_pages() {
 
 #[test]
 fn the_arrow_keys_move_between_pages_in_one_tab_stop() {
-    let mut h = harness(None);
+    let d = sample("pages-arrows").unwrap();
+    let mut h = harness(Some(&*d));
     page_tab(&h, "Project").unwrap().focus();
     h.run_steps(2);
     h.key_press(Key::ArrowRight);
@@ -228,7 +240,8 @@ fn the_arrow_keys_move_between_pages_in_one_tab_stop() {
 
 #[test]
 fn the_selection_follows_the_view_menu_and_the_shortcuts() {
-    let mut h = harness(None);
+    let d = sample("pages-menu").unwrap();
+    let mut h = harness(Some(&*d));
     for (key, page, name) in [
         (Key::Num2, Page::Card, "Card"),
         (Key::Num3, Page::Device, "Device"),
@@ -403,9 +416,33 @@ fn find_and_replace() {
 
 #[test]
 fn a_folder_without_manifest_says_so() {
-    let d = sample("nomanifest").unwrap();
+    // At start, the launcher says why.
+    let d = bare("nomanifest").unwrap();
     let h = harness(Some(&*d));
+    h.get_by_label(&refused(&d, "This folder has no .robco file."));
+    // A project whose manifest breaks later keeps its banner.
+    let d = sample("nomanifest-later").unwrap();
+    let mut h = harness(Some(&*d));
+    broke(
+        &mut h,
+        robco_studio::project::Manifest::Missing { old: false },
+    );
     h.get_by_label("This folder has no .robco file, so Studio cannot build it.");
+}
+
+/// The launcher's line for the refused folder `d`.
+fn refused(d: &Path, sentence: &str) -> String {
+    format!("Studio did not open {}. {sentence}", d.display())
+}
+
+/// The open project's manifest breaks: it now says `m`.
+#[allow(
+    clippy::unwrap_used,
+    reason = "a test helper; a failed unwrap is a failed test"
+)]
+fn broke(h: &mut Harness<'static, Studio>, m: robco_studio::project::Manifest) {
+    h.state_mut().project.as_mut().unwrap().manifest = m;
+    h.run_steps(3);
 }
 
 /// A manifest given in place of its folder opens that folder.
@@ -423,9 +460,10 @@ fn two_manifests_are_refused_with_the_reason() {
     let d = pipes("two-manifests").unwrap();
     std::fs::copy(d.join("PIPES.robco"), d.join("OTHER.robco")).unwrap();
     let h = harness(Some(&*d));
-    h.get_by_label(
+    h.get_by_label(&refused(
+        &d,
         "Studio cannot read this project: project: many: the folder holds OTHER.robco, PIPES.robco",
-    );
+    ));
 }
 
 /// A manifest whose file name is not its project's name is refused.
@@ -434,9 +472,10 @@ fn a_wrong_manifest_name_is_refused_with_the_reason() {
     let d = pipes("wrong-manifest-name").unwrap();
     std::fs::rename(d.join("PIPES.robco"), d.join("pipes.robco")).unwrap();
     let h = harness(Some(&*d));
-    h.get_by_label(
+    h.get_by_label(&refused(
+        &d,
         "Studio cannot read this project: manifest: file: pipes.robco: the manifest of PIPES must be named PIPES.robco",
-    );
+    ));
 }
 
 #[test]
@@ -592,12 +631,17 @@ fn an_unlistable_folder_says_so_at_open() {
         eprintln!("skipped: this user can list a mode 000 folder, likely root");
         return;
     }
+    // No manifest can be read there: the launcher says why, and the
+    // status line does not say opened.
     let h = harness(Some(&d.0));
-    let (level, text) = &h.state().status;
-    assert_eq!(*level, robco_studio::kit::Level::Error);
-    assert!(text.starts_with("Studio could not read"), "{text}");
-    assert!(!text.contains("Opened"), "{text}");
-    h.get_by_label(text);
+    assert!(h.state().launcher_shown());
+    let why = h.state().refusal().unwrap().reason.sentence();
+    assert!(
+        why.starts_with("Studio cannot read this project's manifest"),
+        "{why}"
+    );
+    h.get_by_label(&refused(&d.0, &why));
+    assert!(!h.state().status.1.contains("Opened"));
 }
 
 /// With more tabs than the header holds, the active tab is drawn inside
@@ -810,7 +854,8 @@ fn settings_and_help_are_the_last_to_give_way() {
 
 #[test]
 fn the_log_filters_stand_in_the_tab_row_while_the_log_is_on() {
-    let mut h = harness(None);
+    let d = sample("the-log-filters-stand-in-the-tab-row-whi").unwrap();
+    let mut h = harness(Some(&*d));
     assert!(h.query_by_label("Filter the log").is_none());
     h.query_all_by_label("Log")
         .find(|n| n.accesskit_node().role() == Role::Tab)
@@ -863,7 +908,8 @@ fn the_new_parts_have_their_names() {
 #[test]
 fn the_zoom_menu_and_the_row_share_one_step() {
     use robco_studio::menus::Command;
-    let mut h = harness(None);
+    let d = sample("the-zoom-menu-and-the-row-share-one-step").unwrap();
+    let mut h = harness(Some(&*d));
     assert_eq!(h.state().sim_zoom, 1);
     // At the side of a 1280 px window only 1x fits: 2x from the menu
     // is refused and says why, and Larger says the same.
@@ -884,7 +930,7 @@ fn the_zoom_menu_and_the_row_share_one_step() {
             .is_some_and(|s| s.contains("2x does not fit"))
     );
     // With room for it, the menu's step is the row's step.
-    let mut h = harness_sized(None, egui::vec2(1400.0, 1200.0));
+    let mut h = harness_sized(Some(&*d), egui::vec2(1400.0, 1200.0));
     h.state_mut().layout.sim_w = 1000.0;
     h.state_mut().layout.files = false;
     h.state_mut().layout.bottom = false;
@@ -923,9 +969,15 @@ fn a_dropdown_shows_its_list_on_the_click_that_opens_it() {
 
 #[test]
 fn a_long_project_name_is_cut_and_given_in_full_on_hover() {
+    // A manifest name is short: a project goes by its folder's long name
+    // once its manifest breaks.
     let d = sample("a-long-project-name").unwrap();
     let name = folder_name(&d);
     let mut h = harness(Some(&*d));
+    broke(
+        &mut h,
+        robco_studio::project::Manifest::Missing { old: false },
+    );
     // The status bar names the project too: count before the hover.
     let before = h.query_all_by_label(&name).count();
     tree_root(&h, &name).unwrap().hover();
@@ -965,11 +1017,7 @@ fn the_window_title_follows_the_project() {
     let d = pipes("title").unwrap();
     assert_eq!(harness(Some(&*d)).state().title(), "PIPES - RobCo Studio");
     let f = sample("title-folder").unwrap();
-    let name = folder_name(&f);
-    assert_eq!(
-        harness(Some(&*f)).state().title(),
-        format!("{name} - RobCo Studio")
-    );
+    assert_eq!(harness(Some(&*f)).state().title(), "SAMPLE - RobCo Studio");
     assert_eq!(harness(None).state().title(), "RobCo Studio");
 }
 
@@ -1014,9 +1062,13 @@ fn the_tree_has_the_project_as_its_root() {
     h.key_press(Key::ArrowDown);
     h.run_steps(2);
     assert!(h.get_by_label("notes.txt").accesskit_node().is_focused());
-    // A folder without a manifest goes by its own name.
+    // A project whose manifest broke goes by its folder's name.
     let f = sample("tree-folder").unwrap();
-    let h = harness(Some(&*f));
+    let mut h = harness(Some(&*f));
+    broke(
+        &mut h,
+        robco_studio::project::Manifest::Missing { old: false },
+    );
     tree_root(&h, &folder_name(&f)).unwrap();
 }
 
@@ -1045,8 +1097,13 @@ fn the_file_menu_opens_a_project() {
 /// say they are not here yet.
 #[test]
 fn the_empty_states_jobs_act_and_say_so() {
+    // The Tape pane is empty once the manifest breaks.
     let d = sample("empty-jobs").unwrap();
     let mut h = harness(Some(&*d));
+    broke(
+        &mut h,
+        robco_studio::project::Manifest::Missing { old: false },
+    );
     let tape = h.state().place_rect(Place::Tape).unwrap();
     h.query_all_by_label("Build")
         .find(|n| n.accesskit_node().role() == Role::Button && tape.intersects(n.rect()))
@@ -1213,7 +1270,8 @@ fn the_target_is_named_with_a_comma() {
 #[test]
 fn the_log_filter_keeps_the_rows_gap() {
     use robco_studio::theme::size;
-    let mut h = harness(None);
+    let d = sample("the-log-filter-keeps-the-rows-gap").unwrap();
+    let mut h = harness(Some(&*d));
     h.state_mut().bottom_tab = robco_studio::app::BottomTab::Log;
     h.run_steps(2);
     // The node is the text inside the field's padding.
@@ -1305,7 +1363,7 @@ fn open_folder_switches_the_project() {
     let (mut h, fake) = with_fake(Some(&*a), Some(Choice::Chosen(b.to_path_buf())));
     assert_eq!(h.state().title(), "PIPES - RobCo Studio");
     press_open(&mut h);
-    let name = folder_name(&b);
+    let name = "SAMPLE";
     assert_eq!(
         fake.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1316,7 +1374,7 @@ fn open_folder_switches_the_project() {
             .map(Path::to_path_buf)]
     );
     assert_eq!(h.state().title(), format!("{name} - RobCo Studio"));
-    assert!(tree_root(&h, &name).is_some());
+    assert!(tree_root(&h, name).is_some());
     assert!(tree_root(&h, "PIPES").is_none());
     assert_eq!(h.state().status, Studio::new(Some(&*b)).status);
 }
@@ -1354,17 +1412,33 @@ fn cancel_in_the_chooser_changes_nothing() {
 #[test]
 fn a_chosen_folder_says_what_the_command_line_says() {
     let a = pipes("chooser-msg-from").unwrap();
-    // No manifest: the same status line and the same banner.
-    let b = sample("chooser-msg-bare").unwrap();
+    // No manifest: the project stays, and the line says why, as the
+    // launcher does at start.
+    let b = bare("chooser-msg-bare").unwrap();
     let (mut h, _) = with_fake(Some(&*a), Some(Choice::Chosen(b.to_path_buf())));
     press_open(&mut h);
-    assert_eq!(h.state().status, Studio::new(Some(&*b)).status);
-    h.get_by_label("This folder has no .robco file, so Studio cannot build it.");
-    // Not a folder: the project stays, and the line is the same.
+    let why = Studio::new(Some(&*b)).refusal().unwrap().reason.sentence();
+    assert_eq!(
+        h.state().status,
+        (
+            robco_studio::kit::Level::Error,
+            format!("Studio did not open that folder. {why}")
+        )
+    );
+    assert_eq!(h.state().title(), "PIPES - RobCo Studio");
+    // Not a folder: the same.
     let file = b.join("notes.txt");
     let (mut h, _) = with_fake(Some(&*a), Some(Choice::Chosen(file.clone())));
     press_open(&mut h);
-    assert_eq!(h.state().status, Studio::new(Some(&file)).status);
+    let why = Studio::new(Some(&file))
+        .refusal()
+        .unwrap()
+        .reason
+        .sentence();
+    assert_eq!(
+        h.state().status.1,
+        format!("Studio did not open that folder. {why}")
+    );
     assert_eq!(h.state().status.0, robco_studio::kit::Level::Error);
     assert_eq!(h.state().title(), "PIPES - RobCo Studio");
 }
@@ -1385,11 +1459,11 @@ fn edits_are_asked_about_before_the_switch() {
             .next()
             .is_some()
     );
-    assert!(tree_root(&h, &folder_name(&a)).is_some(), "no switch yet");
+    assert!(tree_root(&h, "SAMPLE").is_some(), "no switch yet");
     h.get_by_label("Cancel").click();
     h.run_steps(3);
     assert!(
-        tree_root(&h, &folder_name(&a)).is_some(),
+        tree_root(&h, "SAMPLE").is_some(),
         "Cancel keeps the project"
     );
     assert_eq!(h.state().editor.docs.len(), 1);
@@ -1444,7 +1518,7 @@ fn the_menu_opens_the_chooser_as_the_shortcut_does() {
             .len(),
         1
     );
-    assert!(tree_root(&h, &folder_name(&b)).is_some());
+    assert!(tree_root(&h, "SAMPLE").is_some());
 }
 
 #[test]
@@ -1503,7 +1577,7 @@ fn cancel_on_the_second_question_keeps_both_edits_in_a_switch() {
     h.run_steps(3);
     h.get_by_label("Cancel").click();
     h.run_steps(3);
-    assert!(tree_root(&h, &folder_name(&a)).is_some());
+    assert!(tree_root(&h, "SAMPLE").is_some());
     let docs = &h.state().editor.docs;
     assert_eq!(docs.len(), 2, "no document dropped");
     assert!(
@@ -1549,20 +1623,12 @@ fn an_open_chooser_takes_no_click() {
 }
 
 #[test]
-fn a_project_opened_as_dot_has_an_absolute_root() {
+fn a_folder_opened_as_dot_is_refused_as_given() {
     // The tests run in the crate's folder; "." is that folder, read only.
-    let here = std::fs::canonicalize(".").unwrap();
-    let (mut h, fake) = with_fake(Some(Path::new(".")), Some(Choice::Cancelled));
-    let root = h.state().project.as_ref().unwrap().root.clone();
-    assert_eq!(root, here);
-    assert_eq!(h.state().title(), "robco-studio - RobCo Studio");
-    press_open(&mut h);
-    assert_eq!(
-        fake.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .starts,
-        [here.parent().map(Path::to_path_buf)]
-    );
+    // It holds no manifest, so the launcher shows "." as it was given.
+    let (h, _) = with_fake(Some(Path::new(".")), Some(Choice::Cancelled));
+    assert!(h.state().launcher_shown());
+    h.get_by_label(&refused(Path::new("."), "This folder has no .robco file."));
 }
 
 /// The Simulator menu's scale items, each with its reason when it is not
@@ -1592,7 +1658,8 @@ fn scale_items(h: &mut Harness<'static, Studio>) -> Option<Vec<Option<String>>> 
 
 #[test]
 fn the_scale_items_follow_the_panes_room() {
-    let mut h = harness(None);
+    let d = sample("the-scale-items-follow-the-panes-room").unwrap();
+    let mut h = harness(Some(&*d));
     let at_720 = scale_items(&mut h).unwrap();
     assert_eq!(at_720[0], None);
     assert!(
@@ -1605,7 +1672,7 @@ fn the_scale_items_follow_the_panes_room() {
             .as_deref()
             .is_some_and(|s| s.contains("3x does not fit"))
     );
-    let mut h = harness_sized(None, egui::vec2(1400.0, 1200.0));
+    let mut h = harness_sized(Some(&*d), egui::vec2(1400.0, 1200.0));
     h.state_mut().layout.sim_w = 1000.0;
     h.state_mut().layout.files = false;
     h.state_mut().layout.bottom = false;
@@ -1628,7 +1695,8 @@ fn the_scale_items_follow_the_panes_room() {
 fn the_scale_items_follow_a_resize_on_another_page() {
     use robco_studio::app::Page;
     use robco_studio::menus::Command;
-    let mut h = harness(None);
+    let d = sample("the-scale-items-follow-a-resize-on-anoth").unwrap();
+    let mut h = harness(Some(&*d));
     h.state_mut().layout.sim_w = 1000.0;
     h.state_mut().layout.files = false;
     h.state_mut().layout.bottom = false;
@@ -1662,7 +1730,7 @@ fn the_scale_items_follow_a_resize_on_another_page() {
 fn the_empty_states_open_folder_opens_the_chooser() {
     let b = sample("empty-open-to").unwrap();
     let (mut h, fake) = with_fake(None, Some(Choice::Chosen(b.to_path_buf())));
-    h.query_all_by_label("Open folder")
+    h.query_all_by_label("Open a folder")
         .find(|n| n.accesskit_node().role() == Role::Button)
         .unwrap()
         .click();
@@ -1673,15 +1741,19 @@ fn the_empty_states_open_folder_opens_the_chooser() {
             .starts,
         [std::env::home_dir()]
     );
-    assert!(tree_root(&h, &folder_name(&b)).is_some());
-    // The banner's button of a folder without a manifest does the same.
-    let c = sample("empty-open-next").unwrap();
+    assert!(tree_root(&h, "SAMPLE").is_some());
+    // The banner's button of a project whose manifest broke does the same.
+    broke(
+        &mut h,
+        robco_studio::project::Manifest::Missing { old: false },
+    );
+    let c = pipes("empty-open-next").unwrap();
     fake.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .answer = Some(Choice::Chosen(c.to_path_buf()));
     h.get_by_label("Open another folder").click();
     h.run_steps(3);
-    assert!(tree_root(&h, &folder_name(&c)).is_some());
+    assert!(tree_root(&h, "PIPES").is_some());
 }
 
 #[test]
@@ -1715,7 +1787,12 @@ const FLAT: usize = 5;
 /// that ships at place `theme`, with reduce motion `reduce`. No GPU here:
 /// the pass does not draw, but every rule around it holds.
 fn themed(theme: usize, reduce: bool) -> Harness<'static, Studio> {
-    let mut s = Studio::new(None);
+    themed_on(None, theme, reduce)
+}
+
+/// A window on `folder` as [`themed`] makes it.
+fn themed_on(folder: Option<&Path>, theme: usize, reduce: bool) -> Harness<'static, Studio> {
+    let mut s = Studio::new(folder);
     s.choose_screen(
         robco_studio::screen::Adapter::Hardware,
         Some(reduce),
@@ -1825,13 +1902,14 @@ fn a_click_on_the_curve_lands_where_it_is_drawn() {
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
     // Where the tab is laid out: the tree follows the curve, so read it
     // with no curve.
-    let tab = themed(FLAT, false)
+    let d = pipes("curve-click").unwrap();
+    let tab = themed_on(Some(&*d), FLAT, false)
         .query_all_by_label("Card")
         .find(|n| n.accesskit_node().role() == Role::Tab)
         .unwrap()
         .rect();
     let click = |theme: usize| {
-        let mut h = themed(theme, false);
+        let mut h = themed_on(Some(&*d), theme, false);
         // egui grows a hit area by 5 points, which hides a small miss.
         h.ctx
             .all_styles_mut(|s| s.interaction.interact_radius = 0.0);
@@ -2346,14 +2424,20 @@ fn held_tooltip(h: &mut Harness<'static, Studio>, error: &str, note: &str) {
 fn a_start_error_keeps_the_line_over_the_screen_note() {
     use robco_studio::kit::Level;
     use robco_studio::screen::Adapter;
-    let gone = std::env::temp_dir().join(format!("robco-studio-test-gone-{}", std::process::id()));
-    let error = Studio::new(Some(&gone)).status;
-    assert_eq!(error.0, Level::Error);
+    // A refused path is no error at start: it shows on the launcher.
+    // An error said at start stands for one.
+    let error = (Level::Error, "A start error.".to_owned());
     for (adapter, reduce, word) in [
         (Adapter::Software, false, "Theme: Green, shown without it."),
         (Adapter::Hardware, true, "Theme: Green, shown still."),
     ] {
-        let mut h = started(&gone, adapter, reduce);
+        let mut s = Studio::new(None);
+        s.say(error.0, error.1.clone());
+        s.choose_screen(adapter, Some(reduce), None);
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 720.0))
+            .build_ui_state(|ui, s: &mut Studio| s.ui(ui), s);
+        h.run_steps(2);
         assert_eq!(h.state().status, error);
         let note = h.state().held().expect("the screen note is held").clone();
         assert_eq!(note.0, Level::Info);
@@ -2380,8 +2464,8 @@ fn a_good_start_shows_the_screen_note() {
 #[test]
 fn a_plain_message_replaces_an_error_once_it_was_read() {
     use robco_studio::kit::Level;
-    let gone = std::env::temp_dir().join(format!("robco-studio-test-gone2-{}", std::process::id()));
-    let mut h = harness(Some(&gone));
+    let mut h = harness(None);
+    h.state_mut().say(Level::Error, "A start error.".to_owned());
     h.run_steps(2);
     let error = h.state().status.clone();
     h.state_mut().say(Level::Info, "Plain.".to_owned());
@@ -2987,7 +3071,7 @@ fn a_click_behind_the_theme_editor_says_why() {
     use robco_studio::app::ThemeTab;
     let mut h = theme_editor(ThemeTab::Colour, false);
     let page = h.state().page;
-    let card = h.get_by_label("Card").rect();
+    let card = h.get_by_label("Open a folder").rect();
     for pressed in [true, false] {
         h.event(Event::PointerMoved(card.center()));
         h.event(Event::PointerButton {
@@ -3000,6 +3084,7 @@ fn a_click_behind_the_theme_editor_says_why() {
     }
     h.run_steps(1);
     assert_eq!(h.state().page, page);
+    assert!(!h.state().choosing());
     assert_eq!(h.state().status.1, robco_studio::app::ADJUSTING);
     assert_eq!(h.state().front(), Front::Theme);
     h.key_press(Key::Escape);
@@ -3035,15 +3120,18 @@ fn banner_fits(h: &Harness<'static, Studio>, text: &str) -> Option<egui::Rect> {
 
 #[test]
 fn a_long_banner_wraps_and_keeps_its_button() {
+    // A refused manifest is refused at open: the banner shows when the
+    // manifest of an open project breaks.
     let a = pipes("bad-name").unwrap();
-    let manifest = std::fs::read_to_string(a.join("PIPES.robco")).unwrap();
-    std::fs::write(
-        a.join("PIPES.robco"),
-        manifest.replace("name = \"PIPES\"", "name = \"@NAME@\""),
-    )
-    .unwrap();
     let b = sample("bad-name-next").unwrap();
     let (mut h, _fake) = with_fake(Some(&*a), Some(Choice::Chosen(b.to_path_buf())));
+    let why = BAD_NAME
+        .strip_prefix("Studio cannot read this project: ")
+        .unwrap();
+    broke(
+        &mut h,
+        robco_studio::project::Manifest::Refused(why.to_owned()),
+    );
     banner_fits(&h, BAD_NAME).unwrap();
     // The narrowest editor the layout allows.
     h.state_mut().layout.files = true;
@@ -3054,7 +3142,7 @@ fn a_long_banner_wraps_and_keeps_its_button() {
     assert!(pane.width() <= 200.0, "the editor is {pane:?}");
     h.get_by_label("Open another folder").click();
     h.run_steps(3);
-    assert!(tree_root(&h, &folder_name(&b)).is_some());
+    assert!(tree_root(&h, "SAMPLE").is_some());
 }
 
 #[test]
@@ -3062,6 +3150,10 @@ fn a_short_banner_stays_on_one_line() {
     let d = sample("short-banner").unwrap();
     let text = "This folder has no .robco file, so Studio cannot build it.";
     let mut h = harness(Some(&*d));
+    broke(
+        &mut h,
+        robco_studio::project::Manifest::Missing { old: false },
+    );
     // A wide editor: Files hidden, the simulator at its least.
     h.state_mut().layout.files = false;
     h.state_mut().layout.sim_w = 0.0;
@@ -3086,8 +3178,11 @@ const OLD_NAME: &str = "This folder has no .robco file, so Studio cannot build i
 #[test]
 fn a_folder_with_the_old_name_says_to_rename_it() {
     let d = sample("old-name").unwrap();
-    std::fs::write(d.join("robco.toml"), "format = 1\n").unwrap();
     let mut h = harness(Some(&*d));
+    broke(
+        &mut h,
+        robco_studio::project::Manifest::Missing { old: true },
+    );
     banner_fits(&h, OLD_NAME).unwrap();
     // The narrowest editor the layout allows.
     h.state_mut().layout.files = true;
@@ -3100,9 +3195,331 @@ fn a_folder_with_the_old_name_says_to_rename_it() {
 
 #[test]
 fn a_folder_named_robco_toml_gets_no_hint() {
-    let d = sample("old-name-dir").unwrap();
+    let d = bare("old-name-dir").unwrap();
     std::fs::create_dir(d.join("robco.toml")).unwrap();
     let h = harness(Some(&*d));
-    h.get_by_label("This folder has no .robco file, so Studio cannot build it.");
-    assert!(h.query_by_label(OLD_NAME).is_none());
+    h.get_by_label(&refused(&d, "This folder has no .robco file."));
+    assert!(h.query_all_by_label(OLD_NAME).next().is_none());
+}
+
+// The launcher.
+
+/// A settings folder of its own, removed when the test ends.
+#[allow(
+    clippy::unwrap_used,
+    reason = "a test helper; a failed unwrap is a failed test"
+)]
+fn settings(tag: &str) -> Sample {
+    let d = Sample(std::env::temp_dir().join(format!(
+        "robco-studio-test-settings-{tag}-{}",
+        std::process::id()
+    )));
+    let _ = std::fs::remove_dir_all(&*d);
+    std::fs::create_dir_all(&*d).unwrap();
+    d
+}
+
+/// A window on `folder` with the settings folder `dir`, whose chooser
+/// answers `answer`.
+fn launch(
+    folder: Option<&Path>,
+    dir: &Path,
+    answer: Option<Choice>,
+) -> (Harness<'static, Studio>, Fake) {
+    let fake = Fake::default();
+    fake.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .answer = answer;
+    let studio = Studio::new(folder)
+        .with_settings(dir.to_path_buf())
+        .with_chooser(Box::new(FakeChooser(fake.clone())));
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 720.0))
+        .build_ui_state(|ui, s: &mut Studio| s.ui(ui), studio);
+    h.run_steps(3);
+    (h, fake)
+}
+
+/// The paths `recent.toml` of `dir` lists, newest first.
+fn listed(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("recent.toml"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.strip_prefix("path = "))
+        .map(|p| p.trim_matches('"').to_owned())
+        .collect()
+}
+
+#[allow(
+    clippy::unwrap_used,
+    reason = "a test helper; a failed unwrap is a failed test"
+)]
+fn root(d: &Path) -> String {
+    std::fs::canonicalize(d)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+const PROJECT_PANES: [&str; 6] = [
+    "Toolbar",
+    "Files",
+    "Editor",
+    "Simulator",
+    "Tape",
+    "Bottom pane",
+];
+
+fn shows_launcher(h: &Harness<'static, Studio>) -> bool {
+    h.query_all_by_label(robco_studio::app::RECENT_TITLE)
+        .next()
+        .is_some()
+}
+
+fn no_project_panes(h: &Harness<'static, Studio>) {
+    for name in PROJECT_PANES {
+        assert!(
+            h.query_all_by_label(name)
+                .all(|n| n.accesskit_node().role() == Role::MenuItem),
+            "{name}"
+        );
+    }
+    assert!(page_tab(h, "Project").is_none());
+    assert!(
+        h.query_by_label("Build")
+            .is_none_or(|n| n.accesskit_node().role() != Role::Button)
+    );
+}
+
+#[test]
+fn a_start_with_no_path_shows_the_launcher() {
+    let s = settings("launch-none");
+    let (h, _) = launch(None, &s, None);
+    assert!(h.state().launcher_shown());
+    assert!(shows_launcher(&h));
+    no_project_panes(&h);
+    h.get_by_label("Projects you open are listed here.");
+    h.get_by_label("Open a folder");
+    h.get_by_label("New project");
+    h.get_by_label("Menu bar");
+    h.get_by_label("Status bar");
+}
+
+#[test]
+fn a_start_on_a_project_shows_it_and_no_launcher() {
+    let d = pipes("launch-ok").unwrap();
+    let s = settings("launch-ok");
+    let (h, _) = launch(Some(&*d), &s, None);
+    assert!(!h.state().launcher_shown());
+    assert!(!shows_launcher(&h));
+    h.get_by_label("Files");
+    assert_eq!(listed(&s), [root(&d)]);
+}
+
+#[test]
+fn a_start_on_a_folder_that_is_no_project_shows_why() {
+    let d = bare("launch-bare").unwrap();
+    let s = settings("launch-bare");
+    let (h, _) = launch(Some(&*d), &s, None);
+    assert!(h.state().launcher_shown());
+    let text = format!(
+        "Studio did not open {}. This folder has no .robco file.",
+        d.display()
+    );
+    h.get_by_label(&text);
+    no_project_panes(&h);
+    assert!(listed(&s).is_empty());
+}
+
+#[test]
+fn open_a_folder_from_the_launcher() {
+    let d = pipes("launch-open").unwrap();
+    let s = settings("launch-open");
+    let (mut h, _) = launch(None, &s, Some(Choice::Chosen(d.to_path_buf())));
+    h.get_by_label("Open a folder").click();
+    h.run_steps(4);
+    assert!(!h.state().launcher_shown());
+    assert_eq!(h.state().title(), "PIPES - RobCo Studio");
+    assert_eq!(listed(&s), [root(&d)]);
+}
+
+#[test]
+fn a_refused_folder_keeps_the_launcher() {
+    let d = bare("launch-refused").unwrap();
+    let s = settings("launch-refused");
+    let (mut h, _) = launch(None, &s, Some(Choice::Chosen(d.to_path_buf())));
+    press_open(&mut h);
+    h.run_steps(2);
+    assert!(h.state().launcher_shown());
+    h.get_by_label(&format!(
+        "Studio did not open {}. This folder has no .robco file.",
+        d.display()
+    ));
+    assert!(listed(&s).is_empty());
+    h.get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.state().refusal().is_none());
+}
+
+#[test]
+fn a_refused_folder_keeps_the_open_project() {
+    let a = pipes("launch-keep").unwrap();
+    let b = bare("launch-keep-bare").unwrap();
+    let s = settings("launch-keep");
+    let (mut h, _) = launch(Some(&*a), &s, Some(Choice::Chosen(b.to_path_buf())));
+    press_open(&mut h);
+    assert!(!h.state().launcher_shown());
+    assert_eq!(h.state().title(), "PIPES - RobCo Studio");
+    assert_eq!(
+        h.state().status,
+        (
+            robco_studio::kit::Level::Error,
+            "Studio did not open that folder. This folder has no .robco file.".to_owned()
+        )
+    );
+    assert_eq!(listed(&s), [root(&a)]);
+}
+
+/// A settings folder whose list holds `paths`, newest first.
+#[allow(
+    clippy::unwrap_used,
+    reason = "a test helper; a failed unwrap is a failed test"
+)]
+fn list_of(tag: &str, paths: &[&Path]) -> Sample {
+    let s = settings(tag);
+    let mut r = robco_studio::recent::Recent::default();
+    for (i, p) in paths.iter().rev().enumerate() {
+        r.opened(p, i as u64).unwrap();
+    }
+    r.write(&s).unwrap();
+    s
+}
+
+#[test]
+fn a_recent_row_opens_its_project_on_a_click_and_on_enter() {
+    let d = pipes("launch-row").unwrap();
+    let path = std::fs::canonicalize(&*d).unwrap();
+    let s = list_of("launch-row", &[&path]);
+    let (mut h, _) = launch(None, &s, None);
+    h.get_by_label("PIPES, Pipes").click();
+    h.run_steps(3);
+    assert!(!h.state().launcher_shown());
+    // Enter, from the first focus.
+    let (mut h, _) = launch(None, &s, None);
+    assert!(h.get_by_label("PIPES, Pipes").accesskit_node().is_focused());
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(!h.state().launcher_shown());
+}
+
+#[test]
+fn a_gone_folder_is_dimmed_and_can_be_removed() {
+    let d = pipes("launch-gone").unwrap();
+    let gone = std::env::temp_dir().join(format!("robco-studio-test-gone-{}", std::process::id()));
+    let path = std::fs::canonicalize(&*d).unwrap();
+    let s = list_of("launch-gone", &[&gone, &path]);
+    let (mut h, _) = launch(None, &s, None);
+    let name = folder_name(&gone);
+    let row = h.get_by_label(&name);
+    assert_eq!(
+        row.accesskit_node().description(),
+        Some("There is no such folder.".to_owned())
+    );
+    row.click();
+    h.run_steps(3);
+    assert!(h.state().launcher_shown(), "a refused row does not open");
+    h.get_by_label("Remove from the list").click();
+    h.run_steps(3);
+    assert!(h.query_by_label(&name).is_none());
+    assert_eq!(listed(&s), [path.to_string_lossy().into_owned()]);
+}
+
+#[test]
+fn a_template_folder_is_refused_with_the_template_sentence() {
+    let d = bare("launch-template").unwrap();
+    std::fs::write(
+        d.join("template.robco"),
+        "format = 1\n\n[project]\nname = \"{{name}}\"\nversion = \"1.0.0\"\nkind = \"holotape\"\nsubtype = \"game\"\n\n[target]\nplatform = \"pipos\"\nabi = \"1.3\"\n",
+    )
+    .unwrap();
+    let s = settings("launch-template");
+    let (h, _) = launch(Some(&*d), &s, None);
+    h.get_by_label(&format!(
+        "Studio did not open {}. This folder is a template. Make a project from it.",
+        d.display()
+    ));
+}
+
+#[test]
+fn the_launcher_keeps_apart_at_the_smallest_window() {
+    let d = pipes("launch-small").unwrap();
+    let path = std::fs::canonicalize(&*d).unwrap();
+    let long = std::env::temp_dir().join(format!(
+        "robco-studio-test-{}-{}",
+        "a-very-long-folder-name-that-goes-on-".repeat(8),
+        std::process::id()
+    ));
+    let s = list_of("launch-small", &[&path, &long]);
+    let (h, _) = launch(None, &s, None);
+    let pane = h.state().place_rect(Place::Page).unwrap();
+    let open = h.get_by_label("Open a folder").rect();
+    let new = h.get_by_label("New project").rect();
+    assert!(pane.contains_rect(open), "{pane:?} {open:?}");
+    assert!(open.max.x <= new.min.x, "{open:?} {new:?}");
+    let rows = [
+        h.get_by_label("PIPES, Pipes").rect(),
+        h.get_by_label(&folder_name(&long)).rect(),
+    ];
+    for r in rows {
+        assert!(pane.contains_rect(r), "{pane:?} {r:?}");
+    }
+    assert!(rows[0].max.y <= rows[1].min.y);
+    assert!(rows[1].max.y <= open.min.y, "{rows:?} {open:?}");
+    let remove = h.get_by_label("Remove from the list").rect();
+    assert!(rows[1].contains_rect(remove), "{remove:?}");
+    let status = h.state().place_rect(Place::Status).unwrap();
+    assert!(open.max.y <= status.min.y);
+}
+
+#[test]
+fn tab_walks_the_launcher_in_reading_order() {
+    let d = pipes("launch-tab").unwrap();
+    let path = std::fs::canonicalize(&*d).unwrap();
+    let gone =
+        std::env::temp_dir().join(format!("robco-studio-test-tab-gone-{}", std::process::id()));
+    let s = list_of("launch-tab", &[&path, &gone]);
+    let (mut h, _) = launch(None, &s, None);
+    let gone = folder_name(&gone);
+    let focused = |h: &Harness<'static, Studio>, n: &str| {
+        h.query_all_by_label(n)
+            .any(|x| x.accesskit_node().is_focused())
+    };
+    assert!(
+        focused(&h, "PIPES, Pipes"),
+        "the first row has the first focus"
+    );
+    for n in [
+        gone.as_str(),
+        "Remove from the list",
+        "Open a folder",
+        "New project",
+    ] {
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        assert!(focused(&h, n), "{n}");
+    }
+    // An empty list gives the first focus to Open a folder.
+    let s = settings("launch-tab-empty");
+    let (h, _) = launch(None, &s, None);
+    assert!(focused(&h, "Open a folder"));
+}
+
+#[test]
+fn a_command_that_needs_a_project_waits_on_the_launcher() {
+    let s = settings("launch-menu");
+    let (mut h, _) = launch(None, &s, None);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Num2);
+    h.run_steps(2);
+    assert!(h.state().launcher_shown());
+    assert_eq!(h.state().status.1, robco_studio::app::NEEDS_PROJECT);
 }
