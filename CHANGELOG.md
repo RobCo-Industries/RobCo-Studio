@@ -41,6 +41,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 - `robco-studio` shows a launcher when no project is open: the recent projects, Open a folder, and why the last path was refused. Only a folder with a valid manifest opens as a project. A refused folder keeps an open project and says why on the status line.
 - Studio keeps the list of recent projects in `recent.toml` in the settings folder. A row whose folder is no project is dimmed, and a person can remove it from the list.
+- File, Close project, Cmd or Ctrl+Shift+W, closes the project and shows the launcher. It asks about unsaved documents first, as a switch does.
+- File, Open recent lists the recent projects with their paths and opens one as a launcher row does. Clear the list empties it. The macOS menu bar shows the same submenu.
+- A long Windows drive path shows without its `\\?\` prefix on the screen. `recent.toml` keeps the path as it is.
 
 ### Changed
 

@@ -9,7 +9,7 @@ use super::{Studio, page_area};
 use crate::art::Icon;
 use crate::kit::{Button, ButtonKind, Kit, Level};
 use crate::launch::{self, Refusal};
-use crate::menus::Command;
+use crate::menus::{Command, NOT_BUILT};
 use crate::project::{Manifest, Project};
 use crate::recent::{self, Recent};
 use crate::store::Note;
@@ -21,8 +21,6 @@ use std::sync::mpsc::Receiver;
 
 /// The line of an empty recent list.
 pub const NONE_YET: &str = "Projects you open are listed here.";
-/// Why New project does not act yet.
-pub const NOT_BUILT: &str = "Not built yet";
 /// The button of a refused row.
 pub const REMOVE: &str = "Remove from the list";
 /// The button that starts the folder chooser.
@@ -44,7 +42,7 @@ pub fn refused_line(r: &Refusal) -> String {
 pub fn refusal_text(r: &Refusal) -> String {
     format!(
         "Studio did not open {}. {}",
-        r.path.display(),
+        launch::shown_path(&r.path),
         r.reason.sentence()
     )
 }
@@ -54,7 +52,8 @@ pub fn needs_project(c: Command) -> bool {
     use Command as C;
     matches!(
         c,
-        C::Save
+        C::CloseProject
+            | C::Save
             | C::SaveAll
             | C::CloseTab
             | C::OpenInEditor
@@ -168,7 +167,7 @@ impl LaunchRow {
         {
             return t.clone();
         }
-        let (t, _) = middle_cut(&self.path.display().to_string(), max_w, width);
+        let (t, _) = middle_cut(&launch::shown_path(&self.path), max_w, width);
         self.cut = Some((key, t.clone()));
         t
     }
@@ -189,8 +188,9 @@ pub(super) struct Launcher {
     inbox: Option<Receiver<(PathBuf, Verdict)>>,
     /// The paths the judge's thread was asked about.
     asked: Vec<PathBuf>,
-    /// Give focus to the first row, or to Open a folder, next frame.
-    pub focus: bool,
+    /// Give focus to the first row, or to Open a folder, for this many
+    /// frames.
+    pub focus: u8,
     /// The project open at start went to the top of the list, and the
     /// first frame writes the list.
     due: bool,
@@ -299,7 +299,11 @@ fn now() -> u64 {
 /// `text` cut in the middle with an ellipsis so that `width` of it is at
 /// most `max_w`. True when it was cut. It measures about the log of the
 /// length plus one times, never once per character.
-fn middle_cut(text: &str, max_w: f32, mut width: impl FnMut(&str) -> f32) -> (String, bool) {
+pub(crate) fn middle_cut(
+    text: &str,
+    max_w: f32,
+    mut width: impl FnMut(&str) -> f32,
+) -> (String, bool) {
     if width(text) <= max_w {
         return (text.to_owned(), false);
     }
@@ -393,15 +397,26 @@ impl Studio {
     /// the launcher, or goes to the status line while a project is open.
     pub(super) fn open_path(&mut self, path: &Path) {
         match launch::admit(path) {
-            Ok(p) => {
-                self.editor.switch_allowed = false;
-                self.next_project = Some(p);
-                self.editor.request_switch();
-                self.finish_switch();
-            }
+            Ok(p) => self.switch_to(super::Next::Open(Box::new(p))),
             Err(r) if self.project.is_some() => self.say(Level::Error, refused_line(&r)),
             Err(r) => self.launch.refusal = Some(r),
         }
+    }
+
+    /// Open the entry at place `i` of the recent list, as its row on the
+    /// launcher does. An entry that is no longer listed does nothing.
+    pub(super) fn open_recent(&mut self, i: usize) {
+        if let Some(e) = self.launch.recent.entries().get(i) {
+            let p = PathBuf::from(&e.path);
+            self.open_path(&p);
+        }
+    }
+
+    /// Empty the recent list and write it, by the rule of a held settings
+    /// folder.
+    pub(super) fn clear_recent(&mut self) {
+        self.launch.recent.clear();
+        self.write_recent();
     }
 
     /// Every recent row has its verdict.
@@ -424,8 +439,7 @@ impl Studio {
         }
         let area = page_area(page);
         self.places.push((super::Place::Page, area));
-        let focus = std::mem::take(&mut self.launch.focus)
-            || self.focus_request == Some(super::Place::Page);
+        let focus = self.launch.focus > 0 || self.focus_request == Some(super::Place::Page);
         let w = area.width().clamp(0.0, size::LAUNCH_W);
         let col = Rect::from_min_max(
             egui::pos2(area.center().x - w / 2.0, area.top()),
@@ -510,6 +524,7 @@ impl Studio {
         if o.clicked() || dismiss || remove.is_some() || open.is_some() {
             ui.ctx().request_repaint();
         }
+        self.launch.focus = self.launch.focus.saturating_sub(1);
         if focus {
             first.as_ref().unwrap_or(&o).request_focus();
         }
@@ -536,7 +551,7 @@ fn recent_row(kit: &Kit<'_>, ui: &mut Ui, row: &mut LaunchRow) -> (bool, bool, e
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, size::LAUNCH_ROW_H), Sense::hover());
     let ok = matches!(row.judged, Some(Ok(_)));
-    let shown = row.path.display().to_string();
+    let shown = launch::shown_path(&row.path);
     let folder = row
         .path
         .file_name()

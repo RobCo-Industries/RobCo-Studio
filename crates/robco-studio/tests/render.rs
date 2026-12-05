@@ -1320,6 +1320,23 @@ fn render_the_launcher() {
     );
     let mut h = launcher(&settings, &[&a, &gone, &b], None);
     shot(&mut h, &dir, "launcher-rows.png").unwrap();
+    // File open with its Open recent submenu.
+    {
+        use egui_kittest::kittest::NodeT;
+        h.query_all_by_label("File")
+            .find(|n| n.accesskit_node().role() == egui::accesskit::Role::MenuItem)
+            .unwrap()
+            .click();
+        h.run_steps(2);
+        let sub = h
+            .query_all_by_label(robco_studio::menus::OPEN_RECENT)
+            .find(|n| n.accesskit_node().role() == egui::accesskit::Role::MenuItem)
+            .unwrap()
+            .rect();
+        h.hover_at(sub.center());
+        h.run_steps(3);
+        shot(&mut h, &dir, "menu-file-recent.png").unwrap();
+    }
     let bare = sample("launch-bare").unwrap();
     std::fs::remove_file(bare.join("PIPES.robco")).unwrap();
     let mut h = launcher(&settings, &[&a, &gone, &b], Some(&bare));

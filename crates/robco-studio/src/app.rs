@@ -22,6 +22,7 @@ use studio_core::manifest::find::{EXTENSION, OLD_NAME};
 mod launcher;
 mod theme_pane;
 mod themes;
+pub(crate) use launcher::middle_cut;
 pub use launcher::{CHECKING, Judge, NEEDS_PROJECT, RECENT_TITLE, needs_project};
 pub use theme_pane::{Leaving, Naming, ThemeEditor, ThemeQuestion, ThemeTab};
 pub use themes::ThemeFault;
@@ -266,7 +267,9 @@ pub struct Studio {
     choosing: Choosing,
     /// What the chooser asks for.
     asking: Ask,
-    next_project: Option<Project>,
+    /// What waits for the questions about unsaved documents: another
+    /// project, or the launcher.
+    next_project: Option<Next>,
     /// The launcher's state: the last refusal and the recent list.
     launch: launcher::Launcher,
 }
@@ -467,7 +470,7 @@ impl Studio {
             crate::launch::View::Project(p) => s.use_project(p),
             crate::launch::View::Launcher { refused } => {
                 s.launch.refusal = refused;
-                s.launch.focus = true;
+                s.launch.focus = 1;
             }
         }
         s
@@ -510,7 +513,10 @@ impl Studio {
         // tree tells it, not reported as opened.
         match &p.error {
             Some(e) => self.say(Level::Error, e.clone()),
-            None => self.say(Level::Info, format!("Opened {}.", p.root.display())),
+            None => self.say(
+                Level::Info,
+                format!("Opened {}.", crate::launch::shown_path(&p.root)),
+            ),
         }
         let root = p.root.clone();
         self.project = Some(p);
@@ -556,14 +562,41 @@ impl Studio {
     /// Open the project that waits once every question is answered, or
     /// drop it when one was cancelled.
     fn finish_switch(&mut self) {
-        let Some(p) = self.next_project.take() else {
+        let Some(next) = self.next_project.take() else {
             return;
         };
         if self.editor.switch_allowed {
-            self.use_project(p);
+            match next {
+                Next::Open(p) => self.use_project(*p),
+                Next::Close => self.close_project(),
+            }
         } else if self.editor.switching {
-            self.next_project = Some(p);
+            self.next_project = Some(next);
         }
+    }
+
+    /// Leave for `next`, after the questions about unsaved documents.
+    fn switch_to(&mut self, next: Next) {
+        self.editor.switch_allowed = false;
+        self.next_project = Some(next);
+        self.editor.request_switch();
+        self.finish_switch();
+    }
+
+    /// Close the project and show the launcher as at a start: no
+    /// refusal, the project on top of the recent list, focus on the
+    /// first row.
+    fn close_project(&mut self) {
+        let Some(p) = self.project.take() else {
+            return;
+        };
+        self.editor = Editor::default();
+        self.launch.refusal = None;
+        // Two frames: a menu that closes in the first takes the focus
+        // with it.
+        self.launch.focus = 2;
+        self.say(Level::Info, READY.to_owned());
+        self.remember(&p.root);
     }
 
     /// Why the menu item `it` cannot act now, or None. The scale items
@@ -576,8 +609,10 @@ impl Studio {
         if self.project.is_none() && needs_project(it.command) {
             return Some(NEEDS_PROJECT.to_owned());
         }
-        if let Command::ThemeHeld(h) = it.command {
-            return Some(crate::theme::held_note(h).to_owned());
+        match it.command {
+            Command::ThemeHeld(h) => return Some(crate::theme::held_note(h).to_owned()),
+            Command::NoRecent => return Some(menus::NO_RECENT.to_owned()),
+            _ => {}
         }
         match it.command {
             Command::SimZoom(z) => zoom_unavailable(z, self.sim_room),
@@ -686,11 +721,17 @@ impl Studio {
     /// The menus, with the rows of View, Theme made from the themes now.
     pub fn menus(&self) -> Vec<menus::Menu> {
         let held = self.shown().held;
-        menus::menus_with(menus::theme_items(
-            &self.themes,
-            self.changed.as_ref(),
-            &held,
-        ))
+        let recent: Vec<&str> = self
+            .launch
+            .recent
+            .entries()
+            .iter()
+            .map(|e| e.path.as_str())
+            .collect();
+        menus::menus_with(
+            menus::theme_items(&self.themes, self.changed.as_ref(), &held),
+            menus::recent_items(&recent),
+        )
     }
 
     /// Change the theme in use by `edit`. A change makes it a changed
@@ -982,6 +1023,9 @@ impl Studio {
                 }
                 None => self.say(Level::Error, themes::ThemeFault::NoFolder.message()),
             },
+            Command::CloseProject => self.switch_to(Next::Close),
+            Command::OpenRecent(i) => self.open_recent(usize::from(i)),
+            Command::ClearRecent => self.clear_recent(),
             Command::Save => self.editor.save(),
             Command::SaveAll => self.editor.save_all(),
             Command::CloseTab => {
@@ -1065,6 +1109,12 @@ impl Studio {
                 Command::SaveAll,
             );
             k(Modifiers::COMMAND, Key::S, Command::Save);
+            // Cmd+Shift+W first: Cmd+W would also match it.
+            k(
+                Modifiers::COMMAND | Modifiers::SHIFT,
+                Key::W,
+                Command::CloseProject,
+            );
             k(Modifiers::COMMAND, Key::W, Command::CloseTab);
             k(Modifiers::COMMAND, Key::J, Command::ToggleBottom);
             k(
@@ -1409,7 +1459,7 @@ impl Studio {
         if it.separator {
             ui.separator();
         }
-        if let Command::ThemeHeld(_) = it.command {
+        if let Command::ThemeHeld(_) | Command::NoRecent = it.command {
             kit.menu_note(ui, &it.text, size::MENU_POPUP_W);
             return;
         }
@@ -2176,7 +2226,6 @@ impl Studio {
             )),
             _ => None,
         };
-        let no_project = self.project.is_none();
         let editor = &mut self.editor;
         let mut open_folder = false;
         kit.pane(ui, rect, Place::Editor.name(), !has_docs, fr, |ui, r| {
@@ -2185,18 +2234,25 @@ impl Studio {
             }
             let mut body = r.content;
             if let Some((level, text)) = &banner {
-                let mut b = ui.new_child(UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
+                let mut b = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(body)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
                 let other = Button::quiet("Open another folder");
-                open_folder |= kit.banner(&mut b, *level, text, Some(other)).is_some_and(|r| r.clicked());
+                open_folder |= kit
+                    .banner(&mut b, *level, text, Some(other))
+                    .is_some_and(|r| r.clicked());
                 body.min.y = b.min_rect().bottom() + size::UNIT * 2.0;
             }
-            if no_project {
-                let new = Button::quiet("New project").kind(ButtonKind::Filled).icon(Icon::Add).unavailable(menus::LATER);
-                let open = Button::quiet("Open folder").icon(Icon::Folder);
-                let r = kit.empty_state(ui, body, Icon::Tape, "No project is open. Make one from a template, or open a folder that holds a .robco file.", &[new, open]);
-                open_folder |= r.get(1).is_some_and(|r| r.clicked());
-            } else if !has_docs {
-                kit.empty_state(ui, body, Icon::File, "No file is open. Choose one in Files.", &[]);
+            if !has_docs {
+                kit.empty_state(
+                    ui,
+                    body,
+                    Icon::File,
+                    "No file is open. Choose one in Files.",
+                    &[],
+                );
             } else {
                 editor.body(kit, ui, body);
             }
@@ -2468,6 +2524,15 @@ fn rank(l: Level) -> u8 {
     }
 }
 
+/// What a switch leads to once every question is answered.
+#[derive(Debug)]
+enum Next {
+    /// This project opens.
+    Open(Box<Project>),
+    /// The project closes and the launcher shows.
+    Close,
+}
+
 /// What is in front of the window: see [`Studio::front`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Front {
@@ -2529,7 +2594,10 @@ pub fn verdict(c: Command, front: Front) -> Verdict {
         | C::ThemeHeld(_)
         | C::HighLegibility => Part::Theme,
         C::NewProject
-        | C::OpenRecent
+        | C::OpenRecent(_)
+        | C::NoRecent
+        | C::ClearRecent
+        | C::CloseProject
         | C::Save
         | C::SaveAll
         | C::CloseTab
