@@ -6,7 +6,7 @@ use eframe::egui::{self, Event, Key, Modifiers, accesskit::Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use robco_studio::Studio;
-use robco_studio::app::{Front, Page, Place};
+use robco_studio::app::{CHECKING, Front, Judge, Page, Place};
 use std::path::{Path, PathBuf};
 
 const MAIN_C: &str = "#include <pipos/pip.h>\n\nint pip_main(void)\n{\n\treturn 0;\n}\n";
@@ -3226,18 +3226,82 @@ fn launch(
     dir: &Path,
     answer: Option<Choice>,
 ) -> (Harness<'static, Studio>, Fake) {
+    let (mut h, fake) = launch_judged(folder, dir, answer, Judge::default());
+    settle_rows(&mut h);
+    (h, fake)
+}
+
+/// A window as [`launch`] makes it, whose recent rows `judge` judges. It
+/// does not wait for the verdicts.
+fn launch_judged(
+    folder: Option<&Path>,
+    dir: &Path,
+    answer: Option<Choice>,
+    judge: Judge,
+) -> (Harness<'static, Studio>, Fake) {
     let fake = Fake::default();
     fake.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .answer = answer;
     let studio = Studio::new(folder)
         .with_settings(dir.to_path_buf())
-        .with_chooser(Box::new(FakeChooser(fake.clone())));
+        .with_chooser(Box::new(FakeChooser(fake.clone())))
+        .with_judge(judge);
     let mut h = Harness::builder()
         .with_size(egui::vec2(1280.0, 720.0))
         .build_ui_state(|ui, s: &mut Studio| s.ui(ui), studio);
     h.run_steps(3);
     (h, fake)
+}
+
+/// Step frames until every recent row has its verdict, with a bound.
+fn settle_rows(h: &mut Harness<'static, Studio>) {
+    step_until(h, |h| h.state().recent_settled());
+}
+
+/// Step frames until `done`, with a bound. Panics past the bound.
+fn step_until(h: &mut Harness<'static, Studio>, done: impl Fn(&Harness<'static, Studio>) -> bool) {
+    for _ in 0..20_000 {
+        h.step();
+        if done(h) {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert!(done(h), "the verdicts did not come");
+    // Two more frames draw what came.
+    h.run_steps(2);
+}
+
+/// A judge that holds each path until the test lets it go.
+#[derive(Clone, Default)]
+struct Gate(std::sync::Arc<(std::sync::Mutex<Vec<PathBuf>>, std::sync::Condvar)>);
+
+impl Gate {
+    /// Let the judge give its verdict on `p`.
+    fn release(&self, p: &Path) {
+        let (m, c) = &*self.0;
+        m.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(p.to_path_buf());
+        c.notify_all();
+    }
+
+    /// The judge: the real one, once the path is let go.
+    fn judge(&self) -> Judge {
+        let g = self.clone();
+        Judge(std::sync::Arc::new(move |p: &Path| {
+            let (m, c) = &*g.0;
+            let mut out = m.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            while !out.iter().any(|x| x == p) {
+                out = c
+                    .wait(out)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            drop(out);
+            robco_studio::launch::admit(p)
+        }))
+    }
 }
 
 /// The paths `recent.toml` of `dir` lists, newest first.
@@ -3522,4 +3586,74 @@ fn a_command_that_needs_a_project_waits_on_the_launcher() {
     h.run_steps(2);
     assert!(h.state().launcher_shown());
     assert_eq!(h.state().status.1, robco_studio::app::NEEDS_PROJECT);
+}
+
+#[test]
+fn a_row_with_no_verdict_says_checking_and_does_not_open() {
+    let d = pipes("launch-check").unwrap();
+    let path = std::fs::canonicalize(&*d).unwrap();
+    let s = list_of("launch-check", &[&path]);
+    let gate = Gate::default();
+    let (mut h, _) = launch_judged(None, &s, None, gate.judge());
+    let name = format!("{}, {CHECKING}", folder_name(&path));
+    h.get_by_label(&name).click();
+    h.run_steps(3);
+    assert!(
+        h.state().launcher_shown(),
+        "a row being checked does not open"
+    );
+    assert!(h.get_by_label(&name).accesskit_node().is_focused());
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().launcher_shown());
+    // The verdict comes later and turns the row into its final form.
+    gate.release(&path);
+    step_until(&mut h, |h| h.query_by_label("PIPES, Pipes").is_some());
+    assert!(h.query_by_label(&name).is_none());
+    h.get_by_label("PIPES, Pipes").click();
+    h.run_steps(3);
+    assert!(!h.state().launcher_shown());
+}
+
+#[test]
+fn open_a_folder_works_while_the_judge_is_held() {
+    let d = pipes("launch-held").unwrap();
+    let held = std::env::temp_dir().join(format!("robco-studio-test-held-{}", std::process::id()));
+    let s = list_of("launch-held", &[&held]);
+    let gate = Gate::default();
+    let (mut h, _) = launch_judged(
+        None,
+        &s,
+        Some(Choice::Chosen(d.to_path_buf())),
+        gate.judge(),
+    );
+    h.get_by_label("Open a folder").click();
+    h.run_steps(4);
+    assert!(!h.state().launcher_shown());
+    assert_eq!(h.state().title(), "PIPES - RobCo Studio");
+    gate.release(&held);
+}
+
+#[test]
+fn a_removed_entrys_late_verdict_changes_nothing() {
+    let d = pipes("launch-late").unwrap();
+    let path = std::fs::canonicalize(&*d).unwrap();
+    let gone = std::env::temp_dir().join(format!("robco-studio-test-late-{}", std::process::id()));
+    let s = list_of("launch-late", &[&gone, &path]);
+    let gate = Gate::default();
+    let (mut h, _) = launch_judged(None, &s, None, gate.judge());
+    let checking = format!("{}, {CHECKING}", folder_name(&gone));
+    let row = h.get_by_label(&checking).rect();
+    h.query_all_by_label("Remove from the list")
+        .find(|b| row.contains_rect(b.rect()))
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    assert!(h.query_by_label(&checking).is_none());
+    gate.release(&gone);
+    gate.release(&path);
+    step_until(&mut h, |h| h.query_by_label("PIPES, Pipes").is_some());
+    assert!(h.query_by_label(&checking).is_none());
+    assert!(h.query_by_label(&folder_name(&gone)).is_none());
+    assert_eq!(listed(&s), [path.to_string_lossy().into_owned()]);
 }

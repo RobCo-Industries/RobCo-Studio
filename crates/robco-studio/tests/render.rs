@@ -12,7 +12,7 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use robco_studio::Studio;
-use robco_studio::app::Page;
+use robco_studio::app::{Judge, Page};
 use robco_studio::art::{Art, Icon, Mark};
 use robco_studio::project::Manifest;
 use std::path::{Path, PathBuf};
@@ -1246,6 +1246,30 @@ fn a_click_on_the_last_shown_row_picks_it_under_arcade() {
     reason = "a test helper; a failed unwrap is a failed test"
 )]
 fn launcher(settings: &Path, listed: &[&Path], start: Option<&Path>) -> Harness<'static, Studio> {
+    let mut h = launcher_judged(settings, listed, start, Judge::default());
+    for _ in 0..20_000 {
+        if h.state().recent_settled() {
+            break;
+        }
+        h.step();
+        std::thread::yield_now();
+    }
+    assert!(h.state().recent_settled(), "the verdicts did not come");
+    h.run_steps(2);
+    h
+}
+
+/// The same window, whose recent rows `judge` judges. It does not wait.
+#[allow(
+    clippy::unwrap_used,
+    reason = "a test helper; a failed unwrap is a failed test"
+)]
+fn launcher_judged(
+    settings: &Path,
+    listed: &[&Path],
+    start: Option<&Path>,
+    judge: Judge,
+) -> Harness<'static, Studio> {
     let _ = std::fs::remove_dir_all(settings);
     std::fs::create_dir_all(settings).unwrap();
     let mut r = robco_studio::recent::Recent::default();
@@ -1253,7 +1277,9 @@ fn launcher(settings: &Path, listed: &[&Path], start: Option<&Path>) -> Harness<
         r.opened(p, i as u64).unwrap();
     }
     r.write(settings).unwrap();
-    let studio = Studio::new(start).with_settings(settings.to_path_buf());
+    let studio = Studio::new(start)
+        .with_settings(settings.to_path_buf())
+        .with_judge(judge);
     let mut h = Harness::builder()
         .with_size(egui::vec2(1280.0, 720.0))
         .wgpu()
@@ -1305,4 +1331,15 @@ fn render_the_launcher() {
     ));
     let mut h = launcher(&settings, &[&a, &long, &gone], None);
     shot(&mut h, &dir, "launcher-small.png").unwrap();
+    // A judge that never answers: every row says Checking. Its thread
+    // ends when the sender goes at the end of the test.
+    let (hold, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let judge = Judge(std::sync::Arc::new(move |p: &Path| {
+        let _ = wait.lock().map(|w| w.recv());
+        robco_studio::launch::admit(p)
+    }));
+    let mut h = launcher_judged(&settings, &[&a, &gone, &b], None, judge);
+    shot(&mut h, &dir, "launcher-checking.png").unwrap();
+    drop(hold);
 }

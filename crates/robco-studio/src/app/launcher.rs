@@ -10,12 +10,14 @@ use crate::art::Icon;
 use crate::kit::{Button, ButtonKind, Kit, Level};
 use crate::launch::{self, Refusal};
 use crate::menus::Command;
-use crate::project::Manifest;
+use crate::project::{Manifest, Project};
 use crate::recent::{self, Recent};
 use crate::store::Note;
 use crate::theme::{Type, size, stroke};
 use eframe::egui::{self, CornerRadius, Rect, Sense, Ui, UiBuilder, WidgetInfo, accesskit::Role};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 
 /// The line of an empty recent list.
 pub const NONE_YET: &str = "Projects you open are listed here.";
@@ -99,13 +101,51 @@ pub fn needs_project(c: Command) -> bool {
     )
 }
 
-/// One row of the recent list, judged when the list last changed.
+/// The quiet word of a row whose verdict has not come yet.
+pub const CHECKING: &str = "Checking";
+
+/// The function that judges a path of the recent list. The window holds
+/// the real [`launch::admit`] by default; a test gives one it controls.
+#[derive(Clone)]
+pub struct Judge(pub Arc<JudgeFn>);
+
+/// What a judge does: admit a path or refuse it.
+pub type JudgeFn = dyn Fn(&Path) -> Result<Project, Refusal> + Send + Sync;
+
+impl Default for Judge {
+    fn default() -> Self {
+        Judge(Arc::new(launch::admit))
+    }
+}
+
+impl std::fmt::Debug for Judge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Judge")
+    }
+}
+
+/// The verdict on one row: the project's name and title, or the sentence
+/// of its refusal.
+type Verdict = Result<(String, String), String>;
+
+/// What a project or a refusal shows on its row.
+fn verdict(admitted: Result<Project, Refusal>) -> Verdict {
+    match admitted {
+        Ok(p) => Ok(match &p.manifest {
+            Manifest::Read { name, title, .. } => (name.clone(), title.clone()),
+            _ => (p.name(), String::new()),
+        }),
+        Err(r) => Err(r.reason.sentence()),
+    }
+}
+
+/// One row of the recent list.
 #[derive(Debug, Clone)]
 pub(super) struct LaunchRow {
     /// The project's root folder.
     path: PathBuf,
-    /// The project's name and title, or the sentence of its refusal.
-    judged: Result<(String, String), String>,
+    /// The verdict, or None while the judge is at work.
+    judged: Option<Verdict>,
 }
 
 /// The state of the launcher, kept beside the window's.
@@ -115,11 +155,109 @@ pub(super) struct Launcher {
     pub refusal: Option<Refusal>,
     /// The list of recent projects.
     pub recent: Recent,
-    /// The rows, judged once; None asks for a new judgement.
-    rows: Option<Vec<LaunchRow>>,
+    /// The rows, in the order of the list.
+    rows: Vec<LaunchRow>,
+    /// The judge of the recent rows.
+    pub judge: Judge,
+    /// The verdicts that come from the judge's thread.
+    inbox: Option<Receiver<(PathBuf, Verdict)>>,
+    /// The paths the judge's thread was asked about.
+    asked: Vec<PathBuf>,
     /// Give focus to the first row, or to Open a folder, next frame.
     pub focus: bool,
 }
+
+impl Launcher {
+    /// Follow the list: keep the verdicts that still hold, take the
+    /// verdicts that came, and ask a new thread about the new entries.
+    /// Never waits. True while some verdict is still out.
+    fn sync(&mut self, ctx: &egui::Context) -> bool {
+        let paths: Vec<PathBuf> = self
+            .recent
+            .entries()
+            .iter()
+            .map(|e| PathBuf::from(&e.path))
+            .collect();
+        if paths.iter().ne(self.rows.iter().map(|r| &r.path)) {
+            let mut old = std::mem::take(&mut self.rows);
+            self.rows = paths
+                .into_iter()
+                .map(|path| {
+                    let judged = old
+                        .iter_mut()
+                        .find(|r| r.path == path)
+                        .and_then(|r| r.judged.take());
+                    LaunchRow { path, judged }
+                })
+                .collect();
+        }
+        if let Some(rx) = &self.inbox {
+            while let Ok((path, v)) = rx.try_recv() {
+                // A verdict for an entry that left the list is dropped.
+                if let Some(r) = self
+                    .rows
+                    .iter_mut()
+                    .find(|r| r.path == path && r.judged.is_none())
+                {
+                    r.judged = Some(v);
+                }
+            }
+        }
+        let open: Vec<PathBuf> = self
+            .rows
+            .iter()
+            .filter(|r| r.judged.is_none())
+            .map(|r| r.path.clone())
+            .collect();
+        if open.is_empty() {
+            self.inbox = None;
+            self.asked.clear();
+            return false;
+        }
+        if open.iter().any(|p| !self.asked.contains(p)) {
+            self.start(open, ctx);
+        }
+        true
+    }
+
+    /// Ask one new thread to judge `paths` in order. The old thread, if
+    /// any, ends by itself once its channel is gone.
+    fn start(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let judge = self.judge.0.clone();
+        let ctx = ctx.clone();
+        let job = paths.clone();
+        let spawned = std::thread::Builder::new()
+            .name("recent-judge".to_owned())
+            .spawn(move || {
+                for p in job {
+                    let v = verdict(judge(&p));
+                    if tx.send((p, v)).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
+            });
+        if spawned.is_err() {
+            for r in self.rows.iter_mut().filter(|r| r.judged.is_none()) {
+                r.judged = Some(Err(COULD_NOT_CHECK.to_owned()));
+            }
+            self.inbox = None;
+            self.asked.clear();
+            return;
+        }
+        self.inbox = Some(rx);
+        self.asked = paths;
+    }
+
+    /// Every row has its verdict.
+    pub fn settled(&self) -> bool {
+        self.rows.iter().all(|r| r.judged.is_some())
+    }
+}
+
+/// The reason of a row when no thread could judge it.
+const COULD_NOT_CHECK: &str = "Studio could not check this folder.";
 
 /// The seconds since 1970 now.
 fn now() -> u64 {
@@ -181,7 +319,6 @@ impl Studio {
             self.note(n);
         }
         self.launch.recent = r;
-        self.launch.rows = None;
         if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
             self.remember(&root);
         }
@@ -191,7 +328,6 @@ impl Studio {
     /// the top of the list and writes the list.
     pub(super) fn remember(&mut self, root: &Path) {
         if self.launch.recent.opened(root, now()).is_ok() {
-            self.launch.rows = None;
             self.write_recent();
         }
     }
@@ -224,35 +360,24 @@ impl Studio {
         }
     }
 
-    /// Judge each row of the list, when it changed.
-    fn judge_rows(&mut self) {
-        if self.launch.rows.is_some() {
-            return;
-        }
-        let rows = self
-            .launch
-            .recent
-            .entries()
-            .iter()
-            .map(|e| {
-                let path = PathBuf::from(&e.path);
-                let judged = match launch::admit(&path) {
-                    Ok(p) => Ok(match &p.manifest {
-                        Manifest::Read { name, title, .. } => (name.clone(), title.clone()),
-                        _ => (p.name(), String::new()),
-                    }),
-                    Err(r) => Err(r.reason.sentence()),
-                };
-                LaunchRow { path, judged }
-            })
-            .collect();
-        self.launch.rows = Some(rows);
+    /// Every recent row has its verdict.
+    pub fn recent_settled(&self) -> bool {
+        self.launch.settled()
+    }
+
+    /// The same window, judging the recent rows with `judge`.
+    pub fn with_judge(mut self, judge: Judge) -> Self {
+        self.launch.judge = judge;
+        self
     }
 
     /// Draw the launcher on `page`: the refusal, the recent list, then
     /// Open a folder and New project.
     pub(super) fn launcher(&mut self, kit: &Kit<'_>, ui: &mut Ui, page: Rect) {
-        self.judge_rows();
+        if self.launch.sync(ui.ctx()) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
         let area = page_area(page);
         self.places.push((super::Place::Page, area));
         let focus = std::mem::take(&mut self.launch.focus)
@@ -284,7 +409,7 @@ impl Studio {
             egui::pos2(col.left(), top),
             egui::pos2(col.right(), (buttons.top() - size::STEP_12).max(top)),
         );
-        let rows = self.launch.rows.clone().unwrap_or_default();
+        let rows = self.launch.rows.clone();
         let mut open = None;
         let mut remove = None;
         let mut first: Option<egui::Response> = None;
@@ -344,7 +469,6 @@ impl Studio {
         }
         if let Some(p) = remove {
             self.launch.recent.remove(&p);
-            self.launch.rows = None;
             self.write_recent();
         }
         if let Some(p) = open {
@@ -355,29 +479,32 @@ impl Studio {
 
 /// One row of the recent list: the name and title, or the reason it is
 /// refused, over the path. A refused row is dim, does not open, and has
-/// its Remove button. Gives open, remove, and the row's response.
+/// its Remove button. A row still being checked shows its folder name and
+/// the quiet word Checking, does not open, and can be removed too. Gives
+/// open, remove, and the row's response.
 fn recent_row(kit: &Kit<'_>, ui: &mut Ui, row: &LaunchRow) -> (bool, bool, egui::Response) {
     let p = kit.p();
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, size::LAUNCH_ROW_H), Sense::hover());
-    let ok = row.judged.is_ok();
+    let ok = matches!(row.judged, Some(Ok(_)));
     let shown = row.path.display().to_string();
     let folder = row
         .path
         .file_name()
         .map_or_else(|| shown.clone(), |n| n.to_string_lossy().into_owned());
     let name = match &row.judged {
-        Ok((n, t)) if t.is_empty() => n.clone(),
-        Ok((n, t)) => format!("{n}, {t}"),
-        Err(_) => folder.clone(),
+        Some(Ok((n, t))) if t.is_empty() => n.clone(),
+        Some(Ok((n, t))) => format!("{n}, {t}"),
+        Some(Err(_)) => folder.clone(),
+        None => format!("{folder}, {CHECKING}"),
     };
-    // The Remove button of a refused row stands at its right.
+    // The Remove button of a row that does not open stands at its right.
     let mut text_right = rect.right() - size::UNIT * 2.0;
     let mut removed = false;
     let id = ui.scope_id().with(("recent", &shown));
     let resp = ui.interact(rect, id, Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::ListItem, ok, &name));
-    if let Err(why) = &row.judged {
+    if let Some(Err(why)) = &row.judged {
         let why = why.clone();
         ui.ctx()
             .accesskit_node_builder(id, |n| n.set_description(why));
@@ -410,12 +537,17 @@ fn recent_row(kit: &Kit<'_>, ui: &mut Ui, row: &LaunchRow) -> (bool, bool, egui:
     let (fg, sub) = if ok { (p.text, p.dim) } else { (p.dim, p.dim) };
     let line1 = rect.top() + size::LAUNCH_ROW_H / 4.0;
     let line2 = rect.top() + size::LAUNCH_ROW_H * 3.0 / 4.0;
-    let (g, _) = kit.fit(&painter, &name, Type::BodyBold, fg, max_w);
+    let title = match &row.judged {
+        Some(Err(_)) | None => folder.as_str(),
+        Some(Ok(_)) => name.as_str(),
+    };
+    let (g, _) = kit.fit(&painter, title, Type::BodyBold, fg, max_w);
     let name_w = g.size().x;
     painter.galley(egui::pos2(x, line1 - g.size().y / 2.0), g, fg);
     let second = match &row.judged {
-        Ok(_) => None,
-        Err(why) => Some(why.as_str()),
+        Some(Ok(_)) => None,
+        Some(Err(why)) => Some(why.as_str()),
+        None => Some(CHECKING),
     };
     if let Some(s) = second {
         let sx = x + name_w + size::UNIT * 2.0;

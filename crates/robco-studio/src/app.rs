@@ -22,7 +22,7 @@ use studio_core::manifest::find::{EXTENSION, OLD_NAME};
 mod launcher;
 mod theme_pane;
 mod themes;
-pub use launcher::{NEEDS_PROJECT, RECENT_TITLE, needs_project};
+pub use launcher::{CHECKING, Judge, NEEDS_PROJECT, RECENT_TITLE, needs_project};
 pub use theme_pane::{Leaving, Naming, ThemeEditor, ThemeQuestion, ThemeTab};
 pub use themes::ThemeFault;
 
