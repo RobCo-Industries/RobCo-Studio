@@ -287,7 +287,7 @@ fn fault_kind(message: &str) -> &'static str {
 
 /// Parse TOML text with the size checked already. The error is the line
 /// and the kind of fault.
-fn parse(bytes: &[u8]) -> Result<Table, String> {
+pub fn parse(bytes: &[u8]) -> Result<Table, String> {
     let text = std::str::from_utf8(bytes)
         .map_err(|e| format!("line {}, not UTF-8", line_of(bytes, e.valid_up_to())))?;
     text.parse::<Table>().map_err(|e| {
