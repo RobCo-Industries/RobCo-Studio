@@ -19,6 +19,7 @@ pub mod chooser;
 pub mod document;
 pub mod editor;
 pub mod kit;
+pub mod launch;
 pub mod menus;
 #[cfg(target_os = "macos")]
 pub mod native_menu;

@@ -74,6 +74,8 @@ pub struct Project {
     pub root: PathBuf,
     /// Its manifest.
     pub manifest: Manifest,
+    /// The one `.robco` entry the lookup found, whatever it reads as.
+    pub manifest_path: Option<PathBuf>,
     open: BTreeSet<PathBuf>,
     /// The rows as last read.
     pub rows: Vec<Row>,
@@ -99,14 +101,56 @@ fn absolute(p: &Path) -> PathBuf {
         .unwrap_or_else(|_| p.to_owned())
 }
 
+/// Why a path opens no project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenError {
+    /// The path names nothing, or the system does not let Studio look.
+    /// Holds the system's reason when it is not a plain "not found".
+    NotFound(Option<String>),
+    /// A file whose name does not end in `.robco`, or no folder and no file.
+    NotFolderOrManifest,
+    /// A `.robco` file that is not the manifest of its folder.
+    NotItsManifest,
+    /// The folder of a `.robco` file has no one manifest.
+    NotOne(FindError),
+}
+
+impl OpenError {
+    /// The message `Project::open` gives, with `path` in it.
+    fn message(&self, path: &Path) -> String {
+        match self {
+            OpenError::NotFound(_) | OpenError::NotFolderOrManifest => format!(
+                "{} is not a folder or a .robco file. No project is open.",
+                path.display()
+            ),
+            OpenError::NotItsManifest => format!(
+                "{} is not the manifest of its folder. No project is open.",
+                path.display()
+            ),
+            OpenError::NotOne(e) => format!(
+                "{} is not the one manifest of its folder: {e}. No project is open.",
+                path.display()
+            ),
+        }
+    }
+}
+
 /// Read the manifest of the folder `root`, found by the core's lookup.
-fn read_manifest(root: &Path) -> Manifest {
+/// Also gives the path of the one `.robco` entry, when there is one.
+fn read_manifest(root: &Path) -> (Manifest, Option<PathBuf>) {
     let path = match find::find(root) {
         Ok(p) => p,
-        Err(FindError::None { old }) => return Manifest::Missing { old },
-        Err(FindError::Read { reason, .. }) => return Manifest::Unreadable(reason),
-        Err(e) => return Manifest::Refused(e.to_string()),
+        Err(FindError::None { old }) => return (Manifest::Missing { old }, None),
+        Err(FindError::Read { reason, .. }) => return (Manifest::Unreadable(reason), None),
+        Err(e) => return (Manifest::Refused(e.to_string()), None),
     };
+    let m = read_found(&path);
+    (m, Some(path))
+}
+
+/// Read the manifest at `path`, the one the lookup found.
+fn read_found(path: &Path) -> Manifest {
+    let path = path.to_owned();
     match crate::document::read_regular(&path, crate::document::MAX_FILE) {
         Err(_)
             if std::fs::metadata(&path)
@@ -149,9 +193,21 @@ impl Project {
     /// one manifest of the folder that holds it. The root is kept as an
     /// absolute path, so `.` or `my-project` has a name and a parent.
     pub fn open(path: &Path) -> Result<Project, String> {
-        let root = if path.is_dir() {
+        Project::try_open(path).map_err(|e| e.message(path))
+    }
+
+    /// `open`, with a typed reason when no project opens.
+    pub fn try_open(path: &Path) -> Result<Project, OpenError> {
+        let meta = match std::fs::metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(OpenError::NotFound(None));
+            }
+            Err(e) => return Err(OpenError::NotFound(Some(e.kind().to_string()))),
+        };
+        let root = if meta.is_dir() {
             absolute(path)
-        } else if path.is_file()
+        } else if meta.is_file()
             && let Some(name) = path.file_name()
             && find::has_extension(name)
         {
@@ -162,30 +218,18 @@ impl Project {
             let root = absolute(parent);
             match find::find(&root) {
                 Ok(found) if found.file_name() == Some(name) => root,
-                Ok(_) => {
-                    return Err(format!(
-                        "{} is not the manifest of its folder. No project is open.",
-                        path.display()
-                    ));
-                }
-                Err(e) => {
-                    return Err(format!(
-                        "{} is not the one manifest of its folder: {e}. No project is open.",
-                        path.display()
-                    ));
-                }
+                Ok(_) => return Err(OpenError::NotItsManifest),
+                Err(e) => return Err(OpenError::NotOne(e)),
             }
         } else {
-            return Err(format!(
-                "{} is not a folder or a .robco file. No project is open.",
-                path.display()
-            ));
+            return Err(OpenError::NotFolderOrManifest);
         };
         let root = &root;
-        let manifest = read_manifest(root);
+        let (manifest, manifest_path) = read_manifest(root);
         let mut p = Project {
             root: root.to_owned(),
             manifest,
+            manifest_path,
             open: BTreeSet::new(),
             rows: Vec::new(),
             selected: None,
