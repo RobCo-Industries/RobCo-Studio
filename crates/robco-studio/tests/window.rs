@@ -4147,6 +4147,9 @@ const TEMPLATES_JSON: &str = r#"{
 
 /// The row the fixture's template shows in the dialog.
 const TEMPLATE_ROW: &str = "holotape-c, Holotape in C";
+/// What the dialog says with no templates package.
+const NO_TEMPLATES_TEXT: &str =
+    "No templates package is installed. This command installs one, then check again:";
 
 /// Writes a `templates` package into `cache` as an install leaves it:
 /// `packages/templates/0.1.0/` with its files, `sdk.json` that lists them
@@ -4717,4 +4720,85 @@ fn a_long_error_stays_above_the_buttons_inside_the_dialog() {
         assert!(dialog.contains_rect(row), "{height}: {row:?} in {dialog:?}");
         assert!(window.contains_rect(dialog), "{height}: {dialog:?}");
     }
+}
+
+/// The visible label `label` stands above the control `control` of role
+/// `role`, and names it for a screen reader, which keeps its own name.
+#[allow(
+    clippy::expect_used,
+    reason = "a test helper; a failed expect is a failed test"
+)]
+fn labelled(h: &Harness<'static, Studio>, label: &str, control: &str, role: Role) {
+    let l = h
+        .query_all(
+            egui_kittest::kittest::by()
+                .label(label)
+                .role(Role::Label)
+                .include_labels(),
+        )
+        .find(|n| n.accesskit_node().value().as_deref() == Some(label))
+        .expect(label);
+    let c = node_of(h, control, role).expect(control);
+    assert!(
+        l.rect().bottom() <= c.rect().top() && l.rect().left() <= c.rect().left() + 1.0,
+        "{label} above {control}: {:?} {:?}",
+        l.rect(),
+        c.rect()
+    );
+    assert!(
+        c.accesskit_node()
+            .data()
+            .labelled_by()
+            .contains(&l.accesskit_node().locate().0),
+        "{control} is tied to {label}"
+    );
+}
+
+#[test]
+fn the_three_fields_have_visible_labels() {
+    let s = settings("new-labels");
+    let c = cache_with_templates("new-labels");
+    let w = work_folder("new-labels");
+    let (mut h, fake) = launch_cached(None, &s, &c, None);
+    click_new(&mut h);
+    let template = format!("Template: {TEMPLATE_ROW}");
+    labelled(&h, "Template", &template, Role::ComboBox);
+    labelled(&h, "Name", "Name", Role::TextInput);
+    labelled(&h, "Folder", "No folder chosen", Role::Label);
+    // The folder line keeps its text, which names a line of text.
+    let line = node_of(&h, "No folder chosen", Role::Label).unwrap();
+    assert_eq!(
+        line.accesskit_node().value().as_deref(),
+        Some("No folder chosen")
+    );
+    fake.lock().unwrap().answer = Some(Choice::Chosen(w.to_path_buf()));
+    h.get_by_label("Choose").click();
+    h.run_steps(4);
+    labelled(
+        &h,
+        "Folder",
+        &robco_studio::launch::shown_path(&w),
+        Role::Label,
+    );
+    // The quiet rule stays under the name.
+    let name = node_of(&h, "Name", Role::TextInput).unwrap().rect();
+    let rule = h
+        .get_by_label("1 to 8 characters: A to Z, 0 to 9, _ and -")
+        .rect();
+    let folder = h
+        .query_all(
+            egui_kittest::kittest::by()
+                .label("Folder")
+                .role(Role::Label)
+                .include_labels(),
+        )
+        .find(|n| n.accesskit_node().value().as_deref() == Some("Folder"))
+        .unwrap()
+        .rect();
+    assert!(name.bottom() <= rule.top() && rule.bottom() <= folder.top());
+    // With no templates package, the message stands under "Template".
+    let empty = settings("new-labels-empty");
+    let (mut h, _) = launch_cached(None, &s, &empty, None);
+    click_new(&mut h);
+    labelled(&h, "Template", NO_TEMPLATES_TEXT, Role::Label);
 }

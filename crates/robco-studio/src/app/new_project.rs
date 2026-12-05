@@ -22,6 +22,8 @@ pub const TITLE: &str = "New project";
 pub const TEMPLATE: &str = "Template";
 /// The name of the name field.
 pub const NAME: &str = "Name";
+/// The label of the folder line.
+pub const FOLDER: &str = "Folder";
 /// The quiet line under the name field.
 pub const NAME_RULE: &str = "1 to 8 characters: A to Z, 0 to 9, _ and -";
 /// The folder line with no folder.
@@ -437,12 +439,13 @@ fn fields(
 ) -> egui::Response {
     let p = kit.p();
     // The template, or why there is none.
+    let template_label = field_label(kit, ui, TEMPLATE);
     match &np.templates {
         Some(Ok(list)) if !list.is_empty() => {
             let rows: Vec<String> = list.iter().map(row_text).collect();
             let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
             let at = np.choice.min(rows.len() - 1);
-            if let Some(i) = kit.dropdown(
+            let (r, chosen) = kit.dropdown_response(
                 ui,
                 TEMPLATE,
                 Icon::Folder,
@@ -451,12 +454,15 @@ fn fields(
                 false,
                 w,
                 &rows,
-            ) {
+            );
+            tie(ui, r.id, template_label);
+            if let Some(i) = chosen {
                 np.choice = i;
             }
         }
         Some(Err(e)) if e.code == "templates: none" => {
-            live_line(kit, ui, NO_TEMPLATES, p.text, w);
+            let r = live_line(kit, ui, NO_TEMPLATES, p.text, w);
+            tie(ui, r.id, template_label);
             ui.horizontal(|ui| {
                 let mut cmd = INSTALL;
                 let bw = kit.button_width(ui, &Button::quiet(CHECK_AGAIN));
@@ -480,7 +486,8 @@ fn fields(
             ui.horizontal(|ui| {
                 let bw = kit.button_width(ui, &Button::quiet(CHECK_AGAIN));
                 let tw = (w - bw - ui.spacing().item_spacing.x).max(0.0);
-                live_line(kit, ui, &text, p.alarm, tw);
+                let r = live_line(kit, ui, &text, p.alarm, tw);
+                tie(ui, r.id, template_label);
                 if kit.button(ui, Button::quiet(CHECK_AGAIN)).clicked() {
                     asked.again = true;
                 }
@@ -489,8 +496,10 @@ fn fields(
     }
 
     // The name, with its rule or why it is refused.
+    let name_label = field_label(kit, ui, NAME);
     let id = Id::unique("new-project-name");
     let resp = kit.text_field(ui, id, &mut np.name, NAME, "", w, fault.is_some());
+    tie(ui, id, name_label);
     if np.name.chars().any(|c| c.is_ascii_lowercase()) {
         np.name = np.name.to_ascii_uppercase();
     }
@@ -510,6 +519,7 @@ fn fields(
     }
 
     // The folder, and Choose.
+    let folder_label = field_label(kit, ui, FOLDER);
     ui.horizontal(|ui| {
         let bw = kit.button_width(ui, &Button::quiet(CHOOSE));
         let tw = (w - bw - ui.spacing().item_spacing.x).max(0.0);
@@ -517,7 +527,8 @@ fn fields(
             .place
             .as_deref()
             .map_or_else(|| NO_FOLDER.to_owned(), launch::shown_path);
-        path_line(kit, ui, &text, tw);
+        let r = path_line(kit, ui, &text, tw);
+        tie(ui, r.id, folder_label);
         if kit.button(ui, Button::quiet(CHOOSE)).clicked() {
             asked.choose = true;
         }
@@ -582,7 +593,7 @@ fn left_label(
 
 /// A path on one line, cut in the middle to `width`, named in full for a
 /// screen reader and on hover.
-fn path_line(kit: &Kit<'_>, ui: &mut egui::Ui, text: &str, width: f32) {
+fn path_line(kit: &Kit<'_>, ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
     let p = kit.p();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, size::CONTROL_H), Sense::hover());
     let font = kit.theme.font(Type::Body);
@@ -600,7 +611,21 @@ fn path_line(kit: &Kit<'_>, ui: &mut egui::Ui, text: &str, width: f32) {
         p.text,
     );
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-    resp.on_hover_text(text);
+    resp.on_hover_text(text)
+}
+
+/// The visible label of a field, in the type the theme editor labels its
+/// fields with. Returns its id, to tie the field to it.
+fn field_label(kit: &Kit<'_>, ui: &mut egui::Ui, text: &str) -> Id {
+    kit.text(ui, text, Type::Body, kit.p().text).id
+}
+
+/// Tie the control `id` to its visible label `label`. The control keeps
+/// its own name, which a screen reader reads over the label's, so the
+/// word is not read twice.
+fn tie(ui: &egui::Ui, id: Id, label: Id) {
+    ui.ctx()
+        .accesskit_node_builder(id, |n| n.push_labelled_by(label.accesskit_id()));
 }
 
 #[cfg(test)]
