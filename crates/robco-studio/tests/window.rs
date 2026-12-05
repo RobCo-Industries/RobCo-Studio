@@ -3772,3 +3772,121 @@ fn an_open_and_a_remove_in_a_theme_run_leave_the_list() {
     assert!(!h.state().launcher_shown());
     assert_eq!(std::fs::read(s.join("recent.toml")).unwrap(), before);
 }
+
+// File, Close project and File, Open recent.
+
+/// Open the File menu and click its item `label`. False when the item is
+/// not there.
+fn file_menu_click(h: &mut Harness<'static, Studio>, label: &str) -> bool {
+    open_file_menu(h);
+    let Some(n) = menu_item(h, label) else {
+        return false;
+    };
+    n.click();
+    h.run_steps(3);
+    true
+}
+
+/// Open the File menu.
+fn open_file_menu(h: &mut Harness<'static, Studio>) {
+    if let Some(m) = menu_item(h, "File") {
+        m.click();
+    }
+    h.run_steps(2);
+}
+
+#[test]
+fn close_project_shows_the_launcher_with_the_project_first() {
+    let a = pipes("close-plain").unwrap();
+    let gone = std::env::temp_dir().join(format!(
+        "robco-studio-test-close-gone-{}",
+        std::process::id()
+    ));
+    let s = list_of("close-plain", &[&gone]);
+    let (mut h, _) = launch(Some(&*a), &s, None);
+    assert_eq!(h.state().title(), "PIPES - RobCo Studio");
+    assert!(file_menu_click(&mut h, "Close project"));
+    settle_rows(&mut h);
+    assert!(h.state().launcher_shown());
+    assert!(h.state().refusal().is_none());
+    assert_eq!(h.state().title(), "RobCo Studio");
+    assert_eq!(listed(&s)[0], root(&a));
+    assert_eq!(h.state().recent().entries()[0].path, root(&a));
+    assert!(h.get_by_label("PIPES, Pipes").accesskit_node().is_focused());
+    // The shortcut does the same.
+    let (mut h, _) = launch(Some(&*a), &s, None);
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::W);
+    h.run_steps(3);
+    assert!(h.state().launcher_shown());
+}
+
+#[test]
+fn close_project_asks_about_edits_first() {
+    let a = sample("close-edit").unwrap();
+    let s = settings("close-edit");
+    let (mut h, _) = launch(Some(&*a), &s, None);
+    edit_two(&mut h);
+    assert!(file_menu_click(&mut h, "Close project"));
+    assert!(
+        h.query_all_by_label("Save src/main.c before closing?")
+            .next()
+            .is_some()
+    );
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(!h.state().launcher_shown(), "Cancel keeps the project");
+    assert_eq!(h.state().editor.docs.len(), 2);
+    assert!(
+        h.state()
+            .editor
+            .docs
+            .iter()
+            .all(|d| d.text.starts_with('x'))
+    );
+    // Do not save, twice, closes as a switch does, and writes nothing.
+    assert!(file_menu_click(&mut h, "Close project"));
+    h.get_by_label("Do not save").click();
+    h.run_steps(3);
+    assert!(!h.state().launcher_shown(), "one question is left");
+    h.get_by_label("Do not save").click();
+    h.run_steps(3);
+    assert!(h.state().launcher_shown());
+    assert!(h.state().editor.docs.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(a.join("src/main.c")).unwrap(),
+        MAIN_C
+    );
+}
+
+#[test]
+fn close_project_saves_when_asked() {
+    let a = sample("close-save").unwrap();
+    let s = settings("close-save");
+    let (mut h, _) = launch(Some(&*a), &s, None);
+    open_main(&mut h);
+    h.state_mut().editor.docs[0].text.insert(0, 'x');
+    h.run_steps(2);
+    assert!(file_menu_click(&mut h, "Close project"));
+    h.get_by_label("Save").click();
+    h.run_steps(4);
+    assert!(h.state().launcher_shown());
+    assert!(
+        std::fs::read_to_string(a.join("src/main.c"))
+            .unwrap()
+            .starts_with('x')
+    );
+}
+
+#[test]
+fn close_project_is_unavailable_on_the_launcher() {
+    let s = settings("close-launcher");
+    let (mut h, _) = launch(None, &s, None);
+    open_file_menu(&mut h);
+    let n = menu_item(&h, "Close project").expect("the item is there");
+    let a = n.accesskit_node();
+    assert!(a.is_disabled());
+    assert_eq!(
+        a.description().as_deref(),
+        Some(robco_studio::app::NEEDS_PROJECT)
+    );
+}

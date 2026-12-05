@@ -266,7 +266,9 @@ pub struct Studio {
     choosing: Choosing,
     /// What the chooser asks for.
     asking: Ask,
-    next_project: Option<Project>,
+    /// What waits for the questions about unsaved documents: another
+    /// project, or the launcher.
+    next_project: Option<Next>,
     /// The launcher's state: the last refusal and the recent list.
     launch: launcher::Launcher,
 }
@@ -467,7 +469,7 @@ impl Studio {
             crate::launch::View::Project(p) => s.use_project(p),
             crate::launch::View::Launcher { refused } => {
                 s.launch.refusal = refused;
-                s.launch.focus = true;
+                s.launch.focus = 1;
             }
         }
         s
@@ -556,14 +558,41 @@ impl Studio {
     /// Open the project that waits once every question is answered, or
     /// drop it when one was cancelled.
     fn finish_switch(&mut self) {
-        let Some(p) = self.next_project.take() else {
+        let Some(next) = self.next_project.take() else {
             return;
         };
         if self.editor.switch_allowed {
-            self.use_project(p);
+            match next {
+                Next::Open(p) => self.use_project(*p),
+                Next::Close => self.close_project(),
+            }
         } else if self.editor.switching {
-            self.next_project = Some(p);
+            self.next_project = Some(next);
         }
+    }
+
+    /// Leave for `next`, after the questions about unsaved documents.
+    fn switch_to(&mut self, next: Next) {
+        self.editor.switch_allowed = false;
+        self.next_project = Some(next);
+        self.editor.request_switch();
+        self.finish_switch();
+    }
+
+    /// Close the project and show the launcher as at a start: no
+    /// refusal, the project on top of the recent list, focus on the
+    /// first row.
+    fn close_project(&mut self) {
+        let Some(p) = self.project.take() else {
+            return;
+        };
+        self.editor = Editor::default();
+        self.launch.refusal = None;
+        // Two frames: a menu that closes in the first takes the focus
+        // with it.
+        self.launch.focus = 2;
+        self.say(Level::Info, READY.to_owned());
+        self.remember(&p.root);
     }
 
     /// Why the menu item `it` cannot act now, or None. The scale items
@@ -982,6 +1011,7 @@ impl Studio {
                 }
                 None => self.say(Level::Error, themes::ThemeFault::NoFolder.message()),
             },
+            Command::CloseProject => self.switch_to(Next::Close),
             Command::Save => self.editor.save(),
             Command::SaveAll => self.editor.save_all(),
             Command::CloseTab => {
@@ -1065,6 +1095,12 @@ impl Studio {
                 Command::SaveAll,
             );
             k(Modifiers::COMMAND, Key::S, Command::Save);
+            // Cmd+Shift+W first: Cmd+W would also match it.
+            k(
+                Modifiers::COMMAND | Modifiers::SHIFT,
+                Key::W,
+                Command::CloseProject,
+            );
             k(Modifiers::COMMAND, Key::W, Command::CloseTab);
             k(Modifiers::COMMAND, Key::J, Command::ToggleBottom);
             k(
@@ -2468,6 +2504,15 @@ fn rank(l: Level) -> u8 {
     }
 }
 
+/// What a switch leads to once every question is answered.
+#[derive(Debug)]
+enum Next {
+    /// This project opens.
+    Open(Box<Project>),
+    /// The project closes and the launcher shows.
+    Close,
+}
+
 /// What is in front of the window: see [`Studio::front`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Front {
@@ -2530,6 +2575,7 @@ pub fn verdict(c: Command, front: Front) -> Verdict {
         | C::HighLegibility => Part::Theme,
         C::NewProject
         | C::OpenRecent
+        | C::CloseProject
         | C::Save
         | C::SaveAll
         | C::CloseTab

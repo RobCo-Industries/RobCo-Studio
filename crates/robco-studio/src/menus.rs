@@ -26,6 +26,7 @@ pub enum Command {
     NewProject,
     OpenFolder,
     OpenRecent,
+    CloseProject,
     Save,
     SaveAll,
     CloseTab,
@@ -345,6 +346,7 @@ pub fn menus_with(theme: Vec<Item>) -> Vec<Menu> {
                 it("New project", C::NewProject, sc(M::CmdShift, "N"), l),
                 it("Open folder", C::OpenFolder, sc(M::Cmd, "O"), None),
                 it("Open recent", C::OpenRecent, None, l),
+                it("Close project", C::CloseProject, sc(M::CmdShift, "W"), None),
                 it("Save", C::Save, sc(M::Cmd, "S"), None),
                 it("Save all", C::SaveAll, sc(M::CmdAlt, "S"), None),
                 it("Close tab", C::CloseTab, sc(M::Cmd, "W"), None),
@@ -489,6 +491,7 @@ pub fn check(c: Command) -> Check {
         C::NewProject
         | C::OpenFolder
         | C::OpenRecent
+        | C::CloseProject
         | C::Save
         | C::SaveAll
         | C::CloseTab

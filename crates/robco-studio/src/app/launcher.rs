@@ -54,7 +54,8 @@ pub fn needs_project(c: Command) -> bool {
     use Command as C;
     matches!(
         c,
-        C::Save
+        C::CloseProject
+            | C::Save
             | C::SaveAll
             | C::CloseTab
             | C::OpenInEditor
@@ -189,8 +190,9 @@ pub(super) struct Launcher {
     inbox: Option<Receiver<(PathBuf, Verdict)>>,
     /// The paths the judge's thread was asked about.
     asked: Vec<PathBuf>,
-    /// Give focus to the first row, or to Open a folder, next frame.
-    pub focus: bool,
+    /// Give focus to the first row, or to Open a folder, for this many
+    /// frames.
+    pub focus: u8,
     /// The project open at start went to the top of the list, and the
     /// first frame writes the list.
     due: bool,
@@ -393,12 +395,7 @@ impl Studio {
     /// the launcher, or goes to the status line while a project is open.
     pub(super) fn open_path(&mut self, path: &Path) {
         match launch::admit(path) {
-            Ok(p) => {
-                self.editor.switch_allowed = false;
-                self.next_project = Some(p);
-                self.editor.request_switch();
-                self.finish_switch();
-            }
+            Ok(p) => self.switch_to(super::Next::Open(Box::new(p))),
             Err(r) if self.project.is_some() => self.say(Level::Error, refused_line(&r)),
             Err(r) => self.launch.refusal = Some(r),
         }
@@ -424,8 +421,7 @@ impl Studio {
         }
         let area = page_area(page);
         self.places.push((super::Place::Page, area));
-        let focus = std::mem::take(&mut self.launch.focus)
-            || self.focus_request == Some(super::Place::Page);
+        let focus = self.launch.focus > 0 || self.focus_request == Some(super::Place::Page);
         let w = area.width().clamp(0.0, size::LAUNCH_W);
         let col = Rect::from_min_max(
             egui::pos2(area.center().x - w / 2.0, area.top()),
@@ -510,6 +506,7 @@ impl Studio {
         if o.clicked() || dismiss || remove.is_some() || open.is_some() {
             ui.ctx().request_repaint();
         }
+        self.launch.focus = self.launch.focus.saturating_sub(1);
         if focus {
             first.as_ref().unwrap_or(&o).request_focus();
         }
