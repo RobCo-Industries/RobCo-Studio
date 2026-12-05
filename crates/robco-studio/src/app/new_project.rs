@@ -396,15 +396,7 @@ impl Studio {
                     && !np.name.is_empty()
                 {
                     let text = will_make(place, &np.name);
-                    ui.add_sized(
-                        egui::vec2(w, 0.0),
-                        egui::Label::new(
-                            egui::RichText::new(text)
-                                .font(kit.theme.font(Type::Small))
-                                .color(p.dim),
-                        )
-                        .wrap(),
-                    );
+                    left_label(kit, &mut ui, &text, Type::Small, p.dim, w);
                 }
                 if let Some(e) = &np.error {
                     live_line(kit, &mut ui, e, p.alarm, w);
@@ -473,17 +465,36 @@ impl Studio {
 /// A line of text that wraps in `width`, which a screen reader hears when
 /// it changes.
 fn live_line(kit: &Kit<'_>, ui: &mut egui::Ui, text: &str, colour: egui::Color32, width: f32) {
-    let r = ui.add_sized(
-        egui::vec2(width, 0.0),
-        egui::Label::new(
-            egui::RichText::new(text)
-                .font(kit.theme.font(Type::Body))
-                .color(colour),
-        )
-        .wrap(),
-    );
+    let r = left_label(kit, ui, text, Type::Body, colour, width);
     ui.ctx()
         .accesskit_node_builder(r.id, |n| n.set_live(egui::accesskit::Live::Polite));
+}
+
+/// A line of text that wraps in `width`, from the left.
+fn left_label(
+    kit: &Kit<'_>,
+    ui: &mut egui::Ui,
+    text: &str,
+    t: Type,
+    colour: egui::Color32,
+    width: f32,
+) -> egui::Response {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 0.0),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_width(width);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(text)
+                        .font(kit.theme.font(t))
+                        .color(colour),
+                )
+                .wrap(),
+            )
+        },
+    )
+    .inner
 }
 
 /// A path on one line, cut in the middle to `width`, named in full for a
